@@ -3276,6 +3276,160 @@
   color: #065f46;
 }
 
+/* Top Marginal (1D Mean ΔIV / Mean Smile vs Front Tenor) Inline Explainer Strip */
+.vhm-marginal-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.65));
+  user-select: text;
+}
+
+.vhm-light .vhm-marginal-guide {
+  background: linear-gradient(135deg, #f8fafc, #eff6ff);
+  border-color: rgba(2, 132, 199, 0.25);
+}
+
+.vhm-mg-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.vhm-mg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.vhm-mg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.vhm-light .vhm-mg-item {
+  color: #334155;
+}
+
+.vhm-mg-item strong {
+  color: #f8fafc;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+}
+
+.vhm-light .vhm-mg-item strong {
+  color: #0f172a;
+}
+
+.vhm-mg-val {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.vhm-light .vhm-mg-val {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #0f172a;
+}
+
+.vhm-mg-swatch-cyan {
+  display: inline-block;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background: #38bdf8;
+  flex-shrink: 0;
+}
+
+.vhm-light .vhm-mg-swatch-cyan {
+  background: #0284c7;
+}
+
+.vhm-mg-swatch-amber {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 2.5px dashed #f59e0b;
+  flex-shrink: 0;
+}
+
+.vhm-light .vhm-mg-swatch-amber {
+  border-top-color: #d97706;
+}
+
+.vhm-mg-spread {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.vhm-light .vhm-mg-spread {
+  color: #1e293b;
+}
+
+.vhm-mg-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.2);
+}
+
+.vhm-mg-readout {
+  font-size: 11.5px;
+  color: #e2e8f0;
+  line-height: 1.4;
+}
+
+.vhm-light .vhm-mg-readout {
+  color: #0f172a;
+}
+
+.vhm-mg-peak {
+  margin-left: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.vhm-light .vhm-mg-peak {
+  color: #b45309;
+}
+
+.vhm-mg-rules {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.vhm-light .vhm-mg-rules {
+  color: #475569;
+}
+
+
 
 
 

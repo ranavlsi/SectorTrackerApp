@@ -1,3 +1,23 @@
+## 🌋 Volume Climax Consolidation Scanner - November 27, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### HLN
+- **Current Price:** $9.46
+- **Climax Date:** 2026-10-29 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 3.2x avg | MCap: $41.4B | AvgVol: 20.7M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - November 27, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### HLN
+- **Current Price:** $9.46
+- **Climax Date:** 2026-10-29 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 3.2x avg | MCap: $41.4B | AvgVol: 20.7M
+
+---
+
 ## 🌋 Volume Climax Consolidation Scanner - November 26, 2026
 Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
 

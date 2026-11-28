@@ -4,10 +4,12 @@ import {
   Brain, Zap, Globe, TrendingUp, TrendingDown, ShieldCheck,
   Activity, Search, RefreshCw, Layers, Crosshair, Sparkles,
   Shield, AlertTriangle, MessageSquare, Radio, ChevronDown,
-  ChevronUp, Clock, Compass, Award, Send, Bot, Flame
+  ChevronUp, Clock, Compass, Award, Send, Bot, Flame,
+  Bell, Pin, Archive, CheckCircle2, SlidersHorizontal, Eye
 } from 'lucide-react';
 
 export default function LiveAgentsDashboard({ initialTicker = 'NVDA' }) {
+  const [workspaceMode, setWorkspaceMode] = useState('council_tracker'); // 'council_tracker' | 'alerts_rules' | 'scorecard' | 'deep_dive'
   const [ticker, setTicker] = useState((initialTicker || 'NVDA').toUpperCase());
   const [searchInput, setSearchInput] = useState('');
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'ask_council' | 'confluence' | 'whale_flow' | 'social_feed'
@@ -19,11 +21,137 @@ export default function LiveAgentsDashboard({ initialTicker = 'NVDA' }) {
   const [expandedTelemetry, setExpandedTelemetry] = useState({});
   const [showScannerStrip, setShowScannerStrip] = useState(true);
 
+  // Council Tracker, Alerts & Scorecard state
+  const [ledger, setLedger] = useState(null);
+  const [councilLoading, setCouncilLoading] = useState(false);
+  const [sweeping, setSweeping] = useState(false);
+  const [autoPoll, setAutoPoll] = useState(true);
+  const [stageFilter, setStageFilter] = useState('ALL_ACTIVE');
+  const [minConfluence, setMinConfluence] = useState('ALL'); // 'ALL' | '2' | '3' | 'PINNED'
+  const [engineFilter, setEngineFilter] = useState('ALL');
+  const [councilSearch, setCouncilSearch] = useState('');
+  const [visibleCount, setVisibleCount] = useState(80);
+  const [expandedTicker, setExpandedTicker] = useState(null);
+  const [actionToast, setActionToast] = useState('');
+  const [noteDrafts, setNoteDrafts] = useState({});
+  const [rulesDraft, setRulesDraft] = useState(null);
+  const [savingRules, setSavingRules] = useState(false);
+
   // Interactive Ask-the-Council state
   const [chatHistory, setChatHistory] = useState([]);
   const [customQuestion, setCustomQuestion] = useState('');
 
   const quickTickers = ['SPY', 'QQQ', 'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMD', 'META', 'PLTR', 'SMCI'];
+
+  const showToast = (msg) => {
+    setActionToast(msg);
+    setTimeout(() => setActionToast(''), 3500);
+  };
+
+  const fetchCouncilLedger = async () => {
+    setCouncilLoading(true);
+    try {
+      const res = await fetch('/api/agent_council/ledger');
+      if (res.ok) {
+        const json = await res.json();
+        setLedger(json);
+        if (json.settings) setRulesDraft(json.settings);
+      }
+    } catch (err) {
+      console.error('Council ledger fetch error:', err);
+    } finally {
+      setCouncilLoading(false);
+    }
+  };
+
+  const triggerCouncilSweep = async (forceAlerts = false) => {
+    setSweeping(true);
+    try {
+      const res = await fetch('/api/agent_council/sweep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force_alerts: forceAlerts }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setLedger(json);
+        if (json.settings) setRulesDraft(json.settings);
+        showToast(`Sweep complete: ${json.stocks?.length || 0} stocks · ${json.stage_counts?.TRIGGERED || 0} triggered`);
+      }
+    } catch (err) {
+      console.error('Sweep error:', err);
+    } finally {
+      setSweeping(false);
+    }
+  };
+
+  const handleStockAction = async (targetTicker, action, note = '') => {
+    try {
+      const res = await fetch('/api/agent_council/stock_action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticker: targetTicker, action, note }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.ledger) setLedger(json.ledger);
+        if (action === 'dispatch_alert') {
+          showToast(`Alert dispatched to Live Stream & Telegram for ${targetTicker}`);
+        } else {
+          showToast(`${targetTicker}: ${action} updated`);
+        }
+      }
+    } catch (err) {
+      console.error('Stock action error:', err);
+    }
+  };
+
+  const handleSaveRules = async () => {
+    if (!rulesDraft) return;
+    setSavingRules(true);
+    try {
+      const res = await fetch('/api/agent_council/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rulesDraft),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setLedger((prev) => (prev ? { ...prev, settings: json.settings } : prev));
+        showToast('Alert & Telegram rules saved');
+      }
+    } catch (err) {
+      console.error('Save rules error:', err);
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
+  const handleAckAlerts = async (payload) => {
+    try {
+      const res = await fetch('/api/agent_council/alerts/ack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.ledger) setLedger(json.ledger);
+      }
+    } catch (err) {
+      console.error('Ack alert error:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchCouncilLedger();
+  }, []);
+
+  useEffect(() => {
+    if (!autoPoll) return undefined;
+    const id = setInterval(() => { fetchCouncilLedger(); }, 60000);
+    return () => clearInterval(id);
+  }, [autoPoll]);
 
   const fetchAgentsData = async (targetTicker) => {
     setLoading(true);
@@ -87,8 +215,11 @@ export default function LiveAgentsDashboard({ initialTicker = 'NVDA' }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ticker,
-          source: '8-Agent Chief AI Council',
-          message: data.synthesis || `AI Council Alert for ${ticker}`,
+          source: 'agent_council',
+          council: '🏛️ AGENT COUNCIL',
+          message: data.synthesis || `8-Agent Council Alert for ${ticker}`,
+          setup: data.synthesis || `8-Agent Council Alert for ${ticker}`,
+          send_telegram: true,
           priority: 'HIGH'
         })
       });
@@ -319,8 +450,672 @@ export default function LiveAgentsDashboard({ initialTicker = 'NVDA' }) {
     );
   };
 
+  const councilStocks = useMemo(() => (Array.isArray(ledger?.stocks) ? ledger.stocks : []), [ledger]);
+  const councilAlerts = useMemo(() => (Array.isArray(ledger?.alerts) ? ledger.alerts : []), [ledger]);
+  const stageCounts = ledger?.stage_counts || {};
+  const macroCtx = ledger?.macro_context || {};
+  const scorecard = ledger?.scorecard || {};
+  const scannerStats = Array.isArray(ledger?.scanners) ? ledger.scanners : [];
+
+  const filteredCouncilStocks = useMemo(() => {
+    const q = councilSearch.trim().toUpperCase();
+    return councilStocks.filter((st) => {
+      if (stageFilter === 'ALL_ACTIVE' && (st.lifecycle_state === 'ARCHIVED' || st.lifecycle_state === 'STOPPED')) return false;
+      else if (stageFilter === 'STOPPED_ARCHIVED' && st.lifecycle_state !== 'ARCHIVED' && st.lifecycle_state !== 'STOPPED') return false;
+      else if (stageFilter !== 'ALL_ACTIVE' && stageFilter !== 'STOPPED_ARCHIVED' && st.lifecycle_state !== stageFilter) return false;
+
+      if (minConfluence === '2' && st.engine_count < 2) return false;
+      if (minConfluence === '3' && st.engine_count < 3) return false;
+      if (minConfluence === 'PINNED' && !st.pinned) return false;
+
+      if (engineFilter !== 'ALL' && !(st.engines || []).includes(engineFilter)) return false;
+
+      if (q) {
+        const hay = `${st.ticker} ${st.company_name} ${st.sector}`.toUpperCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [councilStocks, stageFilter, minConfluence, engineFilter, councilSearch]);
+
+  useEffect(() => {
+    setVisibleCount(80);
+  }, [stageFilter, minConfluence, engineFilter, councilSearch]);
+
+  const topMultiPick = useMemo(
+    () => councilStocks.find((s) => s.lifecycle_state === 'TRIGGERED' || s.engine_count >= 3) || councilStocks[0],
+    [councilStocks],
+  );
+
+  const openDeepDive = (tk) => {
+    if (!tk) return;
+    setTicker(tk.toUpperCase());
+    setWorkspaceMode('deep_dive');
+  };
+
   return (
     <div className="agents-terminal-root">
+      {/* ================================================================== */}
+      {/* 0. TOP COUNCIL WORKSPACE NAVIGATION BAR                            */}
+      {/* ================================================================== */}
+      <div className="council-workspace" style={{ marginBottom: 16 }}>
+        <div className="council-mode-bar">
+          <div className="council-mode-tabs">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('council_tracker')}
+              className={`council-mode-btn ${workspaceMode === 'council_tracker' ? 'active' : ''}`}
+            >
+              🏛️ Council Tracker ({stageCounts.TOTAL ?? councilStocks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('alerts_rules')}
+              className={`council-mode-btn ${workspaceMode === 'alerts_rules' ? 'active' : ''}`}
+            >
+              <Bell size={13} />
+              Alerts &amp; Rules
+              {(ledger?.unread_alerts ?? 0) > 0 && (
+                <span className="council-unread-badge">{ledger.unread_alerts}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('scorecard')}
+              className={`council-mode-btn ${workspaceMode === 'scorecard' ? 'active' : ''}`}
+            >
+              <Award size={13} /> Agent Scorecard
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('deep_dive')}
+              className={`council-mode-btn ${workspaceMode === 'deep_dive' ? 'active' : ''}`}
+            >
+              <Brain size={13} /> 8-Council Deep Dive ({ticker})
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {actionToast && (
+              <span style={{ fontSize: 10.5, fontFamily: 'JetBrains Mono, monospace', color: '#00E676', background: 'rgba(0,230,118,0.12)', border: '1px solid rgba(0,230,118,0.35)', padding: '3px 9px', borderRadius: 6 }}>
+                {actionToast}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => triggerCouncilSweep(false)}
+              disabled={sweeping}
+              className="council-mode-btn"
+              style={{ borderColor: 'rgba(0,230,118,0.4)', color: '#00E676' }}
+            >
+              <RefreshCw size={12} className={sweeping ? 'animate-pulse' : ''} />
+              {sweeping ? 'Sweeping...' : 'Sweep All Scanners'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoPoll((v) => !v)}
+              className={`council-mode-btn ${autoPoll ? 'active' : ''}`}
+            >
+              Auto 60s {autoPoll ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        {/* ================================================================ */}
+        {/* WORKSPACE VIEW A: PERSISTENT MULTI-SCANNER COUNCIL TRACKER       */}
+        {/* ================================================================ */}
+        {workspaceMode === 'council_tracker' && (
+          <>
+            <div className="council-kpi-strip">
+              <div className="council-kpi-card" style={{ borderTop: '2px solid #00F0FF' }}>
+                <span className="council-kpi-lbl">Tracked Active</span>
+                <span className="council-kpi-val" style={{ color: '#00F0FF' }}>{stageCounts.TOTAL ?? 0}</span>
+              </div>
+              <div className="council-kpi-card" style={{ borderTop: '2px solid #fbbf24' }}>
+                <span className="council-kpi-lbl">2+ Engine Conf.</span>
+                <span className="council-kpi-val" style={{ color: '#fbbf24' }}>{stageCounts.MULTI_ENGINE ?? 0}</span>
+              </div>
+              <div className="council-kpi-card" style={{ borderTop: '2px solid #00E676' }}>
+                <span className="council-kpi-lbl">Triggered Now</span>
+                <span className="council-kpi-val" style={{ color: '#00E676' }}>{stageCounts.TRIGGERED ?? 0}</span>
+              </div>
+              <div className="council-kpi-card">
+                <span className="council-kpi-lbl">Stalking Pivot</span>
+                <span className="council-kpi-val" style={{ color: '#38bdf8' }}>{stageCounts.STALKING ?? 0}</span>
+              </div>
+              <div className="council-kpi-card">
+                <span className="council-kpi-lbl">Risk Alerts</span>
+                <span className="council-kpi-val" style={{ color: '#ff5c85' }}>{stageCounts.RISK_ALERT ?? 0}</span>
+              </div>
+              <div className="council-kpi-card">
+                <span className="council-kpi-lbl">Engines Synced</span>
+                <span className="council-kpi-val">{scannerStats.length}</span>
+              </div>
+              <div className="council-kpi-card">
+                <span className="council-kpi-lbl">Alerts Dispatched</span>
+                <span className="council-kpi-val" style={{ color: '#c084fc' }}>{councilAlerts.length}</span>
+              </div>
+            </div>
+
+            <div className="council-brief-bar">
+              <div>
+                <strong style={{ color: '#00F0FF' }}>MACRO GATEKEEPER: </strong>
+                {macroCtx.quadrant || 'DEFLATION'} · Health {Number(macroCtx.health_score ?? 50).toFixed(1)}/100 · HYG {Number(macroCtx.hyg_z ?? 0).toFixed(2)}σ · VIX {Number(macroCtx.vix ?? 18).toFixed(1)}
+                {topMultiPick && (
+                  <span style={{ marginLeft: 12 }}>
+                    <strong style={{ color: '#00E676' }}>TOP COUNCIL PICK: </strong>
+                    <button type="button" onClick={() => openDeepDive(topMultiPick.ticker)} className="council-mini-btn alert" style={{ marginLeft: 4 }}>
+                      {topMultiPick.ticker} ({topMultiPick.council_score}/100 · {topMultiPick.engine_count} engines)
+                    </button>
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'JetBrains Mono, monospace', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                <span style={{ color: '#00E676', fontWeight: 800 }}>
+                  TRACKING: ≥{ledger?.settings?.min_tracking_days ?? 28}d (4W){ledger?.settings?.keep_until_thesis_breaks !== false ? ' or Until Thesis Breaks' : ' Min'}
+                </span>
+                <span style={{ color: '#64748b' }}>
+                  Last sweep: {ledger?.last_sweep_at ? String(ledger.last_sweep_at).slice(11, 19) : '—'} ({ledger?.last_sweep_duration_ms ?? 0}ms)
+                </span>
+              </div>
+            </div>
+
+            <div className="council-filter-bar">
+              <div className="council-stage-pills">
+                {[
+                  { id: 'ALL_ACTIVE', label: `All Active (${stageCounts.TOTAL ?? 0})` },
+                  { id: 'TRIGGERED', label: `🔥 Triggered (${stageCounts.TRIGGERED ?? 0})` },
+                  { id: 'STALKING', label: `🎯 Stalking (${stageCounts.STALKING ?? 0})` },
+                  { id: 'ACTIVE', label: `📈 Trailing (${stageCounts.ACTIVE ?? 0})` },
+                  { id: 'RISK_ALERT', label: `⚠️ Risk Alerts (${stageCounts.RISK_ALERT ?? 0})` },
+                  { id: 'TARGET_HIT', label: `✅ Target Hit (${stageCounts.TARGET_HIT ?? 0})` },
+                  { id: 'STOPPED_ARCHIVED', label: `🛑 Thesis Broken / Arch (${(stageCounts.STOPPED ?? 0) + (stageCounts.ARCHIVED ?? 0)})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStageFilter(f.id)}
+                    className={`council-stage-pill ${stageFilter === f.id ? 'active' : ''}`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="council-filter-controls">
+                <input
+                  type="text"
+                  placeholder="Filter ticker..."
+                  value={councilSearch}
+                  onChange={(e) => setCouncilSearch(e.target.value)}
+                  className="council-input"
+                  style={{ width: 122 }}
+                />
+                <select value={minConfluence} onChange={(e) => setMinConfluence(e.target.value)} className="council-select">
+                  <option value="ALL">All Engines</option>
+                  <option value="2">2+ Engines</option>
+                  <option value="3">3+ Engines</option>
+                  <option value="PINNED">Pinned Only</option>
+                </select>
+                <select value={engineFilter} onChange={(e) => setEngineFilter(e.target.value)} className="council-select">
+                  <option value="ALL">Every Scanner ({scannerStats.length})</option>
+                  {scannerStats.map((s) => (
+                    <option key={s.engine} value={s.engine}>{s.engine} ({s.signals})</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="council-table-wrap">
+              {councilLoading && councilStocks.length === 0 ? (
+                <div style={{ padding: 30, textAlign: 'center', color: '#00F0FF', fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
+                  Sweeping all 19 scanner engines into the Council Ledger...
+                </div>
+              ) : (
+                <table className="council-table">
+                  <thead>
+                    <tr>
+                      <th>Ticker · State</th>
+                      <th>Scanners</th>
+                      <th>Score · 6 Votes</th>
+                      <th>Spot · 1D</th>
+                      <th>Pivot · Stop · T1</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredCouncilStocks.slice(0, visibleCount).map((st) => {
+                      const isExp = expandedTicker === st.ticker;
+                      const votes = st.agent_votes || [];
+                      return (
+                        <React.Fragment key={st.ticker}>
+                          <tr>
+                            <td>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                <strong style={{ color: '#ffffff', fontSize: 12 }}>{st.ticker}</strong>
+                                {st.pinned && <Pin size={10} color="#fbbf24" />}
+                                <span className={`council-state-pill ${st.lifecycle_state}`}>
+                                  {st.lifecycle_state}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 9, color: '#64748b', marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                                <span>{st.sector}</span>
+                                <span>·</span>
+                                <span style={{ color: '#cbd5e1' }}>
+                                  Day {st.days_tracked}/{st.min_tracking_days || 28}d
+                                </span>
+                                <span
+                                  style={{
+                                    fontWeight: 800,
+                                    color: st.thesis_status === 'BROKEN' ? '#ff5c85' : st.thesis_status === 'WATCH' ? '#fbbf24' : '#00E676',
+                                  }}
+                                  title={st.thesis_reason || ''}
+                                >
+                                  · {st.thesis_status || 'INTACT'}
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="council-eng-chips">
+                                {(st.engines || []).slice(0, 2).map((eng) => (
+                                  <span key={eng} className="council-eng-chip">{eng}</span>
+                                ))}
+                                {(st.engines || []).length > 2 && (
+                                  <span className="council-eng-chip">+{st.engines.length - 2} ({st.engine_count})</span>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <strong style={{ color: st.council_score >= 70 ? '#00E676' : st.council_score >= 55 ? '#38bdf8' : '#ff5c85' }}>
+                                  {st.council_score}
+                                </strong>
+                                <div className="council-vote-dots" title={votes.map((v) => `${v.name}: ${v.vote} (${v.score}%)`).join('\n')}>
+                                  {votes.map((v) => {
+                                    const col = (v.vote === 'BULLISH' || v.vote === 'CLEAR')
+                                      ? '#00E676'
+                                      : (v.vote === 'BEARISH' || v.vote === 'VETO')
+                                        ? '#ff3366'
+                                        : '#fbbf24';
+                                    return <span key={v.id} className="council-vote-dot" style={{ background: col }} />;
+                                  })}
+                                </div>
+                              </div>
+                              <div style={{ fontSize: 8.8, color: '#94a3b8', marginTop: 2 }}>{st.council_verdict}</div>
+                            </td>
+                            <td>
+                              <div style={{ fontWeight: 800, color: '#f8fafc' }}>${Number(st.spot_price).toFixed(2)}</div>
+                              <div style={{ fontSize: 9, color: st.change_1d_pct >= 0 ? '#00E676' : '#ff5c85' }}>
+                                {st.change_1d_pct >= 0 ? `+${st.change_1d_pct}%` : `${st.change_1d_pct}%`}
+                              </div>
+                            </td>
+                            <td>
+                              <div style={{ fontSize: 9.5, color: '#cbd5e1', whiteSpace: 'nowrap' }}>
+                                P ${Number(st.entry_pivot).toFixed(2)} ({st.dist_to_pivot_pct >= 0 ? `+${st.dist_to_pivot_pct}%` : `${st.dist_to_pivot_pct}%`})
+                              </div>
+                              <div style={{ fontSize: 9, color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                                S <span style={{ color: '#ff5c85' }}>${Number(st.stop_loss).toFixed(2)}</span> · T1 <span style={{ color: '#00E676' }}>${Number(st.target_1).toFixed(2)}</span>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="council-action-btns">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedTicker(isExp ? null : st.ticker)}
+                                  className="council-mini-btn"
+                                >
+                                  {isExp ? 'Hide' : 'Debate'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openDeepDive(st.ticker)}
+                                  className="council-mini-btn"
+                                >
+                                  Deep Dive
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStockAction(st.ticker, st.pinned ? 'unpin' : 'pin')}
+                                  className={`council-mini-btn ${st.pinned ? 'pinned' : ''}`}
+                                  title="Pin / Watchlist"
+                                >
+                                  Pin
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStockAction(st.ticker, 'dispatch_alert')}
+                                  className="council-mini-btn alert"
+                                  title="Send Live SSE & Telegram Alert"
+                                >
+                                  Alert
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStockAction(st.ticker, st.lifecycle_state === 'ARCHIVED' ? 'restore' : 'archive')}
+                                  className="council-mini-btn"
+                                >
+                                  {st.lifecycle_state === 'ARCHIVED' ? 'Rest' : 'Arch'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {isExp && (
+                            <tr>
+                              <td colSpan={6} style={{ padding: 0 }}>
+                                <div className="council-debate-drawer">
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                      <strong style={{ color: '#00F0FF', fontSize: 11.5 }}>
+                                        6-AGENT COUNCIL DEBATE · {st.ticker} ({st.company_name}) · Day {st.days_tracked}/{st.min_tracking_days || 28}d · RVOL {st.rvol}x · RSI {st.rsi14}
+                                      </strong>
+                                      <div style={{ fontSize: 10, color: st.thesis_status === 'BROKEN' ? '#ff5c85' : st.thesis_status === 'WATCH' ? '#fbbf24' : '#00E676', fontWeight: 700 }}>
+                                        Thesis {st.thesis_status || 'INTACT'}: {st.thesis_reason || 'Holding structural support'}
+                                      </div>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                      <input
+                                        type="text"
+                                        placeholder="Add note..."
+                                        value={noteDrafts[st.ticker] ?? st.notes ?? ''}
+                                        onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [st.ticker]: e.target.value }))}
+                                        className="council-input"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStockAction(st.ticker, 'note', noteDrafts[st.ticker] ?? '')}
+                                        className="council-mini-btn"
+                                      >
+                                        Save Note
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="council-debate-grid">
+                                    {votes.map((v) => {
+                                      const vCol = (v.vote === 'BULLISH' || v.vote === 'CLEAR')
+                                        ? '#00E676'
+                                        : (v.vote === 'BEARISH' || v.vote === 'VETO')
+                                          ? '#ff5c85'
+                                          : '#fbbf24';
+                                      return (
+                                        <div key={v.id} className="council-agent-box" style={{ borderTop: `2px solid ${vCol}` }}>
+                                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10.5 }}>
+                                            <strong style={{ color: '#f8fafc' }}>{v.name}</strong>
+                                            <span style={{ color: vCol, fontWeight: 900 }}>{v.vote} ({v.score})</span>
+                                          </div>
+                                          <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.4 }}>{v.reason}</div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {(st.transitions || []).length > 0 && (
+                                    <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                                      <strong style={{ color: '#cbd5e1' }}>Recent State Transitions: </strong>
+                                      {st.transitions.slice(0, 4).map((tr, i) => (
+                                        <span key={i} style={{ marginRight: 10 }}>
+                                          {String(tr.created_at).slice(5, 16).replace('T', ' ')}: {tr.from_state} → {tr.to_state} (${tr.price})
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {filteredCouncilStocks.length > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '4px 6px', fontSize: 10.5, color: '#94a3b8', fontFamily: 'JetBrains Mono, monospace' }}>
+                <span>
+                  Showing <strong style={{ color: '#f8fafc' }}>{Math.min(visibleCount, filteredCouncilStocks.length)}</strong> of{' '}
+                  <strong style={{ color: '#00F0FF' }}>{filteredCouncilStocks.length}</strong> matching tracked stocks
+                </span>
+                {filteredCouncilStocks.length > visibleCount && (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" onClick={() => setVisibleCount((c) => c + 80)} className="council-mini-btn">
+                      Show +80 More
+                    </button>
+                    <button type="button" onClick={() => setVisibleCount(filteredCouncilStocks.length)} className="council-mini-btn alert">
+                      Show All ({filteredCouncilStocks.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ================================================================ */}
+        {/* WORKSPACE VIEW B: COUNCIL ALERTS CONSOLE & TELEMETRY RULES       */}
+        {/* ================================================================ */}
+        {workspaceMode === 'alerts_rules' && (
+          <div className="council-alerts-layout">
+            <div className="council-panel-card">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <strong style={{ fontSize: 12, color: '#00F0FF', fontFamily: 'JetBrains Mono, monospace', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <SlidersHorizontal size={14} /> ALERT &amp; TELEGRAM RULES
+                </strong>
+                <button type="button" onClick={() => triggerCouncilSweep(true)} disabled={sweeping} className="council-mini-btn alert">
+                  {sweeping ? 'Testing...' : 'Test Alert Sweep'}
+                </button>
+              </div>
+
+              {rulesDraft && (
+                <>
+                  {[
+                    { key: 'auto_alerts_enabled', label: 'Autonomous Background Alerts' },
+                    { key: 'telegram_enabled', label: 'Dispatch High-Signal Telegram' },
+                    { key: 'alert_on_triggered', label: 'Alert on Breakout Triggered' },
+                    { key: 'alert_on_high_confluence', label: 'Alert on High Multi-Engine Confluence' },
+                    { key: 'alert_on_target_hit', label: 'Alert on Target 1 Reached' },
+                    { key: 'alert_on_stop_hit', label: 'Alert on Stop Loss Breach' },
+                    { key: 'alert_on_thesis_break', label: 'Alert on Thesis Break (Stop / 50-200SMA / -12% DD)' },
+                    { key: 'alert_on_risk_veto', label: "Alert on Devil's Advocate Risk Veto" },
+                    { key: 'keep_until_thesis_breaks', label: 'Keep Tracking Past 4W Until Thesis Breaks' },
+                  ].map((opt) => (
+                    <label key={opt.key} className="council-setting-row" style={{ cursor: 'pointer' }}>
+                      <span>{opt.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(rulesDraft[opt.key])}
+                        onChange={(e) => setRulesDraft((prev) => ({ ...prev, [opt.key]: e.target.checked }))}
+                      />
+                    </label>
+                  ))}
+
+                  <div className="council-setting-row">
+                    <span>Minimum Tracking Floor</span>
+                    <select
+                      value={rulesDraft.min_tracking_days ?? 28}
+                      onChange={(e) => setRulesDraft((prev) => ({ ...prev, min_tracking_days: Number(e.target.value) }))}
+                      className="council-select"
+                    >
+                      <option value={28}>28 Days (4 Weeks)</option>
+                      <option value={42}>42 Days (6 Weeks)</option>
+                      <option value={60}>60 Days (2 Months)</option>
+                      <option value={90}>90 Days (1 Quarter)</option>
+                    </select>
+                  </div>
+
+                  <div className="council-setting-row">
+                    <span>Min Engine Confluence</span>
+                    <select
+                      value={rulesDraft.min_alert_confluence}
+                      onChange={(e) => setRulesDraft((prev) => ({ ...prev, min_alert_confluence: Number(e.target.value) }))}
+                      className="council-select"
+                    >
+                      {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}+ Engines</option>)}
+                    </select>
+                  </div>
+
+                  <div className="council-setting-row">
+                    <span>Min Council Score ({rulesDraft.min_alert_score})</span>
+                    <input
+                      type="range"
+                      min={55}
+                      max={85}
+                      step={5}
+                      value={rulesDraft.min_alert_score}
+                      onChange={(e) => setRulesDraft((prev) => ({ ...prev, min_alert_score: Number(e.target.value) }))}
+                    />
+                  </div>
+
+                  <div className="council-setting-row">
+                    <span>Per-Ticker Cooldown</span>
+                    <select
+                      value={rulesDraft.cooldown_minutes}
+                      onChange={(e) => setRulesDraft((prev) => ({ ...prev, cooldown_minutes: Number(e.target.value) }))}
+                      className="council-select"
+                    >
+                      <option value={30}>30 min</option>
+                      <option value={60}>1 hour</option>
+                      <option value={120}>2 hours</option>
+                      <option value={240}>4 hours</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveRules}
+                    disabled={savingRules}
+                    className="agents-search-btn"
+                    style={{ justifyContent: 'center', marginTop: 4 }}
+                  >
+                    <CheckCircle2 size={14} /> {savingRules ? 'Saving...' : 'Save Alert & Telegram Rules'}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="council-panel-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <strong style={{ fontSize: 12, color: '#f8fafc', fontFamily: 'JetBrains Mono, monospace', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Bell size={14} color="#00F0FF" /> CHRONOLOGICAL AGENT COUNCIL ALERTS ({councilAlerts.length})
+                </strong>
+                <button type="button" onClick={() => handleAckAlerts({ all: true })} className="council-mini-btn">
+                  Acknowledge All ({ledger?.unread_alerts ?? 0})
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 540, overflowY: 'auto' }}>
+                {councilAlerts.length === 0 ? (
+                  <div style={{ color: '#64748b', padding: 24, textAlign: 'center', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
+                    No council alerts recorded yet. Click "Test Alert Sweep" or click "Alert" on any tracked stock.
+                  </div>
+                ) : (
+                  councilAlerts.map((al) => (
+                    <div key={al.id} className={`council-alert-row ${!al.acknowledged ? 'unread' : ''}`}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span className={`council-state-pill ${al.state_to}`}>{al.alert_type}</span>
+                          <strong style={{ color: '#ffffff', fontSize: 12 }}>{al.ticker}</strong>
+                          <span style={{ fontSize: 10, color: '#94a3b8' }}>
+                            Score {al.council_score}/100 · {al.engine_count} engines
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 9.5, color: '#64748b', fontFamily: 'JetBrains Mono, monospace' }}>
+                          {al.sent_sse && <span style={{ color: '#00F0FF' }}>SSE ✓</span>}
+                          {al.sent_telegram && <span style={{ color: '#00E676' }}>TG ✓</span>}
+                          <span>{String(al.created_at).slice(5, 16).replace('T', ' ')}</span>
+                          {!al.acknowledged && (
+                            <button type="button" onClick={() => handleAckAlerts({ id: al.id })} className="council-mini-btn">
+                              Ack
+                            </button>
+                          )}
+                          <button type="button" onClick={() => openDeepDive(al.ticker)} className="council-mini-btn">
+                            Inspect
+                          </button>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45 }}>{al.message}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* WORKSPACE VIEW C: SELF-CORRECTING AGENT & SCANNER SCORECARD      */}
+        {/* ================================================================ */}
+        {workspaceMode === 'scorecard' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="council-panel-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <strong style={{ fontSize: 12.5, color: '#00F0FF', fontFamily: 'JetBrains Mono, monospace' }}>
+                  🏆 6-AGENT SELF-CORRECTING ACCURACY &amp; WEIGHT CALIBRATION (10D TRAILING LAKEHOUSE OUTCOMES)
+                </strong>
+                <span style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'JetBrains Mono, monospace' }}>
+                  Universe n={scorecard.universe_sample_n ?? 0} · Multi-Engine WR: {scorecard.multi_engine_10d?.win_rate_pct ?? '—'}% ({scorecard.multi_engine_10d?.avg_ret_pct ?? '—'}%)
+                </span>
+              </div>
+
+              <div className="council-scorecard-grid">
+                {(scorecard.agents || []).map((ag) => (
+                  <div key={ag.id} className="council-agent-box" style={{ borderTop: '2px solid #00F0FF' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ color: '#f8fafc', fontSize: 11.5 }}>{ag.name}</strong>
+                      <span style={{ fontSize: 10, color: '#fbbf24', fontWeight: 800 }}>Wt {ag.weight_pct}%</span>
+                    </div>
+                    <div style={{ fontSize: 10, color: '#94a3b8' }}>{ag.role}</div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, fontSize: 10.5, fontFamily: 'JetBrains Mono, monospace' }}>
+                      <span style={{ color: '#00E676', fontWeight: 800 }}>Win Rate: {ag.win_rate_pct != null ? `${ag.win_rate_pct}%` : '—'}</span>
+                      <span style={{ color: '#38bdf8' }}>Avg 10D: {ag.avg_10d_ret_pct != null ? `${ag.avg_10d_ret_pct >= 0 ? '+' : ''}${ag.avg_10d_ret_pct}%` : '—'}</span>
+                      <span style={{ color: '#64748b' }}>n={ag.sample_n}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="council-table-wrap">
+              <table className="council-table">
+                <thead>
+                  <tr>
+                    <th>Scanner / Engine</th>
+                    <th>Tracked Stocks</th>
+                    <th>Weight Mult</th>
+                    <th>10D Win Rate</th>
+                    <th>Avg 10D Return</th>
+                    <th>Sample Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(scorecard.scanners || []).map((sc) => (
+                    <tr key={sc.engine}>
+                      <td style={{ fontWeight: 800, color: '#f8fafc' }}>{sc.engine}</td>
+                      <td>{sc.tracked_stocks}</td>
+                      <td style={{ color: '#fbbf24' }}>{sc.weight_multiplier}x</td>
+                      <td style={{ color: (sc.win_rate_pct ?? 0) >= 60 ? '#00E676' : '#cbd5e1', fontWeight: 800 }}>
+                        {sc.win_rate_pct != null ? `${sc.win_rate_pct}%` : '—'}
+                      </td>
+                      <td style={{ color: (sc.avg_10d_ret_pct ?? 0) >= 0 ? '#00E676' : '#ff5c85', fontWeight: 800 }}>
+                        {sc.avg_10d_ret_pct != null ? `${sc.avg_10d_ret_pct >= 0 ? '+' : ''}${sc.avg_10d_ret_pct}%` : '—'}
+                      </td>
+                      <td style={{ color: '#94a3b8' }}>n={sc.sample_n}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ================================================================== */}
+      {/* WORKSPACE VIEW D: SINGLE-TICKER 8-COUNCIL DEEP DIVE                */}
+      {/* ================================================================== */}
+      {workspaceMode === 'deep_dive' && (
+      <>
       {/* ------------------------------------------------------------------ */}
       {/* 1. MASTER COMMAND & TICKER RIBBON                                  */}
       {/* ------------------------------------------------------------------ */}
@@ -768,7 +1563,7 @@ export default function LiveAgentsDashboard({ initialTicker = 'NVDA' }) {
           {/* ------------------------------------------------------------------ */}
           {/* 4. NAVIGATION TABS                                                 */}
           {/* ------------------------------------------------------------------ */}
-          <div className="agents-tabs-bar">
+          <div className="agents-tabs-bar" style={{ flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
@@ -1213,6 +2008,8 @@ export default function LiveAgentsDashboard({ initialTicker = 'NVDA' }) {
             </div>
           )}
         </>
+      )}
+      </>
       )}
     </div>
   );

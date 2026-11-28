@@ -32,3 +32,10 @@ dist-ssr
 backend/data/
 data/
 backend/cache/
+
+# Python bytecode & SQLite WAL sidecars
+__pycache__/
+*.pyc
+*.pyo
+*.db-wal
+*.db-shm

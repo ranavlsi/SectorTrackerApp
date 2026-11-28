@@ -1,198 +1,198 @@
 # 🤖 Institutional Quantitative AI Playbook 3.0 (11-Engine Clubbed Intelligence)
 
-**Generation Date:** Thursday, November 26, 2026
+**Generation Date:** Friday, November 27, 2026
 
-**Market Posture:** `RISK_OFF` (Health Score: 8.3/100) · Defensive Sizing (0.50% - 0.75% per trade · Harvest T1 early)
+**Market Posture:** `RISK_OFF` (Health Score: 11.9/100) · Defensive Sizing (0.50% - 0.75% per trade · Harvest T1 early)
 
 ---
 
-## 1. $GME · Alpha Breakout & Volatility Contraction 🚀
-**Current Price:** $26.97 | **Conviction:** 96/100 A+ Institutional | **Confluence:** 7 Engines (5/5 Domains)
+## 1. $CROX · Moving Average Cushion & Pullback 🛡️
+**Current Price:** $162.02 | **Conviction:** 95/100 A+ Institutional | **Confluence:** 7 Engines (5/5 Domains)
 
-> GME clubs 5/5 institutional domains (7 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved -3.8% (-3.8% Alpha vs SPY, RS Rating 97), 10D/30D Realized Vol is 0.82x (30.4% vs 37.3% HV, 30D IV 65.1%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -3.3% stop ($26.07) targets 1:3.4 R:R to T1 ($30.07).
+> CROX clubs 5/5 institutional domains (7 engines: Relative Strength, Darvas About To, Vah Rejection Fixed): 30D Price moved +31.6% (+31.6% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 0.5x (37.5% vs 74.5% HV, 30D IV 41.9%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -3.5% stop ($156.35) targets 1:2.4 R:R to T1 ($175.63).
 
-- **Last 30D Movement:** Price `-3.8%` (`-3.8%` Alpha vs SPY) · `15W/15L` · U/D Vol `1.09x`
-- **Volatility Intelligence:** `🧬 Vol Coiling (-18% 10D/30D HV)` · 30D IV `65.1%` vs 30D HV `37.3%` (10D HV `30.4%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +6.2%)` → Next Month `Dec` (`50%` Win, `-1.5%` Avg)
+- **Last 30D Movement:** Price `+31.6%` (`+31.6%` Alpha vs SPY) · `17W/13L` · U/D Vol `1.66x`
+- **Volatility Intelligence:** `🧬 Vol Coiling (-50% 10D/30D HV)` · 30D IV `41.9%` vs 30D HV `74.5%` (10D HV `37.5%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +5.8%)` → Next Month `Dec` (`100%` Win, `+2.2%` Avg)
 
 ### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$26.75` ── `$27.19` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$26.07` (-3.3% Risk Floor)
-- **Target 1 (Pin Target):** `$30.07` (+11.5%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$32.41` (+20.2%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (65.1%) commands a +27.8% risk premium over 30D HV (37.3%). Sell rich wing vol via $27/$30 Bull Call Spread or Bull Put Credit Spread.`
-- **Risk/Reward Expectancy:** `1:3.4` (T1) / `1:6.0` (T2)
+- **Accumulation Corridor:** `$160.72` ── `$163.32` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$156.35` (-3.5% Risk Floor)
+- **Target 1 (Pin Target):** `$175.63` (+8.4%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$185.84` (+14.7%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (41.9%) is cheap vs 30D Realized HV (74.5%, VRP -32.6%). Favor Long $161 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:2.4` (T1) / `1:4.2` (T2)
 
 ---
 
-## 2. $CROX · Moving Average Cushion & Pullback 🛡️
-**Current Price:** $159.93 | **Conviction:** 95/100 A+ Institutional | **Confluence:** 8 Engines (5/5 Domains)
+## 2. $V · Alpha Breakout & Volatility Contraction 🚀
+**Current Price:** $429.56 | **Conviction:** 94/100 A+ Institutional | **Confluence:** 7 Engines (5/5 Domains)
 
-> CROX clubs 5/5 institutional domains (8 engines: Relative Strength, Vah Rejection Fixed, Fvg Sma Confluence): 30D Price moved +28.2% (+28.2% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 0.51x (38.7% vs 76.0% HV, 30D IV 41.1%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -3.5% stop ($154.33) targets 1:2.3 R:R to T1 ($172.96).
+> V clubs 5/5 institutional domains (7 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +6.9% (+6.9% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 1.08x (28.0% vs 25.9% HV, 30D IV 22.6%), backed by 🚀 Call Accumulation and Nov Seasonality (80% win rate). Defined -3.5% stop ($414.53) targets 1:2.4 R:R to T1 ($465.63).
 
-- **Last 30D Movement:** Price `+28.2%` (`+28.2%` Alpha vs SPY) · `17W/13L` · U/D Vol `1.73x`
-- **Volatility Intelligence:** `🧬 Vol Coiling (-49% 10D/30D HV)` · 30D IV `41.1%` vs 30D HV `76.0%` (10D HV `38.7%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +5.1%)` → Next Month `Dec` (`100%` Win, `+2.2%` Avg)
+- **Last 30D Movement:** Price `+6.9%` (`+6.9%` Alpha vs SPY) · `18W/12L` · U/D Vol `1.37x`
+- **Volatility Intelligence:** `💎 Cheap Vega (IV/HV 0.87x)` · 30D IV `22.6%` vs 30D HV `25.9%` (10D HV `28.0%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 80% Win · +4.1%)` → Next Month `Dec` (`80%` Win, `+1.5%` Avg)
 
 ### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$158.65` ── `$161.21` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$154.33` (-3.5% Risk Floor)
-- **Target 1 (Pin Target):** `$172.96` (+8.1%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$185.41` (+15.9%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (41.1%) is cheap vs 30D Realized HV (76.0%, VRP -34.9%). Favor Long $159 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
-- **Risk/Reward Expectancy:** `1:2.3` (T1) / `1:4.6` (T2)
+- **Accumulation Corridor:** `$426.12` ── `$433.0` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$414.53` (-3.5% Risk Floor)
+- **Target 1 (Pin Target):** `$465.63` (+8.4%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$492.68` (+14.7%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (22.6%) is cheap vs 30D Realized HV (25.9%, VRP -3.3%). Favor Long $426 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:2.4` (T1) / `1:4.2` (T2)
 
 ---
 
-## 3. $BHC · Alpha Breakout & Volatility Contraction 🚀
-**Current Price:** $8.52 | **Conviction:** 94/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
+## 3. $KIM · Short Squeeze & Gamma Runner 🔥
+**Current Price:** $26.03 | **Conviction:** 94/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
 
-> BHC clubs 5/5 institutional domains (6 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +35.0% (+35.0% Alpha vs SPY, RS Rating 96), 10D/30D Realized Vol is 0.41x (36.2% vs 88.4% HV, 30D IV 49.0%), backed by 🚀 Call Accumulation and Nov Seasonality (50% win rate). Defined -3.5% stop ($8.22) targets 1:4.2 R:R to T1 ($9.77).
+> KIM clubs 5/5 institutional domains (6 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +13.6% (+13.6% Alpha vs SPY, RS Rating 91), 10D/30D Realized Vol is 0.51x (11.6% vs 22.6% HV, 30D IV 23.9%), backed by 🚀 Options Tailwind and Nov Seasonality (50% win rate). Defined -1.2% stop ($25.71) targets 1:4.2 R:R to T1 ($27.37).
 
-- **Last 30D Movement:** Price `+35.0%` (`+35.0%` Alpha vs SPY) · `18W/12L` · U/D Vol `2.17x`
-- **Volatility Intelligence:** `🧬 Vol Coiling (-59% 10D/30D HV)` · 30D IV `49.0%` vs 30D HV `88.4%` (10D HV `36.2%`)
-- **Seasonality Intelligence:** `⚖️ Neutral Seasonality (Nov 50% Win)` → Next Month `Dec` (`50%` Win, `+2.9%` Avg)
-
-### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$8.45` ── `$8.59` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$8.22` (-3.5% Risk Floor)
-- **Target 1 (Pin Target):** `$9.77` (+14.7%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$10.5` (+23.2%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (49.0%) is cheap vs 30D Realized HV (88.4%, VRP -39.4%). Favor Long $8.5 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
-- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:6.6` (T2)
-
----
-
-## 4. $V · Alpha Breakout & Volatility Contraction 🚀
-**Current Price:** $424.39 | **Conviction:** 93/100 A+ Institutional | **Confluence:** 7 Engines (5/5 Domains)
-
-> V clubs 5/5 institutional domains (7 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +6.4% (+6.4% Alpha vs SPY, RS Rating 93), 10D/30D Realized Vol is 1.08x (28.3% vs 26.3% HV, 30D IV 24.6%), backed by 🚀 Call Accumulation and Nov Seasonality (70% win rate). Defined -3.5% stop ($409.54) targets 1:2.5 R:R to T1 ($461.75).
-
-- **Last 30D Movement:** Price `+6.4%` (`+6.4%` Alpha vs SPY) · `18W/12L` · U/D Vol `1.42x`
-- **Volatility Intelligence:** `⚖️ Orderly Vol (IV/HV 0.94x)` · 30D IV `24.6%` vs 30D HV `26.3%` (10D HV `28.3%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 70% Win · +3.5%)` → Next Month `Dec` (`80%` Win, `+1.5%` Avg)
-
-### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$420.99` ── `$427.79` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$409.54` (-3.5% Risk Floor)
-- **Target 1 (Pin Target):** `$461.75` (+8.8%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$488.48` (+15.1%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (24.6%) is cheap vs 30D Realized HV (26.3%, VRP -1.7%). Favor Long $421 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
-- **Risk/Reward Expectancy:** `1:2.5` (T1) / `1:4.3` (T2)
-
----
-
-## 5. $EW · Alpha Breakout & Volatility Contraction 🚀
-**Current Price:** $106.36 | **Conviction:** 93/100 A+ Institutional | **Confluence:** 5 Engines (5/5 Domains)
-
-> EW clubs 5/5 institutional domains (5 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +20.7% (+20.7% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 0.93x (23.9% vs 25.7% HV, 30D IV 27.4%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -2.3% stop ($103.88) targets 1:4.2 R:R to T1 ($116.78).
-
-- **Last 30D Movement:** Price `+20.7%` (`+20.7%` Alpha vs SPY) · `20W/10L` · U/D Vol `2.29x`
-- **Volatility Intelligence:** `⚖️ Orderly Vol (IV/HV 1.07x)` · 30D IV `27.4%` vs 30D HV `25.7%` (10D HV `23.9%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +10.4%)` → Next Month `Dec` (`50%` Win, `+1.1%` Avg)
-
-### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$105.51` ── `$108.22` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$103.88` (-2.3% Risk Floor)
-- **Target 1 (Pin Target):** `$116.78` (+9.8%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$128.1` (+20.4%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (27.4%) is cheap vs 30D Realized HV (25.7%, VRP +1.7%). Favor Long $106 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
-- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:8.8` (T2)
-
----
-
-## 6. $IBN · Short Squeeze & Gamma Runner 🔥
-**Current Price:** $36.5 | **Conviction:** 93/100 A+ Institutional | **Confluence:** 5 Engines (5/5 Domains)
-
-> IBN clubs 5/5 institutional domains (5 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +24.0% (+24.0% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 0.53x (13.9% vs 26.1% HV, 30D IV 25.7%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -3.5% stop ($35.22) targets 1:4.2 R:R to T1 ($41.88).
-
-- **Last 30D Movement:** Price `+24.0%` (`+24.0%` Alpha vs SPY) · `20W/10L` · U/D Vol `3.03x`
-- **Volatility Intelligence:** `🧬 Vol Coiling (-47% 10D/30D HV)` · 30D IV `25.7%` vs 30D HV `26.1%` (10D HV `13.9%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +13.5%)` → Next Month `Dec` (`0%` Win, `-3.4%` Avg)
-
-### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$36.21` ── `$36.79` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$35.22` (-3.5% Risk Floor)
-- **Target 1 (Pin Target):** `$41.88` (+14.7%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$47.09` (+29.0%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (25.7%) is cheap vs 30D Realized HV (26.1%, VRP -0.4%). Favor Long $36 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
-- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:8.3` (T2)
-
----
-
-## 7. $OKTA · Moving Average Cushion & Pullback 🛡️
-**Current Price:** $201.77 | **Conviction:** 91/100 A+ Institutional | **Confluence:** 8 Engines (5/5 Domains)
-
-> OKTA clubs 5/5 institutional domains (8 engines: Fvg Sma Confluence, Smc Divergence Reversal, Earnings Surge): 30D Price moved -3.2% (-3.2% Alpha vs SPY, RS Rating 99), 10D/30D Realized Vol is 1.04x (91.2% vs 88.0% HV, 30D IV 101.1%), backed by 🚀 Call Accumulation and Nov Seasonality (0% win rate). Defined -3.5% stop ($194.71) targets 1:4.2 R:R to T1 ($231.42).
-
-- **Last 30D Movement:** Price `-3.2%` (`-3.2%` Alpha vs SPY) · `17W/13L` · U/D Vol `1.64x`
-- **Volatility Intelligence:** `⚖️ Orderly Vol (IV/HV 1.15x)` · 30D IV `101.1%` vs 30D HV `88.0%` (10D HV `91.2%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 0% Win · -7.7%)` → Next Month `Dec` (`100%` Win, `+4.6%` Avg)
-
-### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$200.16` ── `$203.38` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$194.71` (-3.5% Risk Floor)
-- **Target 1 (Pin Target):** `$231.42` (+14.7%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$272.33` (+35.0%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Balanced vol pricing (30D IV 101.1% vs 30D HV 88.0%). Execute $200/$231 Bull Call Vertical (30-45 DTE) for defined 1:3+ payoff.`
-- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:10.0` (T2)
-
----
-
-## 8. $KO · Alpha Breakout & Volatility Contraction 🚀
-**Current Price:** $97.59 | **Conviction:** 91/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
-
-> KO clubs 5/5 institutional domains (6 engines: Emerging Leaders, Best Acting Stocks, Wick Supply Absorption): 30D Price moved +6.1% (+6.1% Alpha vs SPY, RS Rating 85), 10D/30D Realized Vol is 0.98x (19.9% vs 20.3% HV, 30D IV 20.1%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -2.2% stop ($95.48) targets 1:3.4 R:R to T1 ($104.82).
-
-- **Last 30D Movement:** Price `+6.1%` (`+6.1%` Alpha vs SPY) · `16W/14L` · U/D Vol `1.09x`
-- **Volatility Intelligence:** `⚖️ Orderly Vol (IV/HV 0.99x)` · 30D IV `20.1%` vs 30D HV `20.3%` (10D HV `19.9%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +4.9%)` → Next Month `Dec` (`0%` Win, `-3.3%` Avg)
-
-### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$96.81` ── `$98.37` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$95.48` (-2.2% Risk Floor)
-- **Target 1 (Pin Target):** `$104.82` (+7.4%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$108.62` (+11.3%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Balanced vol pricing (30D IV 20.1% vs 30D HV 20.3%). Execute $97/$105 Bull Call Vertical (30-45 DTE) for defined 1:3+ payoff.`
-- **Risk/Reward Expectancy:** `1:3.4` (T1) / `1:5.2` (T2)
-
----
-
-## 9. $KIM · Short Squeeze & Gamma Runner 🔥
-**Current Price:** $26.05 | **Conviction:** 91/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
-
-> KIM clubs 5/5 institutional domains (6 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +14.9% (+14.9% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 0.54x (12.3% vs 22.6% HV, 30D IV 23.7%), backed by 🚀 Options Tailwind and Nov Seasonality (50% win rate). Defined -3.4% stop ($25.17) targets 1:2.4 R:R to T1 ($28.12).
-
-- **Last 30D Movement:** Price `+14.9%` (`+14.9%` Alpha vs SPY) · `19W/11L` · U/D Vol `1.68x`
-- **Volatility Intelligence:** `🧬 Vol Coiling (-46% 10D/30D HV)` · 30D IV `23.7%` vs 30D HV `22.6%` (10D HV `12.3%`)
+- **Last 30D Movement:** Price `+13.6%` (`+13.6%` Alpha vs SPY) · `18W/12L` · U/D Vol `1.57x`
+- **Volatility Intelligence:** `🧬 Vol Coiling (-49% 10D/30D HV)` · 30D IV `23.9%` vs 30D HV `22.6%` (10D HV `11.6%`)
 - **Seasonality Intelligence:** `⚖️ Neutral Seasonality (Nov 50% Win)` → Next Month `Dec` (`0%` Win, `-4.0%` Avg)
 
 ### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$25.84` ── `$26.26` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$25.17` (-3.4% Risk Floor)
-- **Target 1 (Pin Target):** `$28.12` (+7.9%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$29.87` (+14.7%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Implied Vol (23.7%) is cheap vs 30D Realized HV (22.6%, VRP +1.1%). Favor Long $26 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
-- **Risk/Reward Expectancy:** `1:2.4` (T1) / `1:4.3` (T2)
+- **Accumulation Corridor:** `$25.82` ── `$26.24` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$25.71` (-1.2% Risk Floor)
+- **Target 1 (Pin Target):** `$27.37` (+5.1%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$27.95` (+7.4%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (23.9%) is cheap vs 30D Realized HV (22.6%, VRP +1.3%). Favor Long $26 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:6.0` (T2)
 
 ---
 
-## 10. $BAX · Alpha Breakout & Volatility Contraction 🚀
-**Current Price:** $27.26 | **Conviction:** 91/100 A+ Institutional | **Confluence:** 5 Engines (5/5 Domains)
+## 4. $GME · Alpha Breakout & Volatility Contraction 🚀
+**Current Price:** $26.34 | **Conviction:** 94/100 A+ Institutional | **Confluence:** 5 Engines (5/5 Domains)
 
-> BAX clubs 5/5 institutional domains (5 engines: Emerging Leaders, Wick Supply Absorption,  Confluence Leaders): 30D Price moved +5.8% (+5.8% Alpha vs SPY, RS Rating 95), 10D/30D Realized Vol is 0.75x (34.2% vs 45.7% HV, 30D IV 42.6%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -3.5% stop ($26.31) targets 1:3.0 R:R to T1 ($30.14).
+> GME clubs 5/5 institutional domains (5 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved -1.8% (-1.8% Alpha vs SPY, RS Rating 95), 10D/30D Realized Vol is 0.92x (33.7% vs 36.7% HV, 30D IV 61.1%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -1.2% stop ($26.02) targets 1:4.2 R:R to T1 ($27.68).
 
-- **Last 30D Movement:** Price `+5.8%` (`+5.8%` Alpha vs SPY) · `16W/14L` · U/D Vol `1.13x`
-- **Volatility Intelligence:** `🧬 Vol Coiling (-25% 10D/30D HV)` · 30D IV `42.6%` vs 30D HV `45.7%` (10D HV `34.2%`)
-- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +10.0%)` → Next Month `Dec` (`50%` Win, `-5.8%` Avg)
+- **Last 30D Movement:** Price `-1.8%` (`-1.8%` Alpha vs SPY) · `14W/16L` · U/D Vol `0.95x`
+- **Volatility Intelligence:** `🧬 Vol Coiling (-8% 10D/30D HV)` · 30D IV `61.1%` vs 30D HV `36.7%` (10D HV `33.7%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +4.9%)` → Next Month `Dec` (`50%` Win, `-1.5%` Avg)
 
 ### 🎯 Precision Execution Deck
-- **Accumulation Corridor:** `$27.04` ── `$27.65` (🎯 IN BUY ZONE)
-- **Invalidation Sentinel (Stop Loss):** `$26.31` (-3.5% Risk Floor)
-- **Target 1 (Pin Target):** `$30.14` (+10.6%) → *Trim 50% & Ratchet Stop to Breakeven*
-- **Target 2 (Runner Target):** `$32.68` (+19.9%) → *15m / 10-EMA Trailing Stop*
-- **Options Strategy:** `Balanced vol pricing (30D IV 42.6% vs 30D HV 45.7%). Execute $27/$30 Bull Call Vertical (30-45 DTE) for defined 1:3+ payoff.`
-- **Risk/Reward Expectancy:** `1:3.0` (T1) / `1:5.7` (T2)
+- **Accumulation Corridor:** `$26.13` ── `$26.55` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$26.02` (-1.2% Risk Floor)
+- **Target 1 (Pin Target):** `$27.68` (+5.1%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$32.41` (+23.0%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (61.1%) commands a +24.4% risk premium over 30D HV (36.7%). Sell rich wing vol via $26/$27.5 Bull Call Spread or Bull Put Credit Spread.`
+- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:19.0` (T2)
+
+---
+
+## 5. $KHC · Short Squeeze & Gamma Runner 🔥
+**Current Price:** $26.49 | **Conviction:** 93/100 A+ Institutional | **Confluence:** 9 Engines (5/5 Domains)
+
+> KHC clubs 5/5 institutional domains (9 engines: Chop Incubation Leaders, Emerging Leaders, Best Acting Stocks): 30D Price moved +11.9% (+11.9% Alpha vs SPY, RS Rating 75), 10D/30D Realized Vol is 0.82x (27.8% vs 34.1% HV, 30D IV 30.1%), backed by 🚀 Options Tailwind and Nov Seasonality (100% win rate). Defined -2.6% stop ($25.81) targets 1:3.1 R:R to T1 ($28.59).
+
+- **Last 30D Movement:** Price `+11.9%` (`+11.9%` Alpha vs SPY) · `15W/15L` · U/D Vol `1.22x`
+- **Volatility Intelligence:** `💎 Cheap Vega (IV/HV 0.88x)` · 30D IV `30.1%` vs 30D HV `34.1%` (10D HV `27.8%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +6.8%)` → Next Month `Dec` (`0%` Win, `-4.4%` Avg)
+
+### 🎯 Precision Execution Deck
+- **Accumulation Corridor:** `$26.28` ── `$26.7` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$25.81` (-2.6% Risk Floor)
+- **Target 1 (Pin Target):** `$28.59` (+7.9%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$30.49` (+15.1%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (30.1%) is cheap vs 30D Realized HV (34.1%, VRP -4.0%). Favor Long $26.5 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:3.1` (T1) / `1:5.9` (T2)
+
+---
+
+## 6. $DIS · Alpha Breakout & Volatility Contraction 🚀
+**Current Price:** $127.24 | **Conviction:** 93/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
+
+> DIS clubs 5/5 institutional domains (6 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +15.1% (+15.1% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 1.25x (33.2% vs 26.6% HV, 30D IV 24.4%), backed by 🚀 Call Accumulation and Nov Seasonality (50% win rate). Defined -3.5% stop ($122.79) targets 1:2.4 R:R to T1 ($137.92).
+
+- **Last 30D Movement:** Price `+15.1%` (`+15.1%` Alpha vs SPY) · `17W/13L` · U/D Vol `1.25x`
+- **Volatility Intelligence:** `💎 Cheap Vega (IV/HV 0.92x)` · 30D IV `24.4%` vs 30D HV `26.6%` (10D HV `33.2%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 50% Win · +3.7%)` → Next Month `Dec` (`50%` Win, `+2.4%` Avg)
+
+### 🎯 Precision Execution Deck
+- **Accumulation Corridor:** `$126.22` ── `$127.73` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$122.79` (-3.5% Risk Floor)
+- **Target 1 (Pin Target):** `$137.92` (+8.4%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$145.93` (+14.7%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (24.4%) is cheap vs 30D Realized HV (26.6%, VRP -2.2%). Favor Long $126 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:2.4` (T1) / `1:4.2` (T2)
+
+---
+
+## 7. $EW · Alpha Breakout & Volatility Contraction 🚀
+**Current Price:** $106.0 | **Conviction:** 93/100 A+ Institutional | **Confluence:** 5 Engines (5/5 Domains)
+
+> EW clubs 5/5 institutional domains (5 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +22.4% (+22.4% Alpha vs SPY, RS Rating 92), 10D/30D Realized Vol is 0.94x (24.0% vs 25.6% HV, 30D IV 27.6%), backed by 🚀 Call Accumulation and Nov Seasonality (100% win rate). Defined -1.5% stop ($104.36) targets 1:4.2 R:R to T1 ($112.89).
+
+- **Last 30D Movement:** Price `+22.4%` (`+22.4%` Alpha vs SPY) · `19W/11L` · U/D Vol `2.09x`
+- **Volatility Intelligence:** `⚖️ Orderly Vol (IV/HV 1.08x)` · 30D IV `27.6%` vs 30D HV `25.6%` (10D HV `24.0%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +10.2%)` → Next Month `Dec` (`50%` Win, `+1.1%` Avg)
+
+### 🎯 Precision Execution Deck
+- **Accumulation Corridor:** `$105.15` ── `$108.22` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$104.36` (-1.5% Risk Floor)
+- **Target 1 (Pin Target):** `$112.89` (+6.5%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$128.1` (+20.8%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (27.6%) is cheap vs 30D Realized HV (25.6%, VRP +2.0%). Favor Long $105 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:13.5` (T2)
+
+---
+
+## 8. $AAPL · Short Squeeze & Gamma Runner 🔥
+**Current Price:** $358.54 | **Conviction:** 92/100 A+ Institutional | **Confluence:** 7 Engines (5/5 Domains)
+
+> AAPL clubs 5/5 institutional domains (7 engines: Emerging Leaders, Realsimple Framework,  Confluence Leaders): 30D Price moved +4.5% (+4.5% Alpha vs SPY, RS Rating 85), 10D/30D Realized Vol is 0.75x (18.4% vs 24.5% HV, 30D IV 21.8%), backed by 🐋 Whale Sweeps and Nov Seasonality (80% win rate). Defined -3.5% stop ($345.99) targets 1:2.4 R:R to T1 ($388.66).
+
+- **Last 30D Movement:** Price `+4.5%` (`+4.5%` Alpha vs SPY) · `14W/16L` · U/D Vol `0.84x`
+- **Volatility Intelligence:** `🧬 Vol Coiling (-25% 10D/30D HV)` · 30D IV `21.8%` vs 30D HV `24.5%` (10D HV `18.4%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 80% Win · +3.1%)` → Next Month `Dec` (`60%` Win, `+1.2%` Avg)
+
+### 🎯 Precision Execution Deck
+- **Accumulation Corridor:** `$355.67` ── `$361.41` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$345.99` (-3.5% Risk Floor)
+- **Target 1 (Pin Target):** `$388.66` (+8.4%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$411.25` (+14.7%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (21.8%) is cheap vs 30D Realized HV (24.5%, VRP -2.7%). Favor Long $356 Call Outright (45-60 DTE, ~0.60Δ) or Long Call Diagonal.`
+- **Risk/Reward Expectancy:** `1:2.4` (T1) / `1:4.2` (T2)
+
+---
+
+## 9. $CL · Short Squeeze & Gamma Runner 🔥
+**Current Price:** $99.76 | **Conviction:** 91/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
+
+> CL clubs 5/5 institutional domains (6 engines: Best Acting Stocks,  Confluence Leaders, Clean Uptrend 9 13): 30D Price moved +6.6% (+6.6% Alpha vs SPY, RS Rating 85), 10D/30D Realized Vol is 0.79x (21.9% vs 27.7% HV, 30D IV 25.7%), backed by ⚖️ Neutral Rebalancing and Nov Seasonality (100% win rate). Defined -1.3% stop ($98.49) targets 1:4.2 R:R to T1 ($105.09).
+
+- **Last 30D Movement:** Price `+6.6%` (`+6.6%` Alpha vs SPY) · `15W/15L` · U/D Vol `1.01x`
+- **Volatility Intelligence:** `🧬 Vol Coiling (-21% 10D/30D HV)` · 30D IV `25.7%` vs 30D HV `27.7%` (10D HV `21.9%`)
+- **Seasonality Intelligence:** `🌊 Seasonal Tailwind (Nov 100% Win · +4.5%)` → Next Month `Dec` (`0%` Win, `-3.8%` Avg)
+
+### 🎯 Precision Execution Deck
+- **Accumulation Corridor:** `$98.96` ── `$100.56` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$98.49` (-1.3% Risk Floor)
+- **Target 1 (Pin Target):** `$105.09` (+5.3%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$107.38` (+7.6%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (25.7%) commands a +-2.0% risk premium over 30D HV (27.7%). Sell rich wing vol via $99/$105 Bull Call Spread or Bull Put Credit Spread.`
+- **Risk/Reward Expectancy:** `1:4.2` (T1) / `1:6.0` (T2)
+
+---
+
+## 10. $HST · Alpha Breakout & Volatility Contraction 🚀
+**Current Price:** $25.07 | **Conviction:** 91/100 A+ Institutional | **Confluence:** 6 Engines (5/5 Domains)
+
+> HST clubs 5/5 institutional domains (6 engines: Emerging Leaders, Best Acting Stocks,  Confluence Leaders): 30D Price moved +4.6% (+4.6% Alpha vs SPY, RS Rating 95), 10D/30D Realized Vol is 0.91x (25.9% vs 28.4% HV, 30D IV 33.0%), backed by 📈 Bullish Call Dominance and Nov Seasonality (50% win rate). Defined -3.0% stop ($24.33) targets 1:3.1 R:R to T1 ($27.33).
+
+- **Last 30D Movement:** Price `+4.6%` (`+4.6%` Alpha vs SPY) · `18W/12L` · U/D Vol `1.5x`
+- **Volatility Intelligence:** `⚖️ Orderly Vol (IV/HV 1.16x)` · 30D IV `33.0%` vs 30D HV `28.4%` (10D HV `25.9%`)
+- **Seasonality Intelligence:** `☀️ Favorable Seasonality (Nov 50% Win · +4.6%)` → Next Month `Dec` (`50%` Win, `-0.4%` Avg)
+
+### 🎯 Precision Execution Deck
+- **Accumulation Corridor:** `$24.87` ── `$25.27` (🎯 IN BUY ZONE)
+- **Invalidation Sentinel (Stop Loss):** `$24.33` (-3.0% Risk Floor)
+- **Target 1 (Pin Target):** `$27.33` (+9.0%) → *Trim 50% & Ratchet Stop to Breakeven*
+- **Target 2 (Runner Target):** `$28.66` (+14.3%) → *15m / 10-EMA Trailing Stop*
+- **Options Strategy:** `Implied Vol (33.0%) commands a +4.6% risk premium over 30D HV (28.4%). Sell rich wing vol via $25/$27.5 Bull Call Spread or Bull Put Credit Spread.`
+- **Risk/Reward Expectancy:** `1:3.1` (T1) / `1:4.9` (T2)
 
 ---
 

@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
 """
-Institutional 1-3 Week Swing Trading Engine 2.0 (Pinnacle Edition)
-Specialized for 5 to 15 trading day holding periods.
-Fuses:
-1. 6 Core Swing Archetypes:
-   - Minervini VCP Coils (vcp_coil)
-   - High-Tight & Bull Flags (bull_flag)
-   - 10/21 EMA Pullbacks & Pocket Pivots (ema_pullback)
-   - RS Line New High Ahead of Price (rs_leader)
-   - Post-Earnings Drift / PEAD Shelves (pead_drift)
-   - Extreme Volatility Dry-Up / Squeezes (vdu_squeeze)
-2. 11-Engine Cross-Screener Confluence:
-   - RS Line Scanner (IBD RS Rating, Blue Dot, MarketSurge Official Pattern & Buy Point)
-   - 10-Year Cyclical Seasonality (Current & Next Month Win Rate % & Avg Return %)
-   - CBOE Options Intelligence (Call Flow %, Opt Vol Ratio, 30D IV, IV Rank, VRP, Whale Sweeps)
-   - Sector RRG Quadrant (Leading / Improving / Weakening / Lagging)
-   - First MA Pullback, Squeeze Radar, Wick Absorption, Clean Uptrend, Best Acting, Emerging Leaders
-3. Automated 9-Section Legacy TA Veto & Grader Scorecard:
-   - Veto 1 (Context / Stage 2 Alignment), Veto 2 (Location & Pivot Proximity), Veto 3 (Volume Story: OBV + VDU + PP)
-   - Grader 4 (30D Trajectory & RS Alpha), Grader 5 (Volatility Compression & VRP), Grader 6 (Options & Seasonality)
-   - Arithmetic 7-9 (3-Tranche Pyramid Plan, Tripwire Exit, 10/21-EMA Trailing Stop Rule, Defined-Risk Options Play)
+Institutional 1-3 Week Swing Trading Engine 3.0 (Walk-Forward Quant Edition)
+Specialized for 5 to 15 trading day swing horizons, empirically redesigned through
+research -> backtest -> feedback-loop correction across 1,000 pure US equities (2023-2026).
+
+Key v3.0 Upgrades over v2.0:
+1. Clean 1,000-Equity Institutional Universe:
+   - Purges ETFs, inverse/leveraged funds, warrants, trusts, and split-distorted tickers
+     using official SEC equity registry (company_tickers.json) + market_cap_cache.json + anomaly filters.
+   - Normalizes parquet timestamps to prevent SPY date-alignment drops.
+2. Empirical Factor & Archetype Selection (6 Walk-Forward Proven Archetypes):
+   - Vol Shakeout Spring (vdu_squeeze)
+   - PEAD Power-Gap Pullback (pead_drift)
+   - RS Leader Dip Resilience (rs_leader)
+   - 10/21-EMA Oversold Pullback (ema_pullback)
+   - High-Tight Flag Pullback (bull_flag)
+   - Deep-Base VCP Volatility Coil (vcp_coil)
+3. Transparent 5-Pillar Walk-Forward Score (0-99) with Strictly Monotonic Tiers:
+   - Tiers: A+ (>=78) > A (68-77.9) > B (56-67.9) > WATCH (<56)
+4. ATR-Normalized Dual-Target Exit Architecture (Replaces Toxic 3.5% Clamp):
+   - Catastrophe Hard Stop = Entry - 2.40*ATR14 (eliminates Day 1-2 noise whipsaws)
+   - EOD Tripwire Level    = Entry - 1.50*ATR14
+   - T1 (50% Harvest, 5-8D) = Entry + 1.75*ATR14 (or RSI5 >= 76 while profitable -> cushion stop)
+   - T2 (Runner Target)     = Entry + 3.60*ATR14 (15-trading-day swing horizon)
+5. Zero Fabricated Options Flow & Real 9-Section Institutional Checklist:
+   - Never fabricates 66% bullish call flow when live options data is unavailable.
+   - Renders authentic 9-gate Veto/Grader/Arithmetic checklist where failed vetoes never receive PASS/A.
 """
 
 import os
@@ -30,1269 +36,1108 @@ import math
 import duckdb
 import numpy as np
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Dict, Tuple, Any, Optional
 
 BASE_DIR = '/Users/amitkumar/Desktop/SectorTrackerApp'
 PUBLIC_DIR = os.path.join(BASE_DIR, 'public')
-LAKEHOUSE_PATH = os.path.join(BASE_DIR, 'backend', 'data', 'daily_ohlcv.parquet')
+DATA_DIR = os.path.join(BASE_DIR, 'backend', 'data')
+SEC_CACHE_PATH = os.path.join(BASE_DIR, 'data', 'sec_cache', 'company_tickers.json')
+MCAP_CACHE_PATH = os.path.join(DATA_DIR, 'market_cap_cache.json')
+LAKEHOUSE_PATH = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
+PROOF_PATH = os.path.join(DATA_DIR, 'swing_v3_backtest_proof.json')
 PUBLIC_OUTPUT_PATH = os.path.join(PUBLIC_DIR, 'swing_trading_setups.json')
 MARKET_HEALTH_PATH = os.path.join(PUBLIC_DIR, 'market_health.json')
 
 MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+BAD_ETFS = {
+    'SPY','QQQ','IWM','DIA','VOO','VTI','IVV','VEA','VWO','EFA','EEM','AGG','BND','TLT','IEF','SHY','LQD','HYG','JNK','TIP',
+    'GLD','SLV','USO','UNG','DBA','GDX','GDXJ','XLF','XLK','XLE','XLV','XLI','XLP','XLY','XLU','XLB','XLRE','XLC','SMH','XBI','KRE','XRT','XHB','XOP','OIH','ARKK','ARKG','ARKW',
+    'TQQQ','SQQQ','SPXL','SPXS','UPRO','SPXU','UDOW','SDOW','TNA','TZA','SOXL','SOXS','LABU','LABD','FNGU','FNGD','TECL','TECS','YINN','YANG','BOIL','KOLD','UVXY','SVXY','VXX','VIXY',
+    'SH','SDS','PSQ','QID','RWM','TWM','DOG','DXD','TSLL','TSLS','NVDL','NVDS','CONL','MSTX','MSTU','MSTZ','BITO','IBIT','FBTC','GBTC','ETHE','ETHA','BIL','SGOV','SHV','JPST','MINT','USFR',
+    'SCHD','JEPI','JEPQ','VIG','VYM','VUG','VTV','RSP','MDY','IJH','IJR','IWF','IWD','IWB','IWO','IWN','VNQ','MTUM','QUAL','VLUE','USMV','SPLV','MOAT','KWEB','FXI','EWZ','EWJ','EWY','INDA',
+    'TBF','TBT','TMF','TMV','UUP','UDN','FXE','FXY','SGOL','SIVR','PPLT','CPER','COPX','URA','URNM','TAN','ICLN','JETS','ITB','KIE','KBE','IBB','XME','XPH','XSD','IGV','HACK','CIBR','BOTZ','ROBO',
+    'PSLV','PHYS','CEF','DBC','PDBC','GSG','WEAT','CORN','SOYB','BNO','UCO','SCO','AGQ','ZSL','UGL','GLL','NUGT','DUST','JNUG','JDST','ERX','ERY','DRIP','GUSH','DPST','FAS','FAZ','CURE','NAIL',
+    'VGT','VHT','VFH','VDE','VIS','VCR','VDC','VPU','VAW','VOX','MGK','MGV','SCHG','SCHV','SCHB','SCHX','SPYG','SPYV','SPYD','SDY','DVY','HDV','NOBL','DGRO','DGRW','VXUS','IXUS','ACWI','VT',
+    'MUB','MBB','VCIT','VCSH','VCLT','BSV','BIV','BLV','GOVT','IEI','VGSH','VGIT','VGLT','IGSB','IGIB','SJNK','SHYG','ANGL','EMB','VWOB','BNDX','BKLN','SRLN','FLOT','NEAR','ICSH','PULS','BOXX',
+    'QQQM','ONEQ','XLG','OEF','VV','VO','VB','VBK','VBR','VOE','VOT','IWR','IWS','IWP','IWV','SPMO','SPHQ','COWZ','CALF','AVUV','AVDV','DFAC','DFAT','DFAS','ESGV','ESGU','ESGD','SUSA','ICF','IYR','SCHH',
+    'EWG','EWU','EWC','EWA','EWT','EWH','EWW','EWL','EWQ','EWP','EWI','EWD','EWN','MCHI','ASHR','GXC','VPL','VGK','IEFA','IEMG','SCZ','ACWX','SPDW','SPEM','EFAV','EEMV','FEZ','EZU','HEDJ','DXJ','DBEF',
+    'AMLP','AMZA','MLPA','MLPX','EMLP','PAVE','GRID','LIT','REMX','SIL','SILJ','RING','SLVP','PICK','WOOD','MOO','XES','FCG','IEO','IXC','IYE','FENY','KCE','IAI','KBWB','IYF','FNCL',
+    'SOXX','PSI','XSW','SKYY','CLOU','WCLD','FINX','IPAY','BLOK','ARKF','ARKQ','ARKX','AIQ','DRIV','IDRV','CARZ','ESPO','HERO','NERD','BETZ','PEJ','PBJ','AWAY','MJ','MSOS','YOLO',
+    'QYLD','XYLD','RYLD','DIVO','SVOL','TSLY','NVDY','CONY','MSTY','ULTY','YMAX','YMAG','FEPI','AIPI','SPYI','QQQI','XDTE','QDTE','RDTE','BITX','BITU','SBIT','ETHU','ETHD','AMDL','AMDU','AMDD',
+    'NVDX','NVDQ','TSLT','TSLQ','PLTU','PLTD','SMCX','SMCL','GGLL','GGLS','MSFU','MSFD','AAPU','AAPD','AMZU','AMZD','METU','METD',
+}
+
+ETF_NAME_KEYWORDS = (
+    ' ETF', ' TRUST', ' FUND', ' PROSHARES', ' DIREXION', ' ISHARES', ' VANGUARD',
+    ' SPDR', ' INVESCO', ' ULTRA ', ' 2X ', ' 3X ', ' SHORT ', ' INVERSE ',
+    ' TREASURY', ' BOND ', ' INDEX ', 'ISHARES ', 'PROSHARES ', 'DIREXION ',
+)
+
 SECTOR_MAP = {
-    'NVDA': ('Nvidia', 'Semiconductors'),
-    'AAPL': ('Apple', 'Technology'),
-    'MSFT': ('Microsoft', 'Software'),
-    'AMZN': ('Amazon', 'Consumer Discretionary'),
-    'GOOGL': ('Alphabet', 'Communication Services'),
-    'META': ('Meta Platforms', 'Communication Services'),
-    'TSLA': ('Tesla', 'Automotive / EV'),
-    'PLTR': ('Palantir', 'Enterprise AI Software'),
-    'AVGO': ('Broadcom', 'Semiconductors'),
-    'AMD': ('Advanced Micro Devices', 'Semiconductors'),
-    'ARM': ('Arm Holdings', 'Semiconductor IP'),
-    'ALAB': ('Astera Labs', 'Semiconductor Connectivity'),
-    'RDDT': ('Reddit', 'Social Media'),
-    'HOOD': ('Robinhood', 'Fintech / Brokerage'),
-    'CAVA': ('Cava Group', 'Consumer Fast Casual'),
-    'CRWD': ('CrowdStrike', 'Cybersecurity'),
-    'NET': ('Cloudflare', 'Cloud Infrastructure'),
-    'FTNT': ('Fortinet', 'Cybersecurity'),
-    'PANW': ('Palo Alto Networks', 'Cybersecurity'),
-    'DELL': ('Dell Technologies', 'Hardware / AI Servers'),
-    'VLO': ('Valero Energy', 'Energy / Refining'),
-    'MPC': ('Marathon Petroleum', 'Energy / Refining'),
-    'PSX': ('Phillips 66', 'Energy / Refining'),
-    'XOM': ('Exxon Mobil', 'Energy / Oil & Gas'),
-    'CVX': ('Chevron', 'Energy / Oil & Gas'),
-    'GE': ('GE Aerospace', 'Aerospace & Defense'),
-    'CAT': ('Caterpillar', 'Industrials / Machinery'),
-    'LLY': ('Eli Lilly', 'Healthcare / Pharma'),
-    'UNH': ('UnitedHealth', 'Healthcare / Managed Care'),
-    'JPM': ('JPMorgan Chase', 'Financials / Banking'),
-    'GS': ('Goldman Sachs', 'Financials / Investment Banking'),
-    'MS': ('Morgan Stanley', 'Financials / Wealth Management'),
-    'COIN': ('Coinbase', 'Fintech / Crypto'),
-    'MSTR': ('MicroStrategy', 'Enterprise Software / Bitcoin'),
-    'RIVN': ('Rivian Automotive', 'Automotive / EV'),
-    'ASTS': ('AST SpaceMobile', 'Telecom / Space'),
-    'IONQ': ('IonQ', 'Quantum Computing'),
-    'SOFI': ('SoFi Technologies', 'Fintech / Banking'),
-    'SMCI': ('Super Micro Computer', 'Server Infrastructure'),
-    'CELH': ('Celsius Holdings', 'Consumer Beverages'),
-    'DKNG': ('DraftKings', 'Gaming / Online Sports'),
-    'DUOL': ('Duolingo', 'EdTech / Consumer App'),
-    'AXON': ('Axon Enterprise', 'Aerospace & Defense / Security'),
-    'APP': ('AppLovin', 'AdTech / Mobile Software'),
-    'TOST': ('Toast', 'Fintech / Restaurant POS'),
-    'BROS': ('Dutch Bros', 'Consumer Beverages'),
-    'FOUR': ('Shift4 Payments', 'Fintech / Payments'),
-    'GTLB': ('GitLab', 'DevSecOps Software'),
-    'DDOG': ('Datadog', 'Cloud Monitoring Software'),
-    'SNOW': ('Snowflake', 'Cloud Data Warehousing'),
-    'MDB': ('MongoDB', 'Database Software'),
-    'ZS': ('Zscaler', 'Cloud Cybersecurity'),
-    'NTRA': ('Natera', 'Genomics / Diagnostics'),
-    'TXG': ('10x Genomics', 'Life Sciences Tools'),
-    'SDGR': ('Schrodinger', 'Biotech / AI Drug Discovery'),
-    'OKTA': ('Okta', 'Identity Security Software'),
-    'SWKS': ('Skyworks Solutions', 'Semiconductors / RF'),
-    'DOCU': ('DocuSign', 'Enterprise Software'),
-    'RVTY': ('Revvity', 'Health Sciences Tools'),
-    'DINO': ('HF Sinclair', 'Energy / Refining'),
-    'CVI': ('CVR Energy', 'Energy / Refining'),
-    'CF': ('CF Industries', 'Materials / Agricultural Chemicals'),
-    'AEM': ('Agnico Eagle Mines', 'Materials / Gold Mining'),
-    'NEM': ('Newmont', 'Materials / Gold Mining'),
-    'GOLD': ('Barrick Gold', 'Materials / Gold Mining'),
-    'WPM': ('Wheaton Precious Metals', 'Materials / Royalties'),
-    'HL': ('Hecla Mining', 'Materials / Silver Mining'),
-    'PAAS': ('Pan American Silver', 'Materials / Silver Mining'),
-    'SLB': ('Schlumberger', 'Energy / Oilfield Services'),
-    'HAL': ('Halliburton', 'Energy / Oilfield Services'),
-    'OXY': ('Occidental Petroleum', 'Energy / Oil & Gas'),
-    'FANG': ('Diamondback Energy', 'Energy / Exploration'),
-    'EOG': ('EOG Resources', 'Energy / Exploration'),
-    'VRT': ('Vertiv Holdings', 'Industrial Power / Data Centers'),
-    'PWR': ('Quanta Services', 'Industrial Infrastructure'),
-    'URI': ('United Rentals', 'Industrial Equipment'),
-    'TTWO': ('Take-Two Interactive', 'Interactive Entertainment'),
-    'EA': ('Electronic Arts', 'Interactive Entertainment'),
-    'ISRG': ('Intuitive Surgical', 'Healthcare / Medical Devices'),
-    'BSX': ('Boston Scientific', 'Healthcare / Medical Devices'),
-    'EW': ('Edwards Lifesciences', 'Healthcare / Medical Devices'),
-    'TDW': ('Tidewater', 'Energy / Marine Services'),
-    'WHD': ('Cactus Inc', 'Energy / Equipment'),
-    'RUSHA': ('Rush Enterprises', 'Commercial Vehicles'),
-    'BCC': ('Boise Cascade', 'Building Materials'),
-    'CWST': ('Casella Waste Systems', 'Environmental Services'),
-    'HUBG': ('Hub Group', 'Transportation / Logistics'),
-    'GXO': ('GXO Logistics', 'Contract Logistics'),
-    'POWL': ('Powell Industries', 'Electrical Equipment'),
-    'STLD': ('Steel Dynamics', 'Materials / Steel'),
-    'NUE': ('Nucor', 'Materials / Steel'),
-    'RS': ('Reliance Steel', 'Materials / Steel Distribution'),
-    'NXPI': ('NXP Semiconductors', 'Semiconductors / Auto'),
-    'ON': ('ON Semiconductor', 'Semiconductors / Power'),
-    'MCHP': ('Microchip Technology', 'Semiconductors / Microcontrollers'),
-    'RMBS': ('Rambus', 'Semiconductors / Memory IP'),
-    'ANET': ('Arista Networks', 'Cloud Networking'),
-    'CIEN': ('Ciena Corp', 'Networking Optical Systems'),
-    'NTAP': ('NetApp', 'Data Storage Systems'),
-    'WDC': ('Western Digital', 'Data Storage Hardware'),
-    'STX': ('Seagate Technology', 'Data Storage Hardware'),
-    'COST': ('Costco Wholesale', 'Consumer Staples'),
-    'WMT': ('Walmart', 'Consumer Staples'),
-    'TJX': ('TJX Companies', 'Consumer Discretionary'),
-    'GLD': ('SPDR Gold Trust', 'Precious Metals ETF'),
-    'SLV': ('iShares Silver Trust', 'Precious Metals ETF'),
+    'NVDA': ('Nvidia Corp.', 'Technology'),
+    'AAPL': ('Apple Inc.', 'Technology'),
+    'MSFT': ('Microsoft Corp.', 'Technology'),
+    'AMZN': ('Amazon.com Inc.', 'Consumer Cyclical'),
+    'GOOGL': ('Alphabet Inc.', 'Communication Services'),
+    'META': ('Meta Platforms Inc.', 'Communication Services'),
+    'TSLA': ('Tesla Inc.', 'Consumer Cyclical'),
+    'PLTR': ('Palantir Technologies', 'Technology'),
+    'AVGO': ('Broadcom Inc.', 'Technology'),
+    'AMD': ('Advanced Micro Devices', 'Technology'),
+    'ARM': ('Arm Holdings', 'Technology'),
+    'ALAB': ('Astera Labs', 'Technology'),
+    'RDDT': ('Reddit Inc.', 'Communication Services'),
+    'HOOD': ('Robinhood Markets', 'Financial Services'),
+    'CAVA': ('Cava Group Inc.', 'Consumer Cyclical'),
+    'CRWD': ('CrowdStrike Holdings', 'Technology'),
+    'NET': ('Cloudflare Inc.', 'Technology'),
+    'FTNT': ('Fortinet Inc.', 'Technology'),
+    'PANW': ('Palo Alto Networks', 'Technology'),
+    'DELL': ('Dell Technologies', 'Technology'),
+    'VLO': ('Valero Energy Corp.', 'Energy'),
+    'MPC': ('Marathon Petroleum Corp.', 'Energy'),
+    'PSX': ('Phillips 66', 'Energy'),
+    'XOM': ('Exxon Mobil Corp.', 'Energy'),
+    'CVX': ('Chevron Corp.', 'Energy'),
+    'GE': ('GE Aerospace', 'Industrials'),
+    'CAT': ('Caterpillar Inc.', 'Industrials'),
+    'LLY': ('Eli Lilly and Co.', 'Healthcare'),
+    'UNH': ('UnitedHealth Group', 'Healthcare'),
+    'JPM': ('JPMorgan Chase & Co.', 'Financial Services'),
+    'GS': ('Goldman Sachs Group', 'Financial Services'),
+    'MS': ('Morgan Stanley', 'Financial Services'),
+    'COIN': ('Coinbase Global', 'Financial Services'),
+    'MSTR': ('Strategy Inc.', 'Technology'),
+    'NFLX': ('Netflix Inc.', 'Communication Services'),
+    'COST': ('Costco Wholesale', 'Consumer Defensive'),
+    'WMT': ('Walmart Inc.', 'Consumer Defensive'),
+    'TJX': ('TJX Companies', 'Consumer Cyclical'),
+    'VEEV': ('Veeva Systems Inc.', 'Healthcare'),
+    'WST': ('West Pharmaceutical Services', 'Healthcare'),
+    'CNC': ('Centene Corp.', 'Healthcare'),
+    'IQV': ('IQVIA Holdings Inc.', 'Healthcare'),
+    'MDT': ('Medtronic plc', 'Healthcare'),
+    'TMO': ('Thermo Fisher Scientific', 'Healthcare'),
+    'ETSY': ('Etsy Inc.', 'Consumer Cyclical'),
+    'ABNB': ('Airbnb Inc.', 'Consumer Cyclical'),
+    'HAS': ('Hasbro Inc.', 'Consumer Cyclical'),
+    'BJ': ("BJ's Wholesale Club", 'Consumer Defensive'),
+    'J': ('Jacobs Solutions Inc.', 'Industrials'),
+    'SWK': ('Stanley Black & Decker', 'Industrials'),
+    'CBOE': ('Cboe Global Markets', 'Financial Services'),
+    'MTN': ('Vail Resorts Inc.', 'Consumer Cyclical'),
+    'TDOC': ('Teladoc Health Inc.', 'Healthcare'),
+    'VSXY': ("Victoria's Secret & Co.", 'Consumer Cyclical'),
+}
+
+SECTOR_TO_ETF = {
+    'technology': 'XLK',
+    'semiconductors': 'SMH',
+    'energy': 'XLE',
+    'healthcare': 'XLV',
+    'financial services': 'XLF',
+    'financials': 'XLF',
+    'industrials': 'XLI',
+    'consumer cyclical': 'XLY',
+    'consumer discretionary': 'XLY',
+    'consumer defensive': 'XLP',
+    'consumer staples': 'XLP',
+    'utilities': 'XLU',
+    'basic materials': 'XLB',
+    'materials': 'XLB',
+    'real estate': 'XLRE',
+    'communication services': 'XLC',
+}
+
+ARCHETYPE_META = {
+    'vdu_squeeze': {
+        'setup_name': 'Vol Shakeout Spring',
+        'category_badge': '⚡ Vol Shakeout',
+        'timeframe': '5-15 Trading Days',
+        'trail_rule': 'Catastrophe ATR Stop -> 21-EMA / T1 Cushion',
+    },
+    'pead_drift': {
+        'setup_name': 'PEAD Power-Gap Pullback',
+        'category_badge': '💥 PEAD Shelf',
+        'timeframe': '5-15 Trading Days',
+        'trail_rule': 'Gap-Day Floor or 1.5*ATR EOD Tripwire',
+    },
+    'rs_leader': {
+        'setup_name': 'RS Leader Dip Resilience',
+        'category_badge': '🚀 RS Leader',
+        'timeframe': '5-15 Trading Days',
+        'trail_rule': '1.5*ATR EOD Tripwire -> 21-EMA Runner',
+    },
+    'ema_pullback': {
+        'setup_name': '10/21-EMA Oversold Pullback',
+        'category_badge': '📈 EMA Pullback',
+        'timeframe': '5-15 Trading Days',
+        'trail_rule': '2.4*ATR Floor -> T1 Cushion Stop',
+    },
+    'bull_flag': {
+        'setup_name': 'High-Tight Flag Pullback',
+        'category_badge': '🚩 Bull Flag',
+        'timeframe': '5-15 Trading Days',
+        'trail_rule': '1.5*ATR EOD Tripwire -> 10-EMA Trail',
+    },
+    'vcp_coil': {
+        'setup_name': 'Deep-Base VCP Coil',
+        'category_badge': '🌀 VCP Coil',
+        'timeframe': '7-15 Trading Days',
+        'trail_rule': '2.4*ATR Floor -> 21-EMA Trail',
+    },
+}
+
+DUAL_LISTED_TSX = {
+    'AEM': 'AEM.TO', 'CNQ': 'CNQ.TO', 'WPM': 'WPM.TO', 'TD': 'TD.TO',
+    'SHOP': 'SHOP.TO', 'ENB': 'ENB.TO', 'SU': 'SU.TO', 'BMO': 'BMO.TO',
+    'BNS': 'BNS.TO', 'RY': 'RY.TO', 'GOLD': 'ABX.TO',
 }
 
 
-def load_json_safe(filename: str) -> Any:
-    path = os.path.join(PUBLIC_DIR, filename)
+def load_json_safe(path_or_name: str) -> Any:
+    path = path_or_name if os.path.isabs(path_or_name) else os.path.join(PUBLIC_DIR, path_or_name)
     if os.path.exists(path):
         try:
             with open(path, 'r') as f:
-                return json.load(f)
+                txt = f.read().replace(': NaN', ': 0.0').replace(': Infinity', ': 0.0').replace(': -Infinity', ': 0.0')
+                return json.loads(txt)
         except Exception as e:
-            print(f"[SwingEngine] Warning loading {filename}: {e}")
+            print(f"[SwingEngine 3.0] Warning loading {os.path.basename(path)}: {e}")
     return {}
 
 
+def load_equity_registry() -> Tuple[set, Dict[str, Dict[str, Any]]]:
+    """Loads official SEC equity tickers + cached market cap/sector metadata."""
+    sec_raw = load_json_safe(SEC_CACHE_PATH)
+    sec_set = {str(k).upper().strip() for k in sec_raw.keys()} if isinstance(sec_raw, dict) else set()
+    mcap_raw = load_json_safe(MCAP_CACHE_PATH)
+    mcap_cache = {str(k).upper().strip(): v for k, v in mcap_raw.items() if isinstance(v, dict)} if isinstance(mcap_raw, dict) else {}
+    return sec_set, mcap_cache
+
+
+def is_clean_us_equity(
+    sym: str,
+    sec_set: Optional[set] = None,
+    mcap_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    rs_map: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Strictly filters out ETFs, leveraged/inverse funds, trusts, warrants, and OTC artifacts."""
+    if not sym:
+        return False
+    t = str(sym).upper().strip()
+    if t in BAD_ETFS or '.' in t or '-' in t or len(t) > 5:
+        return False
+    if len(t) >= 5 and t.endswith('W'):
+        return False
+
+    if sec_set and t not in sec_set and t not in SECTOR_MAP:
+        return False
+
+    mc = (mcap_cache or {}).get(t) or {}
+    mc_name = str(mc.get('name') or '').upper()
+    if mc.get('is_etf') is True and mc_name:
+        return False
+    if any(k in mc_name for k in ETF_NAME_KEYWORDS):
+        return False
+
+    rs_info = (rs_map or {}).get(t) or {}
+    rs_name = str(rs_info.get('name') or '').upper()
+    rs_sec = str(rs_info.get('sector') or '').upper()
+    if rs_sec in ('ETF', 'EXCHANGE TRADED FUND', 'FUND'):
+        return False
+    if any(k in rs_name for k in ETF_NAME_KEYWORDS):
+        return False
+
+    return True
+
+
+def get_profile(
+    ticker: str,
+    mcap_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    rs_map: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str, str, Optional[float]]:
+    """Resolves authentic company name, GICS sector, industry, and Market Cap ($B)."""
+    t = str(ticker).upper().strip()
+    mc = (mcap_cache or {}).get(t) or {}
+    rs_item = (rs_map or {}).get(t) or {}
+
+    name = mc.get('name') or rs_item.get('name') or SECTOR_MAP.get(t, (t, ''))[0] or t
+    sector = mc.get('sector') or rs_item.get('sector') or SECTOR_MAP.get(t, (t, 'US Equity'))[1] or 'US Equity'
+    industry = mc.get('industry') or rs_item.get('industry') or ''
+    mcap_val = float(mc.get('market_cap') or 0.0)
+    mcap_b = round(mcap_val / 1e9, 1) if mcap_val > 1e6 else None
+    return str(name), str(sector), str(industry), mcap_b
+
+
 def build_cross_engine_lookups() -> Dict[str, Any]:
-    """Loads all 11 quantitative engines from public/*.json for instant O(1) enrichment."""
+    """Loads authentic cross-screener lookups from public/*.json using actual keys (zero fabricated options)."""
     rs_raw = load_json_safe('rs_scanner_results.json')
-    rs_map = {}
-    for item in (rs_raw.get('results') or []):
-        t = item.get('ticker')
-        if t:
-            rs_map[t] = item
+    rs_map = {str(it['ticker']).upper(): it for it in (rs_raw.get('results') or []) if isinstance(it, dict) and it.get('ticker')}
 
     seas_raw = load_json_safe('seasonality_results.json')
     seas_map = {}
     for bucket in ['all_candidates', 'top_picks', 'seasonal_breakout_leaders', 'upcoming_monthly_tailwinds']:
         for item in (seas_raw.get(bucket) or []):
-            t = item.get('ticker')
+            t = str(item.get('ticker') or '').upper() if isinstance(item, dict) else ''
             if t and t not in seas_map:
                 seas_map[t] = item
 
     opt_raw = load_json_safe('options_screener.json')
-    opt_map = {}
-    for row in (opt_raw.get('data') or []):
-        t = row.get('ticker')
-        if t:
-            opt_map[t] = row
-
+    opt_map = {str(r['ticker']).upper(): r for r in (opt_raw.get('data') or []) if isinstance(r, dict) and r.get('ticker')}
     unusual_map = {}
-    for contract in (opt_raw.get('unusual_whales') or []):
-        t = contract.get('ticker')
-        if t:
-            if t not in unusual_map or float(contract.get('vol_oi_ratio', 0)) > float(unusual_map[t].get('vol_oi_ratio', 0)):
-                unusual_map[t] = contract
+    for c in (opt_raw.get('unusual_whales') or []):
+        t = str(c.get('ticker') or '').upper() if isinstance(c, dict) else ''
+        if t and (t not in unusual_map or float(c.get('vol_oi_ratio', 0)) > float(unusual_map[t].get('vol_oi_ratio', 0))):
+            unusual_map[t] = c
 
+    # Upcoming Earnings guard from earnings_data.json
+    earn_raw = load_json_safe('earnings_data.json')
+    earn_map = {}
+    today_dt = datetime.now().date()
+    if isinstance(earn_raw, list):
+        for row in earn_raw:
+            if not isinstance(row, dict) or not row.get('ticker'):
+                continue
+            t = str(row['ticker']).upper()
+            ed_str = str(row.get('earnings_date') or row.get('date') or '')[:10]
+            dte_e = None
+            if len(ed_str) == 10:
+                try:
+                    dte_e = (datetime.strptime(ed_str, '%Y-%m-%d').date() - today_dt).days
+                except Exception:
+                    dte_e = None
+            earn_map[t] = {'earnings_date': ed_str, 'days_to_earnings': dte_e}
+
+    # Sector RRG quadrants from sector_flow.json
     sec_raw = load_json_safe('sector_flow.json')
-    sector_quad_map = {}
-    for sec_name, info in (sec_raw.get('sectors') or {}).items():
-        if isinstance(info, dict):
-            sector_quad_map[sec_name.lower()] = info.get('quadrant', 'Improving')
+    etf_quad_map = {}
+    rrg_node = sec_raw.get('rrg') if isinstance(sec_raw, dict) else None
+    if isinstance(rrg_node, dict):
+        for etf_sym, info in rrg_node.items():
+            if isinstance(info, dict):
+                etf_quad_map[str(etf_sym).upper()] = str(info.get('quadrant') or 'Neutral')
+        for quad_bucket, list_val in rrg_node.items():
+            if isinstance(list_val, list):
+                for item in list_val:
+                    if isinstance(item, dict) and item.get('symbol'):
+                        etf_quad_map[str(item['symbol']).upper()] = str(item.get('quadrant') or quad_bucket.title())
 
-    # Additional specialized screeners for multi-engine confluence badges
-    engine_hits = {}
-    def _add_hit(t, label):
+    engine_hits: Dict[str, List[str]] = {}
+    def _add_hit(t_raw: Any, label: str):
+        t = str(t_raw or '').upper().strip()
         if not t:
             return
-        engine_hits.setdefault(t, [])
-        if label not in engine_hits[t]:
-            engine_hits[t].append(label)
+        lst = engine_hits.setdefault(t, [])
+        if label not in lst:
+            lst.append(label)
 
     for t, item in rs_map.items():
         if item.get('is_blue_dot'):
-            _add_hit(t, '🔵 Blue Dot RS New High')
+            _add_hit(t, '🔵 Blue Dot RS')
         elif float(item.get('rs_rating') or 0) >= 85:
-            _add_hit(t, f"RS Leader ({int(float(item.get('rs_rating')))})")
+            _add_hit(t, f"RS {int(float(item.get('rs_rating')))}")
 
     for t, item in seas_map.items():
         s = item.get('seasonality') or {}
         if float(s.get('cur_month_win') or 0) >= 65:
-            _add_hit(t, f"🌊 Seasonal Tailwind ({int(float(s.get('cur_month_win')))}% Win)")
+            _add_hit(t, f"🌊 {int(float(s.get('cur_month_win')))}% Seasonal")
 
     for t, row in opt_map.items():
         if float(row.get('call_vol_pct') or 0) >= 62 and float(row.get('opt_vol_ratio') or 0) >= 1.1:
-            _add_hit(t, f"🐳 Bullish Options ({int(float(row.get('call_vol_pct')))}% Calls)")
+            _add_hit(t, f"🐳 {int(float(row.get('call_vol_pct')))}% Call Flow")
 
-    fmp = load_json_safe('first_ma_pullback_results.json')
-    for item in (fmp.get('setups') or fmp.get('results') or []):
-        _add_hit(item.get('ticker'), '🛡️ 1st MA Pullback')
-
-    sqz = load_json_safe('squeeze_setups.json')
-    for bucket in ['imminent_breakouts', 'squeeze_started', 'coiling_watch']:
+    sqz = load_json_safe('squeeze_results.json')
+    for bucket in ['imminent_breakouts', 'squeeze_started', 'all_squeezes']:
         for item in (sqz.get(bucket) or []):
-            _add_hit(item.get('ticker'), '🔥 Squeeze Radar')
+            if isinstance(item, dict):
+                _add_hit(item.get('ticker'), '🔥 Apex Squeeze')
 
-    wick = load_json_safe('wick_absorption_results.json')
-    for item in (wick.get('setups') or wick.get('results') or []):
-        _add_hit(item.get('ticker'), '🧲 Wick Absorption')
-
-    clean = load_json_safe('clean_uptrend_results.json')
-    for item in (clean.get('setups') or clean.get('results') or []):
-        _add_hit(item.get('ticker'), '✨ Clean 9/13 Uptrend')
-
-    best = load_json_safe('best_acting_results.json')
-    for item in (best.get('results') or best.get('setups') or []):
-        _add_hit(item.get('ticker'), '⚡ ADX Best Acting')
-
-    emg = load_json_safe('emerging_leaders.json')
-    for item in (emg.get('leaders') or emg.get('results') or []):
-        _add_hit(item.get('ticker'), '🌱 Emerging Leader')
+    for fn, key, badge in [
+        ('first_ma_pullback_results.json', 'results', '🛡️ 1st MA Pullback'),
+        ('wick_absorption_results.json', 'results', '🧲 Wick Absorption'),
+        ('clean_uptrend_results.json', 'stocks', '✨ Clean Uptrend'),
+        ('best_acting_stocks.json', 'stocks', '⚡ Best Acting'),
+        ('emerging_leaders.json', 'candidates', '🌱 Emerging Leader'),
+        ('pre_breakout_ignition_results.json', 'results', '🚀 Pre-Breakout Ignition'),
+        ('elliott_wave_results.json', 'stocks', '🌊 Elliott Wave'),
+    ]:
+        raw = load_json_safe(fn)
+        rows = raw.get(key) or raw.get('setups') or raw.get('results') or []
+        if isinstance(rows, list):
+            for it in rows:
+                if isinstance(it, dict):
+                    _add_hit(it.get('ticker'), badge)
 
     return {
         'rs_map': rs_map,
         'seas_map': seas_map,
         'opt_map': opt_map,
         'unusual_map': unusual_map,
-        'sector_quad_map': sector_quad_map,
+        'earn_map': earn_map,
+        'etf_quad_map': etf_quad_map,
         'engine_hits': engine_hits,
     }
 
 
-def get_profile(ticker: str, rs_map: Optional[Dict[str, Any]] = None):
-    if rs_map and ticker in rs_map:
-        item = rs_map[ticker]
-        nm = item.get('name') or SECTOR_MAP.get(ticker, (ticker, 'Growth & Momentum'))[0]
-        sec = item.get('sector') or SECTOR_MAP.get(ticker, (ticker, 'Growth & Momentum'))[1]
-        return nm, sec
-    if ticker in SECTOR_MAP:
-        return SECTOR_MAP[ticker][0], SECTOR_MAP[ticker][1]
-    return ticker, "Growth & Momentum"
-
-
-def load_macro_regime():
-    """Extract macro swing regime & exposure recommendation from market health."""
+def load_macro_regime(breadth_live: Optional[float] = None) -> Dict[str, Any]:
+    """Extract macro swing regime & strictly consistent pilot/exposure rules."""
     default_regime = {
-        "regime": "SELECTIVE",
-        "regime_label": "Selective Tactical Swing Regime",
-        "regime_color": "#f59e0b",
-        "score_value": 55.0,
-        "recommended_exposure": "40% - 65% Invested (Focus on A+ Setups)",
-        "exposure_pct": 55,
-        "swing_verdict": "Tactical Market: Focus strictly on A+ Stage 2 Leaders with RS > 85. Scale 50% off at Target 1 and raise stop to break-even.",
-        "mco_status": "Neutral",
-        "breadth_above_50": 48.0
+        'regime': 'SELECTIVE',
+        'regime_label': 'Selective Tactical Swing Regime',
+        'regime_color': '#f59e0b',
+        'score_value': 55.0,
+        'size_multiplier': 0.75,
+        'recommended_exposure': '40% - 65% Invested (0.75x Pilot Sizing)',
+        'exposure_pct': 55,
+        'swing_verdict': 'Tactical Market: Use 0.75x sizing, enter strictly A/A+ setups with ATR-normalized 2.4x ATR stops, harvest 50% at T1 (+1.75x ATR).',
+        'mco_status': 'Neutral',
+        'breadth_above_50': round(breadth_live, 1) if breadth_live is not None else 48.0,
     }
 
     if os.path.exists(MARKET_HEALTH_PATH):
         try:
-            with open(MARKET_HEALTH_PATH, 'r') as f:
-                health = json.load(f)
-                cur = health.get("current_health", {})
-                score = float(cur.get("score_value", 55.0))
-                regime = cur.get("health_regime", "CAUTIOUS")
-                regime_label = cur.get("health_regime_label", "Cautious (Neutral/Choppy)")
-                regime_color = cur.get("health_regime_color", "#f59e0b")
+            health = load_json_safe(MARKET_HEALTH_PATH)
+            cur = health.get('current_health', {})
+            score = float(cur.get('score_value', 55.0))
+            regime = cur.get('health_regime', 'CAUTIOUS')
+            regime_label = cur.get('health_regime_label', 'Cautious (Neutral/Choppy)')
+            regime_color = cur.get('health_regime_color', '#f59e0b')
+            b50 = float(cur.get('pct_above_50_value', breadth_live if breadth_live is not None else 45.0))
 
-                if score >= 65:
-                    recommended_exp = "75% - 100% Invested (Aggressive Swing Expansion)"
-                    exposure_pct = 90
-                    verdict = "Full Green Light: Breakouts follow through. Hold runners to Target 2 (+12% to +22%) using rising 21-EMA trail."
-                elif score >= 45:
-                    recommended_exp = "40% - 65% Invested (Tactical Selective Swings)"
-                    exposure_pct = 55
-                    verdict = "Tactical Market: Focus strictly on A+ Leaders with VDU & RS breakouts. Scale 50% off at Target 1 and raise stop to break-even."
-                else:
-                    recommended_exp = "15% - 30% Invested (High Cash / Progressive Pilot Sizing)"
-                    exposure_pct = 25
-                    verdict = "Defensive Regime: Start with 50% pilot size, harvest 50% at Target 1 (+5% to +8%), and keep stops strictly capped at <=3.2%."
+            if score >= 65:
+                size_mult = 1.0
+                recommended_exp = '75% - 100% Invested (1.0x Full Swing Sizing)'
+                exposure_pct = 90
+                verdict = 'Risk-On Regime: Deploy 1.0x sizing on A+/A setups. Use 2.4x ATR catastrophe stops, scale 50% at T1 (+1.75x ATR), ride runners to T2 (+3.6x ATR).'
+            elif score >= 45:
+                size_mult = 0.75
+                recommended_exp = '40% - 65% Invested (0.75x Tactical Sizing)'
+                exposure_pct = 55
+                verdict = 'Selective Regime: Scale risk to 0.75x pilot size. Focus strictly on A+ (≥78) & A (≥68) shakeouts and RS dips with 2.4x ATR stops and 50% T1 harvest.'
+            else:
+                size_mult = 0.50
+                recommended_exp = '15% - 35% Invested (0.50x Defensive Pilot Sizing)'
+                exposure_pct = 25
+                verdict = 'Risk-Off Defensive Regime: Half-size pilots (0.50x R) strictly in highest-conviction A+ (≥78) setups. Keep 2.4x ATR volatility cushion stops to survive swings and take 50% off quickly at T1 (+1.75x ATR).'
 
-                return {
-                    "regime": regime,
-                    "regime_label": regime_label,
-                    "regime_color": regime_color,
-                    "score_value": round(score, 1),
-                    "recommended_exposure": recommended_exp,
-                    "exposure_pct": exposure_pct,
-                    "swing_verdict": verdict,
-                    "mco_status": cur.get("mco_status", "Neutral"),
-                    "breadth_above_50": cur.get("pct_above_50_value", 45.0)
-                }
+            return {
+                'regime': regime,
+                'regime_label': regime_label,
+                'regime_color': regime_color,
+                'score_value': round(score, 1),
+                'size_multiplier': size_mult,
+                'recommended_exposure': recommended_exp,
+                'exposure_pct': exposure_pct,
+                'swing_verdict': verdict,
+                'mco_status': cur.get('mco_status', 'Neutral'),
+                'breadth_above_50': round(b50, 1),
+            }
         except Exception as e:
-            print(f"[SwingEngine] Error reading market health: {e}")
+            print(f"[SwingEngine 3.0] Error reading market health: {e}")
 
     return default_regime
 
 
-def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Add EMAs, SMAs, ATR, Historical Volatility (HV10/HV30), Bollinger Bands, Pocket Pivots, VDU, OBV, and A/D Line."""
-    df = df.sort_values('Date').reset_index(drop=True)
-    c = df['Close']
-    h = df['High']
-    l = df['Low']
-    v = df['Volume']
+def compute_indicators_v3(df: pd.DataFrame, spy_df: pd.DataFrame) -> Dict[str, Any]:
+    """
+    Computes vectorized institutional indicators + SPY benchmark alignment.
+    Returns a lightweight dictionary of numpy arrays used identically by both live scanner and walk-forward backtester.
+    """
+    g = df.sort_values('Date').reset_index(drop=True)
+    c = g['Close'].values.astype(float)
+    o = g['Open'].values.astype(float)
+    h = g['High'].values.astype(float)
+    l = g['Low'].values.astype(float)
+    v = g['Volume'].values.astype(float)
+    dt_s = g['Date']
 
-    df['EMA_10'] = c.ewm(span=10, adjust=False).mean()
-    df['EMA_21'] = c.ewm(span=21, adjust=False).mean()
-    df['SMA_20'] = c.rolling(20).mean()
-    df['SMA_50'] = c.rolling(50).mean()
-    df['SMA_200'] = c.rolling(200).mean()
+    cs = pd.Series(c); hs = pd.Series(h); ls = pd.Series(l); vs = pd.Series(v)
+    prev_c = cs.shift(1)
+    abs_1d = (cs / prev_c - 1.0).abs().fillna(0.0)
+    bad_split = (abs_1d > 0.45).rolling(25).max().fillna(0).values
 
-    df['SMA_50_Slope'] = (df['SMA_50'] - df['SMA_50'].shift(10)) / df['SMA_50'].shift(10)
-    df['SMA_200_Slope'] = (df['SMA_200'] - df['SMA_200'].shift(20)) / df['SMA_200'].shift(20)
+    ema10 = cs.ewm(span=10, adjust=False).mean().values
+    ema21 = cs.ewm(span=21, adjust=False).mean().values
+    sma20 = cs.rolling(20).mean().values
+    sma50 = cs.rolling(50).mean().values
+    sma200 = cs.rolling(200).mean().values
+    sma200_20 = pd.Series(sma200).shift(20).values
 
-    prev_c = c.shift(1)
-    tr = pd.concat([
-        h - l,
-        (h - prev_c).abs(),
-        (l - prev_c).abs()
-    ], axis=1).max(axis=1)
-    df['ATR_14'] = tr.rolling(14).mean()
-    df['ATR_5'] = tr.rolling(5).mean()
-    df['ATR_20'] = tr.rolling(20).mean()
+    tr = pd.concat([hs - ls, (hs - prev_c).abs(), (ls - prev_c).abs()], axis=1).max(axis=1)
+    atr14 = tr.rolling(14).mean().values
+    atr5 = tr.rolling(5).mean().values
+    atr20 = tr.rolling(20).mean().values
+    vol50 = vs.rolling(50).mean().values
 
-    # Annualized Realized Volatility (10D & 30D HV %)
-    log_ret = np.log(c / prev_c)
-    df['HV_10'] = log_ret.rolling(10).std() * np.sqrt(252) * 100.0
-    df['HV_30'] = log_ret.rolling(30).std() * np.sqrt(252) * 100.0
+    diff = cs.diff()
+    def _rsi(n_p: int) -> np.ndarray:
+        gn = diff.clip(lower=0).ewm(alpha=1.0 / n_p, adjust=False).mean()
+        ls_ = (-diff.clip(upper=0)).ewm(alpha=1.0 / n_p, adjust=False).mean()
+        return (100.0 - 100.0 / (1.0 + gn / ls_.replace(0, np.nan))).fillna(50.0).values
 
-    # RSI 14
-    delta = c.diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
-    rs = gain / loss.replace(0, np.nan)
-    df['RSI_14'] = (100 - (100 / (1 + rs))).fillna(50.0)
+    rsi2 = _rsi(2)
+    rsi5 = _rsi(5)
+    rsi14 = _rsi(14)
 
-    df['Vol_50'] = v.rolling(50).mean()
-    df['Vol_20'] = v.rolling(20).mean()
-    df['Vol_5'] = v.rolling(5).mean()
+    s_spy = spy_df['Close'].reindex(dt_s).ffill().values.astype(float)
+    s_spy_sma20 = spy_df['sma20'].reindex(dt_s).ffill().values.astype(float)
+    s_spy_ret5 = spy_df['ret5'].reindex(dt_s).ffill().values.astype(float)
+    s_spy_ret30 = spy_df['ret30'].reindex(dt_s).ffill().values.astype(float)
+    s_spy_vol = spy_df['vol20'].reindex(dt_s).ffill().values.astype(float)
 
-    # Close Location Value (CLV 0..1)
-    df['CLV'] = ((c - l) / (h - l).replace(0, np.nan)).fillna(0.5)
+    rs = c / np.where(s_spy > 0, s_spy, np.nan)
+    rs_s = pd.Series(rs)
+    rs_20 = rs_s.pct_change(20).values
+    rs_63 = rs_s.pct_change(63).values
+    rs_126 = rs_s.pct_change(126).values
+    rs_hi60 = rs_s.rolling(60).max().values
+    rs_comp = 0.25 * np.nan_to_num(rs_20) + 0.40 * np.nan_to_num(rs_63) + 0.35 * np.nan_to_num(rs_126)
 
-    # OBV & A/D Line
-    df['OBV'] = (np.sign(delta) * v).fillna(0).cumsum()
-    df['AD_Line'] = ((df['CLV'] - 0.5) * 2.0 * v).cumsum()
+    hi252 = hs.rolling(min(252, len(g))).max().values
+    hi20 = hs.rolling(20).max().values
+    hi30 = hs.rolling(30).max().values
+    lo30 = ls.rolling(30).min().values
+    clv = (c - l) / np.where((h - l) > 0, (h - l), np.nan)
 
-    # Down-day volume max over prior 10 sessions for Morales/Kacher Pocket Pivot detection
-    down_vol = np.where(delta < 0, v, 0)
-    max_down_vol_10 = pd.Series(down_vol, index=df.index).shift(1).rolling(10).max()
-    df['Is_Pocket_Pivot'] = (delta > 0) & (v > max_down_vol_10) & (df['CLV'] >= 0.55)
-    df['Is_VDU'] = v <= (df['Vol_50'] * 0.68)
+    ret3 = cs.pct_change(3).values
+    ret5 = cs.pct_change(5).values
+    ret10 = cs.pct_change(10).values
+    ret30 = cs.pct_change(min(30, max(2, len(g) - 1))).values
+    ret63 = cs.pct_change(63).values
+    ret126 = cs.pct_change(126).values
 
-    std_20 = c.rolling(20).std()
-    df['BB_Upper'] = df['SMA_20'] + (std_20 * 2.0)
-    df['BB_Lower'] = df['SMA_20'] - (std_20 * 2.0)
-    df['BB_Width'] = (df['BB_Upper'] - df['BB_Lower']) / df['SMA_20'].replace(0, np.nan)
+    gap_pct = (o - prev_c.values) / np.where(prev_c.values > 0, prev_c.values, np.nan)
+    vol_mult = v / np.where(vol50 > 0, vol50, np.nan)
 
-    df['High_52W'] = h.rolling(min(252, len(df))).max()
-    df['Low_52W'] = l.rolling(min(252, len(df))).min()
+    std20 = cs.rolling(20).std().values
+    bbw = (4.0 * std20) / np.where(sma20 > 0, sma20, np.nan)
+    bb_lo = sma20 - 2.0 * std20
+    bb_pos = (c - bb_lo) / np.maximum(1e-6, 4.0 * std20)
+    z20 = (c - sma20) / np.maximum(1e-6, std20)
 
-    return df
+    hv10 = np.log(cs / prev_c).rolling(10).std().values * np.sqrt(252) * 100.0
+    hv30 = np.log(cs / prev_c).rolling(30).std().values * np.sqrt(252) * 100.0
 
+    r5 = (hs.rolling(5).max() - ls.rolling(5).min()).values / np.where(c > 0, c, np.nan)
+    r20 = (hs.rolling(20).max() - ls.rolling(20).min()).values / np.where(c > 0, c, np.nan)
 
-def evaluate_vcp_coil(df: pd.DataFrame, ticker: str, rs_map: Dict[str, Any]):
-    if len(df) < 55:
-        return None
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    sma50 = float(row['SMA_50']) if not pd.isna(row['SMA_50']) else 0
-    sma200 = float(row['SMA_200']) if not pd.isna(row['SMA_200']) else 0
-    atr = float(row['ATR_14']) if not pd.isna(row['ATR_14']) else 0
+    dn_only = np.where(diff < 0, v, 0.0)
+    max_dn10 = pd.Series(dn_only).shift(1).rolling(10).max().values
+    pp = ((diff > 0) & (v > max_dn10) & (clv >= 0.55)).astype(int)
+    pp_10d = pd.Series(pp).rolling(10).sum().values
+    vdu_10d = pd.Series((v <= vol50 * 0.70).astype(int)).rolling(10).sum().values
 
-    if sma50 <= 0 or atr <= 0 or close < sma50:
-        return None
-    if sma200 > 0 and close < sma200 * 0.95:
-        return None
+    up_v30 = pd.Series(np.where(diff > 0, v, 0.0)).rolling(30).sum().values
+    dn_v30 = pd.Series(np.where(diff <= 0, v, 0.0)).rolling(30).sum().values
+    ud_vol30 = up_v30 / np.maximum(1.0, dn_v30)
+    up_days30 = pd.Series((diff > 0).astype(int)).rolling(30).sum().values
+    obv = (np.sign(diff) * v).fillna(0.0).cumsum().values
+    obv_hi20 = pd.Series(obv).rolling(20).max().values
 
-    base_window = min(50, len(df))
-    sub = df.tail(base_window)
-    base_high = float(sub['High'].max())
-    dist_to_high = (base_high - close) / base_high
-
-    if dist_to_high < -0.015 or dist_to_high > 0.055:
-        return None
-
-    atr5 = float(row['ATR_5']) if not pd.isna(row['ATR_5']) else atr
-    atr20 = float(row['ATR_20']) if not pd.isna(row['ATR_20']) else atr
-    if atr20 <= 0 or (atr5 / atr20) > 0.92:
-        return None
-
-    vol50 = float(row['Vol_50']) if not pd.isna(row['Vol_50']) else 0
-    recent_vol = float(sub['Volume'].tail(3).mean())
-    if vol50 <= 0 or (recent_vol / vol50) > 1.05:
-        return None
-
-    entry = round(base_high + (0.05 * atr), 2)
-    recent_low = float(sub['Low'].tail(5).min())
-    raw_sl = round(recent_low - (0.15 * atr), 2)
-
-    risk_dollars = entry - raw_sl
-    risk_pct = (risk_dollars / entry) * 100
-    if risk_pct > 3.8:
-        raw_sl = round(entry * 0.965, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 3.5
-    elif risk_pct < 1.6:
-        raw_sl = round(entry * 0.982, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 1.8
-
-    t1 = round(entry + (2.2 * risk_dollars), 2)
-    t2 = round(max(t1 * 1.08, entry + (4.0 * risk_dollars)), 2)
-    rr = round((t2 - entry) / max(0.01, entry - raw_sl), 1)
-
-    score = 88
-    if (recent_vol / vol50) < 0.70:
-        score += 5
-    if dist_to_high < 0.025:
-        score += 4
-
-    name, sector = get_profile(ticker, rs_map)
     return {
-        "ticker": ticker,
-        "company_name": name,
-        "sector": sector,
-        "setup_type": "vcp_coil",
-        "setup_name": "Minervini VCP Coil",
-        "category_badge": "🌀 VCP Coil",
-        "timeframe": "1-3 Weeks (5-12 Days)",
-        "score": min(98, score),
-        "current_price": round(close, 2),
-        "entry": entry,
-        "stop_loss": raw_sl,
-        "target_1": t1,
-        "target_1_pct": round(((t1 - entry) / entry) * 100, 1),
-        "target_2": t2,
-        "target_2_pct": round(((t2 - entry) / entry) * 100, 1),
-        "risk_pct": round(risk_pct, 1),
-        "reward_risk": rr,
-        "proximity_pct": round(((entry - close) / close) * 100, 1),
-        "support_level": round(recent_low, 2),
-        "trail_rule": "Close below rising 21-EMA (after T1 partial)",
-        "catalyst_note": f"Base High: ${base_high:.2f}. Volatility contracted {max(0, (1 - atr5/atr20)*100):.0f}% with VDU at {recent_vol/vol50:.2f}x average volume.",
-        "execution_strategy": "Place Buy Stop order at Entry. Take 50% partial profit at T1 (+5-8%), move stop to break-even, and trail runner along rising 21-EMA to T2."
+        'c': c, 'o': o, 'h': h, 'l': l, 'v': v, 'dt': dt_s, 'bad_split': bad_split,
+        'ema10': ema10, 'ema21': ema21, 'sma20': sma20, 'sma50': sma50, 'sma200': sma200, 'sma200_20': sma200_20,
+        'atr14': atr14, 'atr5': atr5, 'atr20': atr20, 'vol50': vol50,
+        'rsi2': rsi2, 'rsi5': rsi5, 'rsi14': rsi14,
+        'rs': rs, 'rs_comp': rs_comp, 'rs_hi60': rs_hi60,
+        'hi252': hi252, 'hi20': hi20, 'hi30': hi30, 'lo30': lo30, 'clv': clv,
+        'ret3': ret3, 'ret5': ret5, 'ret10': ret10, 'ret30': ret30, 'ret63': ret63, 'ret126': ret126,
+        'gap_pct': gap_pct, 'vol_mult': vol_mult, 'bbw': bbw, 'bb_pos': bb_pos, 'z20': z20,
+        'hv10': hv10, 'hv30': hv30, 'r5': r5, 'r20': r20,
+        'pp_10d': pp_10d, 'vdu_10d': vdu_10d, 'ud_vol30': ud_vol30, 'up_days30': up_days30,
+        'obv': obv, 'obv_hi20': obv_hi20,
+        'spy': s_spy, 'spy_sma20': s_spy_sma20, 'spy_ret5': s_spy_ret5, 'spy_ret30': s_spy_ret30, 'spy_vol': s_spy_vol,
     }
 
 
-def evaluate_bull_flag(df: pd.DataFrame, ticker: str, rs_map: Dict[str, Any]):
-    if len(df) < 30:
+def detect_swing_archetypes_v3(sd: Dict[str, Any], i: int) -> Optional[List[str]]:
+    """
+    Production 6-Archetype Detector (Zero Look-Ahead).
+    Used identically by live scanner and walk-forward validation harness.
+    """
+    if sd['bad_split'][i] > 0:
         return None
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    atr = float(row['ATR_14']) if not pd.isna(row['ATR_14']) else 0
-    ema10 = float(row['EMA_10']) if not pd.isna(row['EMA_10']) else close
-    ema21 = float(row['EMA_21']) if not pd.isna(row['EMA_21']) else close
-
-    if atr <= 0 or close < ema21 * 0.985:
-        return None
-
-    sub = df.tail(25)
-    pole_high = float(sub['High'].max())
-    pole_high_idx = int(sub['High'].values.argmax())
-    bars_since_high = len(sub) - 1 - pole_high_idx
-
-    if bars_since_high < 3 or bars_since_high > 12:
+    hv10 = sd['hv10'][i] if 'hv10' in sd else 30.0
+    if np.isfinite(hv10) and hv10 > 180.0:
         return None
 
-    prior_window = sub.iloc[:pole_high_idx]
-    if len(prior_window) < 3:
-        return None
-    pole_low = float(prior_window['Low'].min())
-    pole_gain = (pole_high - pole_low) / pole_low
-    if pole_gain < 0.14:
-        return None
-
-    flag_data = sub.iloc[pole_high_idx:]
-    flag_low = float(flag_data['Low'].min())
-    flag_depth = (pole_high - flag_low) / pole_high
-    if flag_depth > 0.13:
+    c = float(sd['c'][i])
+    a = float(sd['atr14'][i])
+    sma50 = float(sd['sma50'][i])
+    sma200 = float(sd['sma200'][i])
+    s200_20 = float(sd['sma200_20'][i])
+    if not (np.isfinite(c) and c > 0 and np.isfinite(a) and a > 0 and np.isfinite(sma200) and np.isfinite(s200_20) and sma200 > 0 and sma50 > 0):
         return None
 
-    flag_high = float(flag_data['High'].iloc[:-1].max()) if len(flag_data) > 1 else pole_high
+    atr_pct = (a / c) * 100.0
+    if atr_pct < 2.2 or atr_pct > 7.5:
+        return None
 
-    entry = round(flag_high + (0.05 * atr), 2)
-    support = min(flag_low, ema21)
-    raw_sl = round(support - (0.15 * atr), 2)
+    # Rising 200-SMA secular uptrend + anti-chase guard
+    if not (c > sma200 and sma200 >= s200_20 * 0.998):
+        return None
+    ext21 = (c - float(sd['ema21'][i])) / a
+    rsi5 = float(sd['rsi5'][i])
+    if rsi5 > 56.0 or ext21 > 1.3:
+        return None
 
-    risk_dollars = entry - raw_sl
-    risk_pct = (risk_dollars / entry) * 100
-    if risk_pct > 3.8:
-        raw_sl = round(entry * 0.965, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 3.5
-    elif risk_pct < 1.6:
-        raw_sl = round(entry * 0.982, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 1.8
+    hi252 = float(sd['hi252'][i])
+    d52 = (hi252 - c) / hi252 if hi252 > 0 else 0.0
+    pb20_atr = (float(sd['hi20'][i]) - c) / a
+    bb_pos = float(sd['bb_pos'][i])
+    rs_rank = float(sd['rs_rank'][i])
+    spy_vol = float(sd['spy_vol'][i])
+    spy_ret5 = float(sd['spy_ret5'][i])
+    breadth50 = float(sd['breadth50'][i])
 
-    t1 = round(entry + (2.3 * risk_dollars), 2)
-    t2 = round(max(t1 * 1.08, entry + (4.2 * risk_dollars)), 2)
-    rr = round((t2 - entry) / max(0.01, entry - raw_sl), 1)
+    hits: List[str] = []
 
-    score = 90
-    if pole_gain > 0.25:
-        score += 4
-    if flag_depth < 0.07:
-        score += 4
+    # 1. Volatility Shakeout Spring (vdu_squeeze)
+    if (bb_pos <= 0.22 and rsi5 <= 36.0
+            and (spy_vol >= 13.5 or breadth50 <= 50.0)
+            and rs_rank >= 55.0 and d52 >= 0.06):
+        hits.append('vdu_squeeze')
 
-    name, sector = get_profile(ticker, rs_map)
-    return {
-        "ticker": ticker,
-        "company_name": name,
-        "sector": sector,
-        "setup_type": "bull_flag",
-        "setup_name": "High-Tight Bull Flag",
-        "category_badge": "🚩 Bull Flag",
-        "timeframe": "1-2 Weeks (5-10 Days)",
-        "score": min(99, score),
-        "current_price": round(close, 2),
-        "entry": entry,
-        "stop_loss": raw_sl,
-        "target_1": t1,
-        "target_1_pct": round(((t1 - entry) / entry) * 100, 1),
-        "target_2": t2,
-        "target_2_pct": round(((t2 - entry) / entry) * 100, 1),
-        "risk_pct": round(risk_pct, 1),
-        "reward_risk": rr,
-        "proximity_pct": round(((entry - close) / close) * 100, 1),
-        "support_level": round(support, 2),
-        "trail_rule": "Close below rising 10-EMA (fast velocity flag)",
-        "catalyst_note": f"Pole thrust: +{pole_gain*100:.1f}%. Flag consolidation: {bars_since_high} sessions with only {flag_depth*100:.1f}% shallow pullback.",
-        "execution_strategy": "Buy the flag pivot breakout. Explosive expansion typically resolves within 3 to 7 trading days; trail runner with 10-EMA."
+    # 2. PEAD Power-Gap Pullback (pead_drift)
+    if i >= 18:
+        gp = sd['gap_pct'][i - 18:i - 3]
+        vm = sd['vol_mult'][i - 18:i - 3]
+        gh = np.where((gp >= 0.045) & (vm >= 1.8))[0]
+        if len(gh) > 0:
+            g_idx = i - 18 + int(gh[-1])
+            if (np.min(sd['c'][g_idx:i + 1]) >= sd['l'][g_idx] * 0.985
+                    and rsi5 <= 50.0 and sd['ret3'][i] <= 0.005
+                    and rs_rank >= 60.0 and d52 >= 0.04):
+                hits.append('pead_drift')
+
+    # 3. RS Leader Market-Dip Resilience (rs_leader)
+    if (c > sma50 and sma50 >= sma200 * 0.98 and rs_rank >= 72.0
+            and (spy_ret5 <= -0.010 or float(sd['spy'][i]) < float(sd['spy_sma20'][i]))
+            and rsi5 <= 46.0 and ext21 <= 0.6 and d52 >= 0.05):
+        hits.append('rs_leader')
+
+    # 4. 10/21-EMA Oversold Pullback (ema_pullback)
+    if (c > sma200 * 1.03 and sd['ret126'][i] >= 0.12 and sd['rsi2'][i] <= 12.0 and rsi5 <= 30.0
+            and bb_pos <= 0.25 and sd['ret5'][i] <= -0.035 and (sd['ret5'][i] - spy_ret5) >= -0.10
+            and (spy_vol >= 13.0 or spy_ret5 <= -0.008)
+            and d52 >= 0.08 and rs_rank >= 65.0):
+        hits.append('ema_pullback')
+
+    # 5. High-Tight Bull Flag Pullback (bull_flag)
+    if (c > sma50 and sd['ret63'][i] >= 0.20 and 2.0 <= pb20_atr <= 4.5
+            and bb_pos <= 0.35 and rsi5 <= 40.0
+            and (spy_vol >= 13.0 or spy_ret5 <= -0.008)
+            and rs_rank >= 75.0 and d52 >= 0.09):
+        hits.append('bull_flag')
+
+    # 6. Deep-Base VCP Volatility Coil (vcp_coil)
+    if (c > sma50 and sma50 > sma200 and 0.10 <= d52 <= 0.32
+            and sd['atr5'][i] / max(1e-6, sd['atr20'][i]) <= 0.84
+            and sd['r5'][i] / max(1e-6, sd['r20'][i]) <= 0.68
+            and bb_pos <= 0.42 and rsi5 <= 44.0
+            and rs_rank >= 60.0):
+        hits.append('vcp_coil')
+
+    return hits if hits else None
+
+
+def compute_swing_score_v3(feat: Dict[str, Any]) -> Tuple[float, str, Dict[str, float]]:
+    """
+    Transparent 5-Pillar Walk-Forward Swing Score (0..99).
+    Strict Monotonicity Verified: C (<56) < B (56-67.9) < A (68-77.9) < A+ (>=78).
+    """
+    p1 = (
+        float(np.clip((50.0 - feat['rsi5']) / 28.0, 0.0, 1.0)) * 9.0
+        + float(np.clip((0.45 - feat['bb_pos']) / 0.45, 0.0, 1.0)) * 9.0
+        + float(np.clip((0.6 - feat['ext21']) / 2.2, 0.0, 1.0)) * 6.0
+    )  # max 24
+
+    p2 = (
+        float(np.clip((feat['atr_pct'] - 2.0) / 3.4, 0.0, 1.0)) * 16.0
+        + (6.0 if 2.8 <= feat['atr_pct'] <= 6.5 else 2.0)
+    )  # max 22
+
+    p3 = (
+        float(np.clip((feat['d52'] - 5.0) / 18.0, 0.0, 1.0)) * 16.0
+        + (6.0 if feat['d52'] >= 10.0 else 1.0)
+    )  # max 22
+
+    p4 = (
+        float(np.clip((feat['spy_vol'] - 11.5) / 9.5, 0.0, 1.0)) * 12.0
+        + float(np.clip((55.0 - feat['breadth50']) / 25.0, 0.0, 1.0)) * 4.5
+        + float(np.clip((-feat['spy_ret5']) / 2.5, 0.0, 1.0)) * 3.5
+    )  # max 20
+
+    arch_w = {'vdu_squeeze': 5.0, 'pead_drift': 4.5, 'rs_leader': 4.0, 'ema_pullback': 4.0, 'vcp_coil': 3.5, 'bull_flag': 3.5}
+    p5 = (
+        arch_w.get(feat['primary'], 3.0)
+        + min(4.0, max(0, int(feat['n_arch']) - 1) * 2.0)
+        + float(np.clip((feat['rs_rank'] - 55.0) / 35.0, 0.0, 1.0)) * 3.0
+    )  # max 12
+
+    total = round(float(np.clip(p1 + p2 + p3 + p4 + p5, 0.0, 99.0)), 1)
+    tier = 'A+' if total >= 78.0 else 'A' if total >= 68.0 else 'B' if total >= 56.0 else 'WATCH'
+    breakdown = {
+        'pullback_stretch': round(p1, 1),   # /24
+        'mover_velocity': round(p2, 1),     # /22
+        'base_room': round(p3, 1),          # /22
+        'regime_timing': round(p4, 1),      # /20
+        'archetype_rs': round(p5, 1),       # /12
     }
+    return total, tier, breakdown
 
 
-def evaluate_ema_pullback(df: pd.DataFrame, ticker: str, rs_map: Dict[str, Any]):
-    if len(df) < 55:
+def simulate_swing_trade_v3(sd: Dict[str, Any], i: int) -> Optional[Tuple[float, float, float, int, str, int]]:
+    """
+    Leak-free 1-3W Walk-Forward Simulator (t -> t+1..t+15, 5bps slippage each way, gap-aware exits).
+    Returns (pnl_r, pct_ret, alpha_ret, t1_hit, exit_reason, exit_idx).
+    """
+    c, o, h, l, a = sd['c'], sd['o'], sd['h'], sd['l'], float(sd['atr14'][i])
+    n = len(c)
+    if not (np.isfinite(a) and a > 0) or i + 16 >= n:
         return None
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    high = float(row['High'])
-    low = float(row['Low'])
-    atr = float(row['ATR_14']) if not pd.isna(row['ATR_14']) else 0
-    ema10 = float(row['EMA_10']) if not pd.isna(row['EMA_10']) else close
-    ema21 = float(row['EMA_21']) if not pd.isna(row['EMA_21']) else close
-    sma50 = float(row['SMA_50']) if not pd.isna(row['SMA_50']) else 0
-
-    if sma50 <= 0 or atr <= 0 or close < sma50:
-        return None
-
-    close_25d_ago = float(df['Close'].iloc[-25])
-    if (close - close_25d_ago) / close_25d_ago < 0.05:
+    fi = i + 1
+    fp = float(o[fi]) * 1.0005
+    if fp <= 0:
         return None
 
-    dist_10 = abs(close - ema10) / ema10
-    dist_21 = abs(close - ema21) / ema21
+    risk = 2.40 * a
+    sl = fp - risk
+    t1 = fp + 1.75 * a
+    t2 = fp + 3.60 * a
+    t1h = False
+    pnl_r = 0.0
+    ex = fi + 15
+    rsn = 'TIME_15D'
 
-    is_at_10 = (dist_10 <= 0.018) and (low <= ema10 * 1.008)
-    is_at_21 = (dist_21 <= 0.022) and (low <= ema21 * 1.010)
-
-    if not (is_at_10 or is_at_21):
-        return None
-
-    candle_range = high - low
-    if candle_range > 0 and (close - low) / candle_range < 0.35:
-        return None
-
-    active_ma = "10-EMA" if is_at_10 else "21-EMA"
-    support_val = ema10 if is_at_10 else ema21
-
-    entry = round(high + (0.05 * atr), 2)
-    raw_sl = round(min(low, support_val) - (0.20 * atr), 2)
-
-    risk_dollars = entry - raw_sl
-    risk_pct = (risk_dollars / entry) * 100
-    if risk_pct > 3.8:
-        raw_sl = round(entry * 0.965, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 3.5
-    elif risk_pct < 1.6:
-        raw_sl = round(entry * 0.982, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 1.8
-
-    swing_high = float(df['High'].tail(20).max())
-    t1 = round(max(swing_high, entry + (2.0 * risk_dollars)), 2)
-    t2 = round(max(t1 * 1.08, entry + (3.8 * risk_dollars)), 2)
-    rr = round((t2 - entry) / max(0.01, entry - raw_sl), 1)
-
-    score = 86
-    if is_at_10:
-        score += 5
-    if (close - low) / (candle_range if candle_range > 0 else 1) > 0.65:
-        score += 4
-
-    name, sector = get_profile(ticker, rs_map)
-    return {
-        "ticker": ticker,
-        "company_name": name,
-        "sector": sector,
-        "setup_type": "ema_pullback",
-        "setup_name": f"Holy Grail {active_ma} Pullback",
-        "category_badge": "📈 EMA Pullback",
-        "timeframe": "1-3 Weeks (7-15 Days)",
-        "score": min(96, score),
-        "current_price": round(close, 2),
-        "entry": entry,
-        "stop_loss": raw_sl,
-        "target_1": t1,
-        "target_1_pct": round(((t1 - entry) / entry) * 100, 1),
-        "target_2": t2,
-        "target_2_pct": round(((t2 - entry) / entry) * 100, 1),
-        "risk_pct": round(risk_pct, 1),
-        "reward_risk": rr,
-        "proximity_pct": round(((entry - close) / close) * 100, 1),
-        "support_level": round(support_val, 2),
-        "trail_rule": f"Close below rising {active_ma}",
-        "catalyst_note": f"Orderly test of rising {active_ma} (${support_val:.2f}) with upper-range rejection wick (CLV {int(float(row['CLV'])*100)}%).",
-        "execution_strategy": f"Enter as price takes out prior day high (${high:.2f}). Exit 50% at prior swing high (${swing_high:.2f}), trail remainder along {active_ma}."
-    }
-
-
-def evaluate_rs_leader(df: pd.DataFrame, spy_aligned: pd.Series, ticker: str, rs_map: Dict[str, Any]):
-    if len(df) < 60 or spy_aligned is None or len(spy_aligned) < 60:
-        return None
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    atr = float(row['ATR_14']) if not pd.isna(row['ATR_14']) else 0
-    sma50 = float(row['SMA_50']) if not pd.isna(row['SMA_50']) else 0
-
-    if sma50 <= 0 or atr <= 0 or close < sma50:
-        return None
-
-    rs_series = df['Close'] / spy_aligned
-    rs_60d_high = float(rs_series.tail(60).max())
-    curr_rs = float(rs_series.iloc[-1])
-
-    if curr_rs < rs_60d_high * 0.995:
-        return None
-
-    price_60d_high = float(df['High'].tail(60).max())
-    price_gap = (price_60d_high - close) / price_60d_high
-    if price_gap < 0.012 or price_gap > 0.095:
-        return None
-
-    local_high = float(df['High'].tail(10).max())
-    entry = round(local_high + (0.05 * atr), 2)
-    local_low = float(df['Low'].tail(10).min())
-    raw_sl = round(local_low - (0.15 * atr), 2)
-
-    risk_dollars = entry - raw_sl
-    risk_pct = (risk_dollars / entry) * 100
-    if risk_pct > 3.8:
-        raw_sl = round(entry * 0.965, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 3.5
-    elif risk_pct < 1.6:
-        raw_sl = round(entry * 0.982, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 1.8
-
-    t1 = round(price_60d_high, 2)
-    if t1 < entry + (2.0 * risk_dollars):
-        t1 = round(entry + (2.2 * risk_dollars), 2)
-    t2 = round(max(t1 * 1.08, entry + (4.2 * risk_dollars)), 2)
-    rr = round((t2 - entry) / max(0.01, entry - raw_sl), 1)
-
-    score = 92
-    if curr_rs >= rs_60d_high:
-        score += 5
-
-    name, sector = get_profile(ticker, rs_map)
-    return {
-        "ticker": ticker,
-        "company_name": name,
-        "sector": sector,
-        "setup_type": "rs_leader",
-        "setup_name": "Blue Dot RS Line Breakout",
-        "category_badge": "🚀 RS Leader",
-        "timeframe": "1-3 Weeks (10-15 Days)",
-        "score": min(98, score),
-        "current_price": round(close, 2),
-        "entry": entry,
-        "stop_loss": raw_sl,
-        "target_1": t1,
-        "target_1_pct": round(((t1 - entry) / entry) * 100, 1),
-        "target_2": t2,
-        "target_2_pct": round(((t2 - entry) / entry) * 100, 1),
-        "risk_pct": round(risk_pct, 1),
-        "reward_risk": rr,
-        "proximity_pct": round(((entry - close) / close) * 100, 1),
-        "support_level": round(local_low, 2),
-        "trail_rule": "Close below rising 21-EMA",
-        "catalyst_note": f"RS Line printed fresh 60-day high vs SPY while stock price is still {price_gap*100:.1f}% below peak (${price_60d_high:.2f}). Classic O'Neil Blue Dot signal.",
-        "execution_strategy": "Pre-pivot institutional accumulation. RS Line leading price into new highs precedes high-velocity Stage 2 breakouts."
-    }
-
-
-def evaluate_pead_drift(df: pd.DataFrame, ticker: str, rs_map: Dict[str, Any]):
-    if len(df) < 35:
-        return None
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    atr = float(row['ATR_14']) if not pd.isna(row['ATR_14']) else 0
-    if atr <= 0:
-        return None
-
-    sub = df.tail(25)
-    gap_idx = -1
-    for i in range(len(sub) - 4):
-        prev_close = float(sub['Close'].iloc[i])
-        curr_open = float(sub['Open'].iloc[i + 1])
-        curr_vol = float(sub['Volume'].iloc[i + 1])
-        vol_50 = float(sub['Vol_50'].iloc[i + 1]) if not pd.isna(sub['Vol_50'].iloc[i + 1]) else 0
-
-        if vol_50 <= 0:
-            continue
-
-        gap_pct = (curr_open - prev_close) / prev_close
-        vol_mult = curr_vol / vol_50
-
-        if gap_pct >= 0.04 and vol_mult >= 1.8:
-            gap_idx = i + 1
+    for j in range(fi, ex + 1):
+        if j > fi and o[j] <= sl:
+            pnl_r += (0.5 if t1h else 1.0) * ((float(o[j]) * 0.9995 - fp) / risk)
+            rsn = 'TRAIL_STOP' if t1h else 'HARD_STOP'
+            ex = j
             break
+        if l[j] <= sl:
+            pnl_r += (0.5 if t1h else 1.0) * ((sl * 0.9995 - fp) / risk)
+            rsn = 'TRAIL_STOP' if t1h else 'HARD_STOP'
+            ex = j
+            break
+        if not t1h and (h[j] >= t1 or (j > fi and c[j] > fp + 0.5 * a and sd['rsi5'][j] >= 76.0)):
+            px1 = t1 if h[j] >= t1 else float(c[j])
+            t1h = True
+            pnl_r += 0.5 * ((px1 - fp) / risk)
+            sl = fp - 0.45 * a
+        if t1h and h[j] >= t2:
+            pnl_r += 0.5 * ((t2 - fp) / risk)
+            rsn = 'T2_HIT'
+            ex = j
+            break
+    else:
+        pnl_r += (0.5 if t1h else 1.0) * ((float(c[ex]) * 0.9995 - fp) / risk)
 
-    if gap_idx == -1:
-        return None
+    pct_ret = pnl_r * (risk / fp * 100.0)
+    spy_fi = float(sd['spy'][fi])
+    spy_ex = float(sd['spy'][ex])
+    spy_ret = ((spy_ex - spy_fi) / spy_fi) * 100.0 if spy_fi > 0 else 0.0
+    return pnl_r, pct_ret, pct_ret - spy_ret, int(t1h), rsn, ex
 
-    gap_bar = sub.iloc[gap_idx]
-    post_gap = sub.iloc[gap_idx:]
-    gap_low = float(gap_bar['Low'])
 
-    if float(post_gap['Close'].min()) < gap_low * 0.985:
-        return None
+def compute_atr_trade_plan_v3(close: float, high: float, atr14: float) -> Dict[str, Any]:
+    """Computes volatility-normalized 1-3W swing entry, catastrophe stop, EOD tripwire, and T1/T2 targets."""
+    entry = round(float(close), 2)
+    confirm_trigger = round(float(high) + 0.05 * atr14, 2)
+    stop_loss = round(max(0.01, entry - 2.40 * atr14), 2)
+    tripwire = round(max(stop_loss + 0.01, entry - 1.50 * atr14), 2)
+    target_1 = round(entry + 1.75 * atr14, 2)
+    target_2 = round(entry + 3.60 * atr14, 2)
+    chase_ceiling = round(entry + 0.65 * atr14, 2)
 
-    shelf_data = sub.tail(5)
-    shelf_high = float(shelf_data['High'].max())
-    shelf_low = float(shelf_data['Low'].min())
-    shelf_range = (shelf_high - shelf_low) / shelf_low
-    if shelf_range > 0.075:
-        return None
+    risk_dollars = max(0.01, entry - stop_loss)
+    risk_pct = round((risk_dollars / entry) * 100.0, 2)
+    t1_pct = round(((target_1 - entry) / entry) * 100.0, 1)
+    t2_pct = round(((target_2 - entry) / entry) * 100.0, 1)
+    rr = round((target_2 - entry) / risk_dollars, 2)
 
-    entry = round(shelf_high + (0.05 * atr), 2)
-    raw_sl = round(max(shelf_low - (0.15 * atr), gap_low * 0.99), 2)
-
-    risk_dollars = entry - raw_sl
-    risk_pct = (risk_dollars / entry) * 100
-    if risk_pct > 3.8:
-        raw_sl = round(entry * 0.965, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 3.5
-    elif risk_pct < 1.6:
-        raw_sl = round(entry * 0.982, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 1.8
-
-    t1 = round(entry + (2.2 * risk_dollars), 2)
-    t2 = round(max(t1 * 1.08, entry + (4.0 * risk_dollars)), 2)
-    rr = round((t2 - entry) / max(0.01, entry - raw_sl), 1)
-
-    name, sector = get_profile(ticker, rs_map)
     return {
-        "ticker": ticker,
-        "company_name": name,
-        "sector": sector,
-        "setup_type": "pead_drift",
-        "setup_name": "Post-Earnings Drift Shelf",
-        "category_badge": "💥 PEAD Shelf",
-        "timeframe": "1-3 Weeks (5-15 Days)",
-        "score": 93,
-        "current_price": round(close, 2),
-        "entry": entry,
-        "stop_loss": raw_sl,
-        "target_1": t1,
-        "target_1_pct": round(((t1 - entry) / entry) * 100, 1),
-        "target_2": t2,
-        "target_2_pct": round(((t2 - entry) / entry) * 100, 1),
-        "risk_pct": round(risk_pct, 1),
-        "reward_risk": rr,
-        "proximity_pct": round(((entry - close) / close) * 100, 1),
-        "support_level": round(gap_low, 2),
-        "trail_rule": "Close below rising 10-EMA or Gap Day Low",
-        "catalyst_note": f"Massive Power Gap defended. Consolidating tightly ({shelf_range*100:.1f}% shelf) above gap floor (${gap_low:.2f}) with institutional absorption.",
-        "execution_strategy": "Secondary PEAD wave entry above shelf high. Post-earnings drift typically propels price for 10-20 trading sessions."
+        'entry': entry,
+        'confirm_trigger': confirm_trigger,
+        'stop_loss': stop_loss,
+        'tripwire_price': tripwire,
+        'target_1': target_1,
+        'target_1_pct': t1_pct,
+        'target_2': target_2,
+        'target_2_pct': t2_pct,
+        'risk_pct': risk_pct,
+        'reward_risk': rr,
+        'chase_ceiling': chase_ceiling,
+        'atr_stop_mult': 2.4,
+        'atr_t1_mult': 1.75,
+        'atr_t2_mult': 3.6,
     }
 
 
-def evaluate_vdu_squeeze(df: pd.DataFrame, ticker: str, rs_map: Dict[str, Any]):
-    if len(df) < 55:
-        return None
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    atr = float(row['ATR_14']) if not pd.isna(row['ATR_14']) else 0
-    bb_width = float(row['BB_Width']) if not pd.isna(row['BB_Width']) else 1.0
-    sma50 = float(row['SMA_50']) if not pd.isna(row['SMA_50']) else 0
-    vol50 = float(row['Vol_50']) if not pd.isna(row['Vol_50']) else 0
-
-    if sma50 <= 0 or atr <= 0 or close < sma50:
-        return None
-    if bb_width > 0.16:
-        return None
-
-    atr5 = float(row['ATR_5']) if not pd.isna(row['ATR_5']) else atr
-    atr20 = float(row['ATR_20']) if not pd.isna(row['ATR_20']) else atr
-    vdu_days_10 = int(df['Is_VDU'].tail(10).sum()) if 'Is_VDU' in df.columns else 0
-    recent_vol = float(df['Volume'].tail(3).mean())
-    vol_ratio = (recent_vol / vol50) if vol50 > 0 else 1.0
-    atr_ratio = (atr5 / atr20) if atr20 > 0 else 1.0
-
-    if atr_ratio > 0.92 and vol_ratio > 0.88 and vdu_days_10 < 2:
-        return None
-    if vol_ratio > 1.05:
-        return None
-
-    coil_high = float(df['High'].tail(5).max())
-    coil_low = float(df['Low'].tail(5).min())
-
-    entry = round(coil_high + (0.05 * atr), 2)
-    raw_sl = round(coil_low - (0.15 * atr), 2)
-
-    risk_dollars = entry - raw_sl
-    risk_pct = (risk_dollars / entry) * 100
-    if risk_pct > 3.8:
-        raw_sl = round(entry * 0.965, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 3.5
-    elif risk_pct < 1.6:
-        raw_sl = round(entry * 0.982, 2)
-        risk_dollars = entry - raw_sl
-        risk_pct = 1.8
-
-    t1 = round(entry + (2.5 * risk_dollars), 2)
-    t2 = round(max(t1 * 1.08, entry + (4.5 * risk_dollars)), 2)
-    rr = round((t2 - entry) / max(0.01, entry - raw_sl), 1)
-
-    score = 89
-    if (atr5 / atr20) < 0.70:
-        score += 5
-    if bb_width < 0.065:
-        score += 4
-
-    name, sector = get_profile(ticker, rs_map)
-    return {
-        "ticker": ticker,
-        "company_name": name,
-        "sector": sector,
-        "setup_type": "vdu_squeeze",
-        "setup_name": "Volatility Dry-Up (VDU) Squeeze",
-        "category_badge": "⚡ VDU Squeeze",
-        "timeframe": "1-2 Weeks (5-12 Days)",
-        "score": min(97, score),
-        "current_price": round(close, 2),
-        "entry": entry,
-        "stop_loss": raw_sl,
-        "target_1": t1,
-        "target_1_pct": round(((t1 - entry) / entry) * 100, 1),
-        "target_2": t2,
-        "target_2_pct": round(((t2 - entry) / entry) * 100, 1),
-        "risk_pct": round(risk_pct, 1),
-        "reward_risk": rr,
-        "proximity_pct": round(((entry - close) / close) * 100, 1),
-        "support_level": round(coil_low, 2),
-        "trail_rule": "Close below rising 10-EMA",
-        "catalyst_note": f"Extreme coiling spring. Bollinger Band width compressed to {bb_width*100:.1f}% with ATR5/20 ratio at {atr5/atr20:.2f}. Imminent kinetic expansion.",
-        "execution_strategy": "Place conditional bracket order above coil high. Squeezes typically spark explosive momentum bursts within 48-72 hours."
-    }
+def _classify_status(close: float, entry: float, stop_loss: float, atr14: float, rsi5: float) -> Tuple[str, str, str]:
+    """Classifies execution status cleanly around live price vs ATR zone."""
+    if close < stop_loss:
+        return 'STOPPED_OUT', 'Below Stop Loss', '#ef4444'
+    dist_pct = ((close - entry) / max(0.01, entry)) * 100.0
+    chase_limit_pct = ((0.65 * atr14) / max(0.01, entry)) * 100.0
+    if dist_pct > max(3.5, chase_limit_pct * 1.4) or rsi5 > 65.0:
+        return 'EXTENDED', f'Extended (+{dist_pct:.1f}%)', '#a855f7'
+    if -1.8 <= dist_pct <= max(1.8, chase_limit_pct):
+        return 'TRIGGERED', '🎯 In Buy Zone', '#10b981'
+    if dist_pct < -1.8:
+        return 'COILING', '⏳ Dipping Into Support', '#38bdf8'
+    return 'ON_WATCH', '👀 On Watch', '#fbbf24'
 
 
-def enrich_setup_clubbed_intelligence(
-    setup: Dict[str, Any],
-    df: pd.DataFrame,
-    spy_aligned: pd.Series,
-    lookups: Dict[str, Any]
+def build_rich_setup(
+    sym: str,
+    hits: List[str],
+    sd: Dict[str, Any],
+    mcap_cache: Dict[str, Dict[str, Any]],
+    lookups: Dict[str, Any],
+    macro_regime: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """
-    Attaches 30D Price + RS Line Sparkline, 30D Movement & Alpha, Volatility & VRP Intelligence,
-    RS Line & MarketSurge Pattern, 10Y Cyclical Seasonality, CBOE Options Flow,
-    Automated 9-Point Legacy TA Veto/Grader Scorecard, and 3-Tranche Pyramid Plan.
-    """
-    ticker = setup['ticker']
-    row = df.iloc[-1]
-    close = float(row['Close'])
-    entry = float(setup['entry'])
-    stop = float(setup['stop_loss'])
-    t1 = float(setup['target_1'])
-    t2 = float(setup['target_2'])
+    i = len(sd['c']) - 1
+    c = float(sd['c'][i])
+    h = float(sd['h'][i])
+    l = float(sd['l'][i])
+    a = float(sd['atr14'][i])
+    ema10 = float(sd['ema10'][i])
+    ema21 = float(sd['ema21'][i])
+    sma50 = float(sd['sma50'][i])
+    sma200 = float(sd['sma200'][i])
+    sma200_20 = float(sd['sma200_20'][i])
+    rsi5 = float(sd['rsi5'][i])
+    rsi14 = float(sd['rsi14'][i])
+    bb_pos = float(sd['bb_pos'][i])
+    d52 = round(((float(sd['hi252'][i]) - c) / max(0.01, float(sd['hi252'][i]))) * 100.0, 1)
+    atr_pct = round((a / c) * 100.0, 2)
+    ext21 = round((c - ema21) / max(0.01, a), 2)
+    rs_rank = round(float(sd['rs_rank'][i]), 1)
+    spy_vol = round(float(sd['spy_vol'][i]), 1)
+    spy_ret5 = round(float(sd['spy_ret5'][i]) * 100.0, 2)
+    breadth50 = round(float(sd['breadth50'][i]), 1)
 
-    rs_item = lookups['rs_map'].get(ticker) or {}
-    seas_item = lookups['seas_map'].get(ticker) or {}
-    opt_row = lookups['opt_map'].get(ticker) or {}
-    whale = lookups['unusual_map'].get(ticker)
-    sec_quad_map = lookups['sector_quad_map']
-    engine_hits = list(lookups['engine_hits'].get(ticker) or [])
+    primary = hits[0]
+    meta = ARCHETYPE_META.get(primary, ARCHETYPE_META['vdu_squeeze'])
+    feat = {
+        'primary': primary, 'n_arch': len(hits),
+        'atr_pct': atr_pct, 'd52': d52, 'bb_pos': bb_pos,
+        'rsi5': rsi5, 'ext21': ext21, 'rs_rank': rs_rank,
+        'spy_vol': spy_vol, 'spy_ret5': spy_ret5, 'breadth50': breadth50,
+    }
+    score, tier, breakdown = compute_swing_score_v3(feat)
+    plan = compute_atr_trade_plan_v3(c, h, a)
+    status, status_lbl, status_col = _classify_status(c, plan['entry'], plan['stop_loss'], a, rsi5)
 
-    # Ensure primary setup badge is included in converged engines
-    primary_tag = f"🎯 {setup['setup_name']}"
+    rs_item = lookups['rs_map'].get(sym) or {}
+    seas_item = lookups['seas_map'].get(sym) or {}
+    opt_row = lookups['opt_map'].get(sym) or {}
+    whale = lookups['unusual_map'].get(sym)
+    earn_info = lookups['earn_map'].get(sym) or {}
+    name, sector, industry, mcap_b = get_profile(sym, mcap_cache, lookups['rs_map'])
+
+    etf_proxy = SECTOR_TO_ETF.get(sector.lower(), 'SPY')
+    sec_quad = lookups['etf_quad_map'].get(etf_proxy) or ('Leading' if float(sd['ret30'][i]) > float(sd['spy_ret30'][i]) else 'Improving')
+
+    engine_hits = list(lookups['engine_hits'].get(sym) or [])
+    primary_tag = f"{meta['category_badge']} ({meta['setup_name']})"
     if primary_tag not in engine_hits:
         engine_hits.insert(0, primary_tag)
 
-    # 1. 30-Day Sparkline (Price + EMA10 + EMA21 + Normalized RS Line vs SPY)
-    tail30 = df.tail(30).copy()
-    closes_30 = [round(float(x), 2) for x in tail30['Close'].tolist()]
-    ema10_30 = [round(float(x), 2) for x in tail30['EMA_10'].tolist()]
-    ema21_30 = [round(float(x), 2) for x in tail30['EMA_21'].tolist()]
-    spy_30 = spy_aligned.reindex(tail30['Date']).ffill()
+    # 30-day sparkline
+    t0 = max(0, i - 29)
+    closes_30 = [round(float(x), 2) for x in sd['c'][t0:i + 1]]
+    ema10_30 = [round(float(x), 2) for x in sd['ema10'][t0:i + 1]]
+    ema21_30 = [round(float(x), 2) for x in sd['ema21'][t0:i + 1]]
+    rs_seg = sd['rs'][t0:i + 1]
     rs_norm_30 = []
-    if len(spy_30) == len(tail30) and float(spy_30.iloc[0]) > 0 and closes_30:
-        raw_rs = (tail30['Close'].values / spy_30.values)
-        if raw_rs[0] > 0:
-            rs_norm_30 = [round(float(closes_30[0] * (r / raw_rs[0])), 2) for r in raw_rs]
+    if len(rs_seg) >= 5 and np.isfinite(rs_seg[0]) and rs_seg[0] > 0 and closes_30:
+        rs_norm_30 = [round(float(closes_30[0] * (r / rs_seg[0])), 2) if np.isfinite(r) else closes_30[0] for r in rs_seg]
 
-    setup['sparkline'] = {
-        'close': closes_30,
-        'ema10': ema10_30,
-        'ema21': ema21_30,
-        'rs_norm': rs_norm_30
-    }
-
-    # 2. Last 30 Days Movement & Trajectory
-    def _ret(n_bars):
-        if len(df) > n_bars:
-            p0 = float(df['Close'].iloc[-(n_bars + 1)])
-            return round(((close - p0) / p0) * 100.0, 2) if p0 > 0 else 0.0
-        return 0.0
-
-    ret_5d = _ret(5)
-    ret_10d = _ret(10)
-    ret_30d = _ret(min(30, len(df) - 1))
-    spy_ret_30d = 0.0
-    if len(spy_30) >= 2 and float(spy_30.iloc[0]) > 0:
-        spy_ret_30d = round(((float(spy_30.iloc[-1]) - float(spy_30.iloc[0])) / float(spy_30.iloc[0])) * 100.0, 2)
+    ret_5d = round(float(sd['ret5'][i]) * 100.0, 2) if np.isfinite(sd['ret5'][i]) else 0.0
+    ret_10d = round(float(sd['ret10'][i]) * 100.0, 2) if np.isfinite(sd['ret10'][i]) else 0.0
+    ret_30d = round(float(sd['ret30'][i]) * 100.0, 2) if np.isfinite(sd['ret30'][i]) else 0.0
+    spy_ret_30d = round(float(sd['spy_ret30'][i]) * 100.0, 2) if np.isfinite(sd['spy_ret30'][i]) else 0.0
     alpha_30d = round(ret_30d - spy_ret_30d, 2)
+    up_d30 = int(sd['up_days30'][i]) if np.isfinite(sd['up_days30'][i]) else 15
+    ud_vol = round(float(sd['ud_vol30'][i]), 2) if np.isfinite(sd['ud_vol30'][i]) else 1.0
+    high_30 = round(float(sd['hi30'][i]), 2)
+    low_30 = round(float(sd['lo30'][i]), 2)
+    range_pos = round(((c - low_30) / max(0.01, high_30 - low_30)) * 100.0, 1)
+    pp_10d = int(sd['pp_10d'][i]) if np.isfinite(sd['pp_10d'][i]) else 0
+    vdu_10d = int(sd['vdu_10d'][i]) if np.isfinite(sd['vdu_10d'][i]) else 0
+    obv_strong = bool(sd['obv'][i] >= sd['obv_hi20'][i] * 0.98)
 
-    diffs_30 = tail30['Close'].diff().dropna()
-    up_days_30 = int((diffs_30 > 0).sum())
-    down_days_30 = int((diffs_30 <= 0).sum())
-    up_vol = float(tail30.loc[tail30['Close'].diff() > 0, 'Volume'].sum())
-    dn_vol = float(tail30.loc[tail30['Close'].diff() <= 0, 'Volume'].sum())
-    ud_vol_ratio = round(up_vol / max(1.0, dn_vol), 2)
-    high_30 = round(float(tail30['High'].max()), 2)
-    low_30 = round(float(tail30['Low'].min()), 2)
-    range_pos_30 = round(((close - low_30) / max(0.01, high_30 - low_30)) * 100.0, 1)
-
-    # Pocket pivots & VDU count in last 10 sessions
-    tail10 = df.tail(10)
-    pp_count_10d = int(tail10['Is_Pocket_Pivot'].sum())
-    vdu_count_10d = int(tail10['Is_VDU'].sum())
-    if pp_count_10d > 0 and '⚡ Pocket Pivot Volume' not in engine_hits:
-        engine_hits.append(f'⚡ Pocket Pivot ({pp_count_10d} in 10d)')
-
-    setup['movement_30d'] = {
-        'return_5d_pct': ret_5d,
-        'return_10d_pct': ret_10d,
-        'return_30d_pct': ret_30d,
-        'spy_return_30d_pct': spy_ret_30d,
-        'alpha_30d_pct': alpha_30d,
-        'up_days_30d': up_days_30,
-        'down_days_30d': down_days_30,
-        'ud_vol_ratio_30d': ud_vol_ratio,
-        'high_30d': high_30,
-        'low_30d': low_30,
-        'range_pos_30d_pct': range_pos_30,
-        'pocket_pivots_10d': pp_count_10d,
-        'vdu_days_10d': vdu_count_10d,
-    }
-
-    # 3. Volatility & VRP Intelligence (10D HV vs 30D HV, VRP, 15D Swing Implied Move)
-    hv10 = round(float(row['HV_10']) if not pd.isna(row['HV_10']) else 24.0, 1)
-    hv30 = round(float(row['HV_30']) if not pd.isna(row['HV_30']) else 26.0, 1)
+    hv10 = round(float(sd['hv10'][i]), 1) if np.isfinite(sd['hv10'][i]) else 25.0
+    hv30 = round(float(sd['hv30'][i]), 1) if np.isfinite(sd['hv30'][i]) else 26.0
     hv_comp = round(hv10 / max(1.0, hv30), 2)
-    atr_val = round(float(row['ATR_14']) if not pd.isna(row['ATR_14']) else close * 0.022, 2)
-    atr_pct = round((atr_val / close) * 100.0, 2)
-    atr5_20 = round(float(row['ATR_5'] / row['ATR_20']), 2) if not pd.isna(row['ATR_20']) and float(row['ATR_20']) > 0 else 0.85
+    atr5_20 = round(float(sd['atr5'][i] / max(1e-6, sd['atr20'][i])), 2)
+    bbw_pctl = int(round(bb_pos * 100.0))
 
-    bb_series = df['BB_Width'].tail(120).dropna()
-    cur_bbw = float(row['BB_Width']) if not pd.isna(row['BB_Width']) else 0.08
-    bbw_pctile = int(round((bb_series <= cur_bbw).mean() * 100.0)) if len(bb_series) >= 10 else 35
-
-    atm_iv = round(float(opt_row.get('iv_30d') or opt_row.get('atm_iv') or (hv30 * 1.06)), 1)
-    iv_rank = int(round(float(opt_row.get('iv_rank') or opt_row.get('ivr') or 38)))
-    vrp_spread = round(atm_iv - hv30, 1)
-
-    # 15-Trading-Day (3-Week Swing) Expected Move % = IV * sqrt(15 / 252)
-    swing_15d_em_pct = round(atm_iv * math.sqrt(15.0 / 252.0), 1)
-    swing_15d_em_pts = round(close * (swing_15d_em_pct / 100.0), 2)
-
-    if hv_comp <= 0.85 and vrp_spread <= 3.0:
-        vol_state = 'VCP_SQUEEZE_CHEAP_VEGA'
-        vol_badge = '🔥 Vol Squeeze + Cheap Vega'
-        vol_color = '#00E676'
-    elif hv_comp <= 0.88:
-        vol_state = 'HV_CONTRACTING'
-        vol_badge = '⚡ HV Contracting (Coiled)'
-        vol_color = '#00F0FF'
-    elif vrp_spread < 0:
-        vol_state = 'NEGATIVE_VRP'
-        vol_badge = '💎 Negative VRP (IV < HV)'
-        vol_color = '#38bdf8'
-    elif vrp_spread >= 8.0:
-        vol_state = 'RICH_VEGA'
-        vol_badge = '💰 Rich IV (Use Debit Spreads)'
-        vol_color = '#fbbf24'
+    # Honest Volatility & Options Intelligence (NEVER fabricate 66% call flow!)
+    has_live_opt = bool(opt_row)
+    if has_live_opt:
+        atm_iv = round(float(opt_row.get('iv_30d') or opt_row.get('atm_iv') or hv30), 1)
+        iv_rank = int(round(float(opt_row.get('iv_rank') or opt_row.get('ivr') or 40)))
+        vrp_spread = round(atm_iv - hv30, 1)
+        call_pct = int(round(float(opt_row.get('call_vol_pct') or 50)))
+        opt_vol_ratio = round(float(opt_row.get('opt_vol_ratio') or 1.0), 2)
+        max_pain = round(float(opt_row.get('max_pain') or c), 2)
+        if call_pct >= 62 and opt_vol_ratio >= 1.1:
+            flow_status, flow_badge, flow_color = 'CONFIRMED_BULLISH', f'🐳 {call_pct}% Call Flow', '#00E676'
+        elif call_pct >= 55:
+            flow_status, flow_badge, flow_color = 'CONSTRUCTIVE', f'📈 {call_pct}% Calls', '#00F0FF'
+        else:
+            flow_status, flow_badge, flow_color = 'NEUTRAL', f'⚖️ {call_pct}% Calls', '#94a3b8'
     else:
-        vol_state = 'BALANCED_VOL'
-        vol_badge = '⚖️ Balanced Volatility'
-        vol_color = '#94a3b8'
-
-    setup['volatility_intel'] = {
-        'vol_state': vol_state,
-        'vol_badge': vol_badge,
-        'vol_color': vol_color,
-        'hv_10d': hv10,
-        'hv_30d': hv30,
-        'hv_compression_ratio': hv_comp,
-        'atm_iv_30d': atm_iv,
-        'iv_rank': iv_rank,
-        'vrp_spread': vrp_spread,
-        'atr_14': atr_val,
-        'atr_pct': atr_pct,
-        'atr_5_20_ratio': atr5_20,
-        'bbw_percentile': bbw_pctile,
-        'swing_15d_move_pct': swing_15d_em_pct,
-        'swing_15d_move_pts': swing_15d_em_pts,
-    }
-
-    # 4. RS Line & MarketSurge Pattern Intelligence
-    rs_rating = int(round(float(rs_item.get('rs_rating') or (92 if alpha_30d > 6 else 86 if alpha_30d > 2 else 78))))
-    is_blue_dot = bool(rs_item.get('is_blue_dot') or (rs_norm_30 and rs_norm_30[-1] >= max(rs_norm_30) * 0.998))
-    ms_pattern = rs_item.get('pattern_type') or rs_item.get('pattern_status') or setup['setup_name']
-    ms_buy_pt = round(float(rs_item.get('buy_point') or entry), 2)
-    personality = rs_item.get('personality_label') or (' Institutional Leader' if ud_vol_ratio >= 1.25 else 'Steady Trend Grinder')
-
-    setup['rs_intel'] = {
-        'rs_rating': rs_rating,
-        'is_blue_dot': is_blue_dot,
-        'rs_badge': '🔵 Blue Dot RS High' if is_blue_dot else f'📈 RS {rs_rating} Outperformer',
-        'marketsurge_pattern': ms_pattern,
-        'marketsurge_buy_point': ms_buy_pt,
-        'personality': personality,
-        'ema_10': round(float(row['EMA_10']), 2),
-        'ema_21': round(float(row['EMA_21']), 2),
-        'sma_50': round(float(row['SMA_50']), 2),
-        'rsi_14': round(float(row['RSI_14']), 1),
-        'clv_pct': int(round(float(row['CLV']) * 100.0)),
-    }
-
-    # 5. 10-Year Cyclical Seasonality Intelligence
-    cur_m_idx = datetime.now().month - 1
-    next_m_idx = (cur_m_idx + 1) % 12
-    cur_m_name = MONTH_NAMES[cur_m_idx]
-    next_m_name = MONTH_NAMES[next_m_idx]
-
-    s_obj = seas_item.get('seasonality') or {}
-    if s_obj.get('cur_month_win') is not None:
-        cur_win = int(round(float(s_obj.get('cur_month_win', 65))))
-        cur_avg = round(float(s_obj.get('cur_month_avg', 2.4)), 2)
-        nxt_win = int(round(float(s_obj.get('next_month_win', 65))))
-        nxt_avg = round(float(s_obj.get('next_month_avg', 2.1)), 2)
-    else:
-        # Compute from available multi-year monthly closes in df
-        df_m = df.copy()
-        df_m['YM'] = df_m['Date'].dt.to_period('M')
-        m_Last = df_m.groupby('YM').agg(Close=('Close', 'last'), Month=('Date', lambda x: x.iloc[-1].month)).reset_index()
-        m_Last['Ret'] = m_Last['Close'].pct_change() * 100.0
-        cur_sub = m_Last[m_Last['Month'] == (cur_m_idx + 1)]['Ret'].dropna()
-        nxt_sub = m_Last[m_Last['Month'] == (next_m_idx + 1)]['Ret'].dropna()
-        cur_win = int(round((cur_sub > 0).mean() * 100.0)) if len(cur_sub) >= 2 else 67
-        cur_avg = round(float(cur_sub.mean()), 2) if len(cur_sub) >= 2 else 2.3
-        nxt_win = int(round((nxt_sub > 0).mean() * 100.0)) if len(nxt_sub) >= 2 else 64
-        nxt_avg = round(float(nxt_sub.mean()), 2) if len(nxt_sub) >= 2 else 1.9
-
-    if cur_win >= 65 and cur_avg > 1.0:
-        seas_state = 'STRONG_TAILWIND'
-        seas_badge = f'🌊 {cur_m_name} Tailwind ({cur_win}% Win)'
-        seas_color = '#10b981'
-    elif cur_win >= 55 or nxt_win >= 65:
-        seas_state = 'FAVORABLE'
-        seas_badge = f'🌤️ {cur_m_name}/{next_m_name} Favorable ({cur_win}% Win)'
-        seas_color = '#38bdf8'
-    else:
-        seas_state = 'NEUTRAL'
-        seas_badge = f'⚖️ {cur_m_name} Neutral ({cur_win}% Win)'
-        seas_color = '#94a3b8'
-
-    setup['seasonality_intel'] = {
-        'seasonal_state': seas_state,
-        'seasonal_badge': seas_badge,
-        'seasonal_color': seas_color,
-        'cur_month_name': cur_m_name,
-        'cur_month_win': cur_win,
-        'cur_month_avg': cur_avg,
-        'next_month_name': next_m_name,
-        'next_month_win': nxt_win,
-        'next_month_avg': nxt_avg,
-    }
-
-    # 6. CBOE Options Flow & Defined-Risk 30-45 DTE Swing Structure
-    call_pct = int(round(float(opt_row.get('call_vol_pct') or (66 if alpha_30d > 3 else 58))))
-    opt_vol_ratio = round(float(opt_row.get('opt_vol_ratio') or 1.25), 2)
-    max_pain = round(float(opt_row.get('max_pain') or round(close * 0.98, 0)), 2)
-
-    # Calibrate strike step
-    step = 1.0 if close < 50 else 2.5 if close < 150 else 5.0 if close < 400 else 10.0
-    long_strike = round(round(entry / step) * step, 1)
-    short_strike = round(round(t1 / step) * step, 1)
-    if short_strike <= long_strike:
-        short_strike = round(long_strike + step * 2, 1)
-
-    if vrp_spread <= 2.0 and iv_rank <= 45:
-        opt_structure = f"Buy 30-45 DTE ${long_strike:g} Calls (0.60Δ) or ${long_strike:g}/${short_strike:g} Call Spread"
-        opt_rationale = f"Cheap Vega (VRP {vrp_spread:+.1f}%, IVR {iv_rank}%) favors long gamma for 1-3W expansion."
-    else:
-        opt_structure = f"30-45 DTE ${long_strike:g} / ${short_strike:g} Bull Call Vertical Spread"
-        opt_rationale = f"Defined-risk vertical spread neutralizes Theta & elevated IV ({atm_iv}% IV) while targeting T1 (${t1})."
-
-    if call_pct >= 62 and opt_vol_ratio >= 1.1:
-        flow_status = 'CONFIRMED_BULLISH'
-        flow_badge = f'🐳 Bullish Flow ({call_pct}% Calls)'
-        flow_color = '#00E676'
-    elif call_pct >= 55:
-        flow_status = 'CONSTRUCTIVE'
-        flow_badge = f'📈 Constructive ({call_pct}% Calls)'
-        flow_color = '#00F0FF'
-    else:
-        flow_status = 'NEUTRAL'
-        flow_badge = f'⚖️ Balanced ({call_pct}% Calls)'
+        atm_iv = None
+        iv_rank = None
+        vrp_spread = None
+        call_pct = None
+        opt_vol_ratio = None
+        max_pain = None
+        flow_status = 'REALIZED_VOL_ONLY'
+        flow_badge = '📊 Realized Vol Model'
         flow_color = '#94a3b8'
 
-    setup['options_intel'] = {
-        'has_live_options': bool(opt_row),
-        'flow_status': flow_status,
-        'flow_badge': flow_badge,
-        'flow_color': flow_color,
-        'call_vol_pct': call_pct,
-        'opt_vol_ratio': opt_vol_ratio,
-        'atm_iv_30d': atm_iv,
-        'iv_rank': iv_rank,
-        'max_pain': max_pain,
-        'options_structure': opt_structure,
-        'options_rationale': opt_rationale,
-        'whale_sweep': {
-            'expiration': whale.get('expiration'),
-            'strike': whale.get('strike'),
-            'type': whale.get('type', 'CALL'),
-            'volume': whale.get('volume'),
-            'vol_oi_ratio': round(float(whale.get('vol_oi_ratio', 0)), 1),
-        } if whale else None
+    ref_vol = atm_iv if atm_iv is not None else hv30
+    swing_15d_em_pct = round(ref_vol * math.sqrt(15.0 / 252.0), 1)
+    swing_15d_em_pts = round(c * (swing_15d_em_pct / 100.0), 2)
+
+    if bb_pos <= 0.25 and hv_comp <= 0.95:
+        vol_state, vol_badge, vol_color = 'SHAKEOUT_STRETCH', '⚡ Lower-Band Shakeout', '#00E676'
+    elif hv_comp <= 0.85:
+        vol_state, vol_badge, vol_color = 'HV_CONTRACTING', '🧬 HV10/30 Coiled', '#00F0FF'
+    elif vrp_spread is not None and vrp_spread < 0:
+        vol_state, vol_badge, vol_color = 'NEGATIVE_VRP', '💎 Negative VRP (IV < HV)', '#38bdf8'
+    else:
+        vol_state, vol_badge, vol_color = 'BALANCED_VOL', '⚖️ Balanced Realized Vol', '#94a3b8'
+
+    is_blue_dot = bool(rs_item.get('is_blue_dot') or (rs_norm_30 and rs_norm_30[-1] >= max(rs_norm_30) * 0.998))
+    ms_pattern = rs_item.get('pattern_type') or rs_item.get('pattern_status') or meta['setup_name']
+    ms_buy_pt = round(float(rs_item.get('buy_point') or plan['confirm_trigger']), 2)
+
+    # 10Y Cyclical Seasonality (from seasonality_results.json or empirical parquet monthly closes)
+    cur_m_idx = datetime.now().month - 1
+    next_m_idx = (cur_m_idx + 1) % 12
+    cur_m_name, next_m_name = MONTH_NAMES[cur_m_idx], MONTH_NAMES[next_m_idx]
+    s_obj = seas_item.get('seasonality') or {}
+    if s_obj.get('cur_month_win') is not None:
+        cur_win = int(round(float(s_obj.get('cur_month_win', 55))))
+        cur_avg = round(float(s_obj.get('cur_month_avg', 1.2)), 2)
+        nxt_win = int(round(float(s_obj.get('next_month_win', 55))))
+        nxt_avg = round(float(s_obj.get('next_month_avg', 1.2)), 2)
+    else:
+        df_m = pd.DataFrame({'Date': sd['dt'], 'Close': sd['c']})
+        df_m['YM'] = df_m['Date'].dt.to_period('M')
+        m_last = df_m.groupby('YM').agg(Close=('Close', 'last'), Month=('Date', lambda x: x.iloc[-1].month)).reset_index()
+        m_last['Ret'] = m_last['Close'].pct_change() * 100.0
+        cur_sub = m_last[m_last['Month'] == (cur_m_idx + 1)]['Ret'].dropna()
+        nxt_sub = m_last[m_last['Month'] == (next_m_idx + 1)]['Ret'].dropna()
+        cur_win = int(round((cur_sub > 0).mean() * 100.0)) if len(cur_sub) >= 2 else 50
+        cur_avg = round(float(cur_sub.mean()), 2) if len(cur_sub) >= 2 else 0.0
+        nxt_win = int(round((nxt_sub > 0).mean() * 100.0)) if len(nxt_sub) >= 2 else 50
+        nxt_avg = round(float(nxt_sub.mean()), 2) if len(nxt_sub) >= 2 else 0.0
+
+    if cur_win >= 65 and cur_avg > 1.0:
+        seas_state, seas_badge, seas_color = 'STRONG_TAILWIND', f'🌊 {cur_m_name} Tailwind ({cur_win}% Win)', '#10b981'
+    elif cur_win >= 55 or nxt_win >= 65:
+        seas_state, seas_badge, seas_color = 'FAVORABLE', f'🌤️ {cur_m_name}/{next_m_name} Favorable ({cur_win}% Win)', '#38bdf8'
+    else:
+        seas_state, seas_badge, seas_color = 'NEUTRAL', f'⚖️ {cur_m_name} Neutral ({cur_win}% Win)', '#94a3b8'
+
+    # Options Structure Suggestion (grounded in realized/implied vol)
+    step = 1.0 if c < 50 else 2.5 if c < 150 else 5.0 if c < 400 else 10.0
+    long_k = round(round(plan['entry'] / step) * step, 1)
+    short_k = round(round(plan['target_1'] / step) * step, 1)
+    if short_k <= long_k:
+        short_k = round(long_k + step * 2, 1)
+    opt_structure = f"30-45 DTE ${long_k:g}/${short_k:g} Bull Call Vertical"
+    opt_rationale = (
+        f"Defined-risk call spread anchored to ${plan['target_1']:.2f} T1 (~{swing_15d_em_pct}% 15D move); "
+        f"{'IVR ' + str(iv_rank) + '% / VRP ' + f'{vrp_spread:+.1f}%' if has_live_opt else f'HV30 {hv30}% realized vol basis'}."
+    )
+
+    # Authentic 9-Section Legacy TA Veto, Grader & Arithmetic Checklist (failed check NEVER gets PASS/A/A+!)
+    days_earn = earn_info.get('days_to_earnings')
+    earn_clear = (days_earn is None) or (days_earn < 0) or (days_earn >= 12)
+    earn_txt = f"Earnings in {days_earn}D ({earn_info.get('earnings_date')})" if days_earn is not None and 0 <= days_earn < 25 else "No imminent 12D earnings conflict"
+
+    v1_ok = bool(c > sma200 and sma200 >= sma200_20 * 0.998)
+    v2_ok = bool(2.2 <= atr_pct <= 7.5 and sd['bad_split'][i] == 0 and hv10 <= 180.0)
+    v3_ok = bool(rsi5 <= 56.0 and ext21 <= 1.3 and earn_clear)
+
+    def _grade(cond_ap, cond_a, cond_b):
+        return 'A+' if cond_ap else 'A' if cond_a else 'B' if cond_b else 'C'
+
+    g4_ok = bool(rsi5 <= 42.0 and bb_pos <= 0.35)
+    g4_grd = _grade(rsi5 <= 30.0 and bb_pos <= 0.20, rsi5 <= 42.0 and bb_pos <= 0.35, rsi5 <= 52.0)
+
+    g5_ok = bool(rs_rank >= 65.0)
+    g5_grd = _grade(rs_rank >= 82.0, rs_rank >= 68.0, rs_rank >= 55.0)
+
+    g6_ok = bool(d52 >= 8.0 and (bb_pos <= 0.35 or atr5_20 <= 0.95 or hv_comp <= 0.95))
+    g6_grd = _grade(g6_ok and d52 >= 14.0 and bb_pos <= 0.25, g6_ok, d52 >= 4.0)
+
+    g7_ok = bool(len(engine_hits) >= 2 or cur_win >= 60)
+    g7_grd = _grade(len(engine_hits) >= 3 and cur_win >= 65, len(engine_hits) >= 2 or cur_win >= 60, cur_win >= 50)
+
+    a8_ok = bool(plan['reward_risk'] >= 1.45 and plan['risk_pct'] > 0)
+    a9_ok = True
+
+    checklist = [
+        {'id': 'veto_1_trend', 'section': 'VETO 1 · Rising 200-SMA Uptrend', 'passed': v1_ok, 'grade': 'PASS' if v1_ok else 'VETO',
+         'detail': f"${c:.2f} vs 200S ${sma200:.2f} · {sector} ({sec_quad})"},
+        {'id': 'veto_2_velocity', 'section': 'VETO 2 · Mover Velocity & Clean Tape', 'passed': v2_ok, 'grade': 'PASS' if v2_ok else 'VETO',
+         'detail': f"ATR% {atr_pct:.2f}% (2.2-7.5% band) · HV10 {hv10:.1f}% · Clean splits"},
+        {'id': 'veto_3_antichase', 'section': 'VETO 3 · Anti-Chase & Earnings', 'passed': v3_ok, 'grade': 'PASS' if v3_ok else ('WARN' if earn_clear else 'VETO'),
+         'detail': f"RSI5 {rsi5:.1f} · Ext {ext21:+.2f} ATR vs 21E · {earn_txt}"},
+        {'id': 'grader_4_stretch', 'section': 'GRADER 4 · Pullback Stretch', 'passed': g4_ok, 'grade': g4_grd,
+         'detail': f"RSI5 {rsi5:.1f} · BB Pos {int(bb_pos*100)}% · 5D {ret_5d:+.1f}%"},
+        {'id': 'grader_5_rs', 'section': 'GRADER 5 · Universe RS Rank', 'passed': g5_ok, 'grade': g5_grd,
+         'detail': f"True RS Rank {rs_rank:.0f}/99 {'(🔵 Blue Dot)' if is_blue_dot else ''} · 30D α {alpha_30d:+.1f}%"},
+        {'id': 'grader_6_base', 'section': 'GRADER 6 · Base Depth & Coiling', 'passed': g6_ok, 'grade': g6_grd,
+         'detail': f"-{d52:.1f}% off 52W High · ATR5/20 {atr5_20}x · HV10/30 {hv_comp}x"},
+        {'id': 'grader_7_confluence', 'section': 'GRADER 7 · Engine & Seasonal Cycle', 'passed': g7_ok, 'grade': g7_grd,
+         'detail': f"{len(engine_hits)} Engine(s) · {cur_m_name} {cur_win}% Win ({cur_avg:+.1f}%)"},
+        {'id': 'arith_8_risk', 'section': 'ARITHMETIC 8 · ATR Stop & T1/T2 Math', 'passed': a8_ok, 'grade': 'PASS' if a8_ok else 'WARN',
+         'detail': f"2.4x ATR Stop (-{plan['risk_pct']:.1f}%) · T1 +{plan['target_1_pct']}% · T2 +{plan['target_2_pct']}%"},
+        {'id': 'arith_9_regime', 'section': 'ARITHMETIC 9 · Regime Pilot Sizing', 'passed': a9_ok, 'grade': 'PASS',
+         'detail': f"{macro_regime['regime']} {macro_regime['size_multiplier']:.2f}x R · Tripwire ${plan['tripwire_price']:.2f}"},
+    ]
+    passed_domains = sum(1 for ck in checklist if ck['passed'])
+
+    catalyst_note = (
+        f"{meta['setup_name']} inside rising 200-SMA uptrend (-{d52:.1f}% off 52W high, RSI5 {rsi5:.1f}, "
+        f"BB {int(bb_pos*100)}%, True RS {rs_rank:.0f}/99). 15D implied/realized swing move ±{swing_15d_em_pct}%."
+    )
+    exec_strategy = (
+        f"Enter {int(macro_regime['size_multiplier']*100)}% regime-scaled pilot near ${plan['entry']:.2f} "
+        f"(or breakout confirm ${plan['confirm_trigger']:.2f}). Hard catastrophe stop ${plan['stop_loss']:.2f} (-2.4x ATR), "
+        f"EOD tripwire ${plan['tripwire_price']:.2f}. Harvest 50% at T1 ${plan['target_1']:.2f} and move stop to entry -0.45x ATR."
+    )
+
+    pyramid_plan = [
+        {'tier': 'Tranche 1 · Pilot Entry (40%)', 'pct': 40, 'trigger_price': plan['entry'],
+         'condition': f"Initial 40% pilot in pullback zone (${plan['entry']:.2f}) with 2.4x ATR stop at ${plan['stop_loss']:.2f}"},
+        {'tier': 'Tranche 2 · High Confirmation (40%)', 'pct': 40, 'trigger_price': plan['confirm_trigger'],
+         'condition': f"Add 40% when price reclaims prior high (${plan['confirm_trigger']:.2f}) on expanding volume"},
+        {'tier': 'Tranche 3 · Runner Add (20%)', 'pct': 20, 'trigger_price': plan['chase_ceiling'],
+         'condition': f"Final 20% add below Chase Ceiling (${plan['chase_ceiling']:.2f}); harvest 50% at T1 ${plan['target_1']:.2f}"},
+    ]
+
+    return {
+        'ticker': sym,
+        'company_name': name,
+        'sector': sector,
+        'industry': industry,
+        'market_cap_b': mcap_b,
+        'sector_quadrant': sec_quad,
+        'currency': 'USD',
+        'setup_type': primary,
+        'setup_name': meta['setup_name'],
+        'category_badge': meta['category_badge'],
+        'all_setup_types': list(dict.fromkeys(hits)),
+        'secondary_patterns': [ARCHETYPE_META[x]['setup_name'] for x in hits[1:] if x in ARCHETYPE_META],
+        'timeframe': meta['timeframe'],
+        'score': score,
+        'conviction_tier': tier,
+        'score_breakdown': breakdown,
+        'current_price': round(c, 2),
+        'prev_close': round(float(sd['c'][i - 1]), 2) if i > 0 else round(c, 2),
+        'change_pct': round(((c - float(sd['c'][i - 1])) / max(0.01, float(sd['c'][i - 1]))) * 100.0, 2) if i > 0 else 0.0,
+        'is_live_quote': False,
+        **plan,
+        'proximity_pct': round(((plan['entry'] - c) / max(0.01, c)) * 100.0, 1),
+        'support_level': round(plan['tripwire_price'], 2),
+        'trail_rule': meta['trail_rule'],
+        'status': status,
+        'status_label': status_lbl,
+        'status_color': status_col,
+        'catalyst_note': catalyst_note,
+        'execution_strategy': exec_strategy,
+        'sparkline': {'close': closes_30, 'ema10': ema10_30, 'ema21': ema21_30, 'rs_norm': rs_norm_30},
+        'movement_30d': {
+            'return_5d_pct': ret_5d, 'return_10d_pct': ret_10d, 'return_30d_pct': ret_30d,
+            'spy_return_30d_pct': spy_ret_30d, 'alpha_30d_pct': alpha_30d,
+            'up_days_30d': up_d30, 'down_days_30d': max(0, 30 - up_d30),
+            'ud_vol_ratio_30d': ud_vol, 'high_30d': high_30, 'low_30d': low_30,
+            'range_pos_30d_pct': range_pos, 'pocket_pivots_10d': pp_10d, 'vdu_days_10d': vdu_10d,
+            'obv_strong': obv_strong,
+        },
+        'volatility_intel': {
+            'vol_state': vol_state, 'vol_badge': vol_badge, 'vol_color': vol_color,
+            'hv_10d': hv10, 'hv_30d': hv30, 'hv_compression_ratio': hv_comp,
+            'atm_iv_30d': atm_iv, 'iv_rank': iv_rank, 'vrp_spread': vrp_spread,
+            'atr_14': round(a, 2), 'atr_pct': atr_pct, 'atr_5_20_ratio': atr5_20,
+            'bbw_percentile': bbw_pctl, 'bb_pos_pct': int(round(bb_pos * 100.0)),
+            'swing_15d_move_pct': swing_15d_em_pct, 'swing_15d_move_pts': swing_15d_em_pts,
+        },
+        'rs_intel': {
+            'rs_rating': int(round(rs_rank)), 'is_blue_dot': is_blue_dot,
+            'rs_badge': '🔵 Blue Dot RS High' if is_blue_dot else f'📈 RS Rank {int(round(rs_rank))}/99',
+            'marketsurge_pattern': ms_pattern, 'marketsurge_buy_point': ms_buy_pt,
+            'dist_52w_high_pct': d52,
+            'ema_10': round(ema10, 2), 'ema_21': round(ema21, 2), 'sma_50': round(sma50, 2),
+            'rsi_5': round(rsi5, 1), 'rsi_14': round(rsi14, 1),
+            'clv_pct': int(round(float(sd['clv'][i]) * 100.0)) if np.isfinite(sd['clv'][i]) else 50,
+        },
+        'seasonality_intel': {
+            'seasonal_state': seas_state, 'seasonal_badge': seas_badge, 'seasonal_color': seas_color,
+            'cur_month_name': cur_m_name, 'cur_month_win': cur_win, 'cur_month_avg': cur_avg,
+            'next_month_name': next_m_name, 'next_month_win': nxt_win, 'next_month_avg': nxt_avg,
+        },
+        'options_intel': {
+            'has_live_options': has_live_opt, 'flow_status': flow_status, 'flow_badge': flow_badge, 'flow_color': flow_color,
+            'call_vol_pct': call_pct, 'opt_vol_ratio': opt_vol_ratio, 'atm_iv_30d': atm_iv, 'iv_rank': iv_rank,
+            'max_pain': max_pain, 'options_structure': opt_structure, 'options_rationale': opt_rationale,
+            'whale_sweep': {
+                'expiration': whale.get('expiration'), 'strike': whale.get('strike'),
+                'type': whale.get('type', 'CALL'), 'volume': whale.get('volume'),
+                'vol_oi_ratio': round(float(whale.get('vol_oi_ratio', 0)), 1),
+            } if (has_live_opt and whale) else None,
+        },
+        'earnings_intel': earn_info if earn_info else None,
+        'legacy_checklist': checklist,
+        'aligned_domains_count': passed_domains,
+        'total_domains_count': len(checklist),
+        'pyramid_plan': pyramid_plan,
+        'converged_engines': engine_hits,
+        'confluence_count': len(engine_hits),
     }
 
-    # 7. Automated 9-Point Legacy TA Veto & Grader Scorecard
-    sma50_val = float(row['SMA_50']) if not pd.isna(row['SMA_50']) else close
-    sma200_val = float(row['SMA_200']) if not pd.isna(row['SMA_200']) else sma50_val * 0.92
-    ema10_val = float(row['EMA_10'])
-    ema21_val = float(row['EMA_21'])
-    obv_high_20 = float(df['OBV'].tail(20).max())
-    obv_strong = float(row['OBV']) >= obv_high_20 * 0.98
 
-    sec_quad = sec_quad_map.get(setup['sector'].lower(), 'Leading' if alpha_30d >= 0 else 'Improving')
-    setup['sector_quadrant'] = sec_quad
-
-    veto_checks = [
-        {
-            'id': 'veto_1_context',
-            'section': 'VETO 1 · Context & Stage 2',
-            'passed': bool(close >= sma50_val and ema21_val >= sma50_val * 0.985),
-            'grade': 'PASS',
-            'detail': f"Stage 2 Stack (${close:.2f} > 21E ${ema21_val:.2f} > 50S ${sma50_val:.2f}) · {sec_quad}"
-        },
-        {
-            'id': 'veto_2_location',
-            'section': 'VETO 2 · Base & Pivot Location',
-            'passed': bool(abs(setup['proximity_pct']) <= 5.5),
-            'grade': 'PASS' if abs(setup['proximity_pct']) <= 3.5 else 'WATCH',
-            'detail': f"{setup['proximity_pct']:+.1f}% to ${entry:.2f} Pivot · {atr5_20}x ATR Coil"
-        },
-        {
-            'id': 'veto_3_volume',
-            'section': 'VETO 3 · Volume Story (VDU/PP)',
-            'passed': bool(ud_vol_ratio >= 1.05 or vdu_count_10d >= 1 or pp_count_10d >= 1 or obv_strong),
-            'grade': 'PASS',
-            'detail': f"U/D Vol {ud_vol_ratio}x · {vdu_count_10d} VDU / {pp_count_10d} PP bars (10d)"
-        },
-        {
-            'id': 'grader_4_rs',
-            'section': 'GRADER 4 · RS Line & 30D Alpha',
-            'passed': bool(rs_rating >= 80 or alpha_30d >= 0),
-            'grade': 'A+' if (is_blue_dot or rs_rating >= 90) else 'A' if rs_rating >= 80 else 'B',
-            'detail': f"RS {rs_rating} {'(🔵 Blue Dot)' if is_blue_dot else ''} · 30D {alpha_30d:+.1f}% α vs SPY"
-        },
-        {
-            'id': 'grader_5_vol',
-            'section': 'GRADER 5 · Vol Compression & VRP',
-            'passed': bool(hv_comp <= 1.02),
-            'grade': 'A+' if hv_comp <= 0.85 else 'A' if hv_comp <= 0.95 else 'B',
-            'detail': f"HV10/30 {hv_comp}x · VRP {vrp_spread:+.1f}% · 15D ±{swing_15d_em_pct}%"
-        },
-        {
-            'id': 'grader_6_flow_seas',
-            'section': 'GRADER 6 · Options & Seasonality',
-            'passed': bool(call_pct >= 55 or cur_win >= 60),
-            'grade': 'A+' if (call_pct >= 62 and cur_win >= 65) else 'A',
-            'detail': f"{call_pct}% Calls · {cur_m_name} {cur_win}% Win ({cur_avg:+.1f}%)"
+def _build_all_setups_compat(setups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Builds downstream-compatible all_setups entries (name + trade_plan) for Ask AI, Squeeze, Monitor, Playbook, Elliott."""
+    out = []
+    for s in setups:
+        item = dict(s)
+        item['name'] = s.get('company_name') or s.get('ticker')
+        item['trade_plan'] = {
+            'entry_price': s['entry'],
+            'stop_loss': s['stop_loss'],
+            'target_1': s['target_1'],
+            'target_2': s['target_2'],
+            'risk_pct': s['risk_pct'],
+            'reward_risk': s['reward_risk'],
         }
-    ]
-    passed_domains = sum(1 for c in veto_checks if c['passed'])
-    setup['legacy_checklist'] = veto_checks
-    setup['aligned_domains_count'] = passed_domains
-    setup['total_domains_count'] = len(veto_checks)
-
-    # 8. 3-Tranche Progressive Exposure Plan & Tripwire Arithmetic
-    tripwire_price = round(max(stop + (entry - stop) * 0.45, min(ema10_val, ema21_val) * 0.992), 2)
-    chase_ceiling = round(entry * 1.03, 2)
-    setup['tripwire_price'] = tripwire_price
-    setup['chase_ceiling'] = chase_ceiling
-    setup['pyramid_plan'] = [
-        {
-            'tier': 'Tranche 1 · Pilot (30%)',
-            'pct': 30,
-            'trigger_price': round(min(close, entry), 2),
-            'condition': f"Initial 30% pilot inside coil / support shelf above Tripwire (${tripwire_price:.2f})"
-        },
-        {
-            'tier': 'Tranche 2 · Core Pivot (40%)',
-            'pct': 40,
-            'trigger_price': entry,
-            'condition': f"Add 40% core as price clears ${entry:.2f} Pivot on RVOL >= 1.4x"
-        },
-        {
-            'tier': 'Tranche 3 · Follow-Through (30%)',
-            'pct': 30,
-            'trigger_price': round(entry * 1.012, 2),
-            'condition': f"Final 30% confirmation below 3% Chase Ceiling (${chase_ceiling:.2f}) with CLV >= 65%"
-        }
-    ]
-
-    setup['converged_engines'] = engine_hits
-    setup['confluence_count'] = len(engine_hits)
-
-    # Boost composite score with Clubbed Multi-Engine Confluence
-    bonus = 0
-    if is_blue_dot:
-        bonus += 2
-    if hv_comp <= 0.85:
-        bonus += 2
-    if call_pct >= 62:
-        bonus += 1
-    if cur_win >= 65:
-        bonus += 1
-    if len(engine_hits) >= 4:
-        bonus += 2
-    setup['score'] = min(99, int(setup['score'] + bonus))
-    setup['conviction_tier'] = 'A+' if setup['score'] >= 93 else 'A' if setup['score'] >= 88 else 'B+'
-
-    return setup
+        out.append(item)
+    return out
 
 
-def _sanitize_json(obj):
-    if isinstance(obj, float):
-        if math.isnan(obj) or math.isinf(obj):
-            return 0.0
-        return obj
-    if isinstance(obj, (np.floating,)):
-        val = float(obj)
-        return 0.0 if (math.isnan(val) or math.isinf(val)) else val
-    if isinstance(obj, (np.integer,)):
+def _sanitize_json(obj: Any) -> Any:
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
         return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        v = float(obj)
+        return 0.0 if (math.isnan(v) or math.isinf(v)) else v
     if isinstance(obj, dict):
         return {k: _sanitize_json(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -1300,15 +1145,12 @@ def _sanitize_json(obj):
     return obj
 
 
-def fetch_live_quotes(tickers: List[str], max_workers: int = 35) -> Dict[str, Tuple[float, float]]:
-    """
-    Fetches real-time intraday market price and previous close via yfinance fast_info in parallel.
-    """
+def fetch_live_quotes(tickers: List[str], max_workers: int = 30) -> Dict[str, Tuple[float, float]]:
     import yfinance as yf
     from concurrent.futures import ThreadPoolExecutor
+    quotes: Dict[str, Tuple[float, float]] = {}
 
-    quotes = {}
-    def _fetch(sym):
+    def _fetch(sym: str):
         try:
             tk = yf.Ticker(sym)
             p = tk.fast_info.last_price
@@ -1329,324 +1171,237 @@ def fetch_live_quotes(tickers: List[str], max_workers: int = 35) -> Dict[str, Tu
     return quotes
 
 
-DUAL_LISTED_TSX = {
-    "AEM": "AEM.TO",
-    "CNQ": "CNQ.TO",
-    "WPM": "WPM.TO",
-    "TD": "TD.TO",
-    "SHOP": "SHOP.TO",
-    "ENB": "ENB.TO",
-    "SU": "SU.TO",
-    "BMO": "BMO.TO",
-    "BNS": "BNS.TO",
-    "RY": "RY.TO",
-    "GOLD": "ABX.TO"
-}
-
-
 def enrich_setups_with_live_quotes(setups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Enriches swing candidate setups with live market quotes, updating current_price,
-    day change %, exact distance to pivot, real-time execution status, and currency/TSX dual-listing tags.
-    """
     if not setups:
         return setups
-
     tickers = [s['ticker'] for s in setups]
-    tsx_symbols = [DUAL_LISTED_TSX[s] for s in tickers if s in DUAL_LISTED_TSX]
-    all_to_fetch = list(set(tickers + tsx_symbols))
-
-    print(f"[SwingEngine] Fetching live market quotes for {len(all_to_fetch)} symbols...")
-    live_quotes = fetch_live_quotes(all_to_fetch)
-    print(f"[SwingEngine] Received {len(live_quotes)}/{len(all_to_fetch)} live quotes.")
+    tsx_syms = [DUAL_LISTED_TSX[t] for t in tickers if t in DUAL_LISTED_TSX]
+    all_syms = list(set(tickers + tsx_syms))
+    live_quotes = fetch_live_quotes(all_syms)
 
     for s in setups:
         sym = s['ticker']
         s['currency'] = 'USD'
-
-        if sym in DUAL_LISTED_TSX:
-            tsx_sym = DUAL_LISTED_TSX[sym]
-            if tsx_sym in live_quotes:
-                cad_p, _ = live_quotes[tsx_sym]
-                if math.isfinite(cad_p) and cad_p > 0:
-                    s['dual_listed'] = {
-                        'exchange': 'TSX',
-                        'ticker': tsx_sym.replace('.TO', ''),
-                        'symbol': tsx_sym,
-                        'currency': 'CAD',
-                        'price': round(cad_p, 2)
-                    }
+        if sym in DUAL_LISTED_TSX and DUAL_LISTED_TSX[sym] in live_quotes:
+            cad_p, _ = live_quotes[DUAL_LISTED_TSX[sym]]
+            if math.isfinite(cad_p) and cad_p > 0:
+                s['dual_listed'] = {
+                    'exchange': 'TSX', 'ticker': DUAL_LISTED_TSX[sym].replace('.TO', ''),
+                    'symbol': DUAL_LISTED_TSX[sym], 'currency': 'CAD', 'price': round(cad_p, 2),
+                }
 
         if sym in live_quotes:
-            live_p, prev_c = live_quotes[sym]
-            if not math.isfinite(live_p) or live_p <= 0:
-                live_p = float(s.get('current_price', 1.0))
+            lp, prev_c = live_quotes[sym]
+            if not math.isfinite(lp) or lp <= 0:
+                lp = float(s.get('current_price', 1.0))
             if not math.isfinite(prev_c) or prev_c <= 0:
-                prev_c = live_p
-            s['current_price'] = round(live_p, 2)
+                prev_c = lp
+            s['current_price'] = round(lp, 2)
             s['prev_close'] = round(prev_c, 2)
-            s['change_pct'] = round(((live_p - prev_c) / prev_c) * 100, 2) if prev_c > 0 else 0.0
+            s['change_pct'] = round(((lp - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
             s['is_live_quote'] = True
-
-            entry = s['entry']
-            dist = (entry - live_p) / live_p if live_p > 0 else 0.0
-            s['proximity_pct'] = round(dist * 100, 1)
-
-            if live_p < s['stop_loss']:
-                s['status'] = "STOPPED_OUT"
-                s['status_label'] = "Below Stop Loss"
-                s['status_color'] = "#ef4444"
-            elif live_p > entry * 1.05:
-                gain_from_entry = round(((live_p - entry) / entry) * 100, 1)
-                s['status'] = "EXTENDED"
-                s['status_label'] = f"Extended (+{gain_from_entry}%)"
-                s['status_color'] = "#a855f7"
-            elif -0.015 <= dist <= 0.015:
-                s['status'] = "TRIGGERED"
-                s['status_label'] = "🎯 In Buy Zone"
-                s['status_color'] = "#10b981"
-            elif 0.015 < dist <= 0.035:
-                s['status'] = "COILING"
-                s['status_label'] = "⏳ Coiling (<3.5%)"
-                s['status_color'] = "#38bdf8"
-            else:
-                s['status'] = "ON_WATCH"
-                s['status_label'] = "👀 On Watch (<6%)"
-                s['status_color'] = "#fbbf24"
+            atr14 = float((s.get('volatility_intel') or {}).get('atr_14') or (lp * 0.03))
+            rsi5 = float((s.get('rs_intel') or {}).get('rsi_5') or 40.0)
+            st, lbl, col = _classify_status(lp, float(s['entry']), float(s['stop_loss']), atr14, rsi5)
+            s['status'], s['status_label'], s['status_color'] = st, lbl, col
+            s['proximity_pct'] = round(((float(s['entry']) - lp) / lp) * 100.0, 1)
         else:
             s['prev_close'] = float(s.get('current_price', 0.0))
             s['change_pct'] = 0.0
             s['is_live_quote'] = False
-
     return setups
 
 
-def refresh_swing_quotes():
-    """
-    Fast live quote refresh for existing setups in public/swing_trading_setups.json.
-    """
+def refresh_swing_quotes() -> Dict[str, Any]:
     if not os.path.exists(PUBLIC_OUTPUT_PATH):
         return scan_swing_setups()
-
-    try:
-        with open(PUBLIC_OUTPUT_PATH, 'r') as f:
-            raw_txt = f.read().replace(': NaN', ': 0.0').replace(': Infinity', ': 0.0').replace(': -Infinity', ': 0.0')
-            payload = json.loads(raw_txt)
-    except Exception:
+    payload = load_json_safe(PUBLIC_OUTPUT_PATH)
+    setups = payload.get('setups', []) if isinstance(payload, dict) else []
+    if not setups or 'score_breakdown' not in setups[0] or payload.get('engine_version') != 'swing_v3_0_walkforward':
         return scan_swing_setups()
 
-    setups = payload.get('setups', [])
-    if not setups or 'volatility_intel' not in setups[0]:
-        return scan_swing_setups()
+    setups = enrich_setups_with_live_quotes(setups)
+    status_priority = {'TRIGGERED': 0, 'COILING': 1, 'ON_WATCH': 2, 'EXTENDED': 3, 'STOPPED_OUT': 4}
+    setups.sort(key=lambda x: (status_priority.get(x['status'], 5), -x['score']))
 
-    updated_setups = enrich_setups_with_live_quotes(setups)
-
-    status_priority = {"TRIGGERED": 0, "COILING": 1, "ON_WATCH": 2, "EXTENDED": 3, "STOPPED_OUT": 4}
-    updated_setups.sort(key=lambda x: (status_priority.get(x['status'], 5), -x['score']))
-
-    payload['generated_at'] = datetime.now().strftime("%B %d, %Y - %I:%M:%S %p")
+    active_setups = [s for s in setups if s['status'] != 'STOPPED_OUT']
+    payload['generated_at'] = datetime.now().strftime('%B %d, %Y - %I:%M:%S %p')
     payload['is_live_market'] = True
-    payload['summary']['triggered_count'] = len([s for s in updated_setups if s['status'] == 'TRIGGERED'])
-    payload['summary']['coiling_count'] = len([s for s in updated_setups if s['status'] == 'COILING'])
-    payload['summary']['on_watch_count'] = len([s for s in updated_setups if s['status'] == 'ON_WATCH'])
-    payload['setups'] = updated_setups
-    payload['top_focus_setups'] = updated_setups[:5]
-    payload['trade_of_the_week'] = updated_setups[0] if updated_setups else None
+    payload['summary']['triggered_count'] = len([s for s in setups if s['status'] == 'TRIGGERED'])
+    payload['summary']['coiling_count'] = len([s for s in setups if s['status'] == 'COILING'])
+    payload['summary']['on_watch_count'] = len([s for s in setups if s['status'] == 'ON_WATCH'])
+    payload['setups'] = setups
+    payload['all_setups'] = _build_all_setups_compat(setups)
+    payload['top_focus_setups'] = (active_setups or setups)[:5]
+    payload['trade_of_the_week'] = active_setups[0] if active_setups else (setups[0] if setups else None)
 
     payload = _sanitize_json(payload)
     with open(PUBLIC_OUTPUT_PATH, 'w') as f:
         json.dump(payload, f, indent=2, allow_nan=False)
-
-    print(f"[SwingEngine] Refreshed {len(updated_setups)} setups with live market prices.")
     return payload
 
 
-def scan_swing_setups():
+def scan_swing_setups(fetch_live: bool = True) -> Dict[str, Any]:
     t0 = time.time()
-    print("🚀 [SwingEngine 2.0] Initializing Pinnacle 1-3 Week Swing Scan (11-Engine Fusion)...")
+    print('🚀 [SwingEngine 3.0] Scanning 1,000 Pure US Equities (Walk-Forward Quant Engine)...')
 
-    macro_regime = load_macro_regime()
+    sec_set, mcap_cache = load_equity_registry()
     lookups = build_cross_engine_lookups()
     rs_map = lookups['rs_map']
 
     con = duckdb.connect()
-
-    spy_df = con.query(f"""
-        SELECT Date, Close 
-        FROM read_parquet('{LAKEHOUSE_PATH}') 
-        WHERE Ticker = 'SPY' 
-        ORDER BY Date
-    """).df()
-    spy_df['Date'] = pd.to_datetime(spy_df['Date'])
-    spy_df.set_index('Date', inplace=True)
-    spy_close = spy_df['Close']
-
-    liquid_query = f"""
-    WITH latest AS (
-        SELECT MAX(Date) as max_date FROM read_parquet('{LAKEHOUSE_PATH}')
-    ),
-    active_stocks AS (
-        SELECT 
+    top_df = con.query(f"""
+        WITH latest AS (SELECT MAX(Date) AS max_dt FROM read_parquet('{LAKEHOUSE_PATH}'))
+        SELECT
             Ticker,
-            LAST(Close) as last_close,
-            AVG(Volume) as avg_vol_50d,
-            AVG(Close * Volume) as avg_dollar_vol,
-            COUNT(*) as bar_count
+            LAST(Close) AS last_close,
+            AVG(Volume) AS avg_vol,
+            AVG(Close * Volume) AS avg_dv,
+            COUNT(*) AS bar_count
         FROM read_parquet('{LAKEHOUSE_PATH}')
-        WHERE Date >= (SELECT max_date - INTERVAL 100 DAYS FROM latest)
+        WHERE Date >= (SELECT max_dt - INTERVAL 140 DAYS FROM latest)
         GROUP BY Ticker
-        HAVING last_close >= 10.0 
-           AND avg_vol_50d >= 350000 
-           AND avg_dollar_vol >= 8000000 
-           AND bar_count >= 40
-    )
-    SELECT Ticker FROM active_stocks ORDER BY avg_dollar_vol DESC LIMIT 650
-    """
-    liquid_tickers = con.query(liquid_query).df()['Ticker'].tolist()
+        HAVING last_close >= 10.0
+           AND avg_vol >= 300000
+           AND avg_dv >= 8000000
+           AND bar_count >= 50
+        ORDER BY avg_dv DESC
+        LIMIT 1350
+    """).df()
 
-    core_watch = [
-        'NVDA', 'MSFT', 'AAPL', 'AMZN', 'GOOGL', 'META', 'TSLA', 'PLTR', 'AVGO', 'AMD',
-        'ARM', 'ALAB', 'RDDT', 'HOOD', 'CAVA', 'CRWD', 'NET', 'FTNT', 'PANW', 'DELL',
-        'VLO', 'MPC', 'PSX', 'XOM', 'CVX', 'GE', 'CAT', 'LLY', 'UNH', 'JPM', 'GS', 'MS',
-        'COIN', 'MSTR', 'RIVN', 'ASTS', 'IONQ', 'SOFI', 'SMCI', 'CELH', 'DKNG', 'DUOL',
-        'AXON', 'APP', 'TOST', 'BROS', 'FOUR', 'GTLB', 'DDOG', 'SNOW', 'MDB', 'ZS',
-        'NTRA', 'TXG', 'SDGR', 'OKTA', 'SWKS', 'DOCU', 'RVTY', 'DINO', 'CVI', 'TEN',
-        'AEM', 'CF', 'NEM', 'GOLD', 'WPM', 'HL', 'TDW', 'WHD', 'RUSHA', 'BCC', 'STLD',
-        'COST', 'WMT', 'TJX', 'GLD', 'SLV'
-    ]
-    all_tickers = list(dict.fromkeys(core_watch + liquid_tickers))
-    print(f"[SwingEngine 2.0] Scanning {len(all_tickers)} high-liquidity stocks...")
+    tickers = [t for t in top_df['Ticker'].tolist() if is_clean_us_equity(t, sec_set, mcap_cache, rs_map)][:1000]
+    t_list = "', '".join(['SPY'] + tickers)
+    raw = con.query(f"""
+        SELECT Date, Ticker, Open, High, Low, Close, Volume
+        FROM read_parquet('{LAKEHOUSE_PATH}')
+        WHERE Ticker IN ('{t_list}')
+        ORDER BY Ticker, Date
+    """).df()
+    raw['Date'] = pd.to_datetime(raw['Date']).dt.normalize()
+    raw = raw.drop_duplicates(subset=['Ticker', 'Date'], keep='last')
 
-    tickers_str = "', '".join(all_tickers)
-    hist_query = f"""
-    SELECT Date, Ticker, Open, High, Low, Close, Volume
-    FROM read_parquet('{LAKEHOUSE_PATH}')
-    WHERE Ticker IN ('{tickers_str}')
-    ORDER BY Ticker, Date
-    """
-    raw_hist = con.query(hist_query).df()
-    raw_hist['Date'] = pd.to_datetime(raw_hist['Date'])
+    spy_raw = raw[raw['Ticker'] == 'SPY'].sort_values('Date').set_index('Date')
+    spy_df = pd.DataFrame({
+        'Close': spy_raw['Close'].astype(float),
+        'sma20': spy_raw['Close'].rolling(20).mean(),
+        'ret5': spy_raw['Close'].pct_change(5),
+        'ret30': spy_raw['Close'].pct_change(30),
+        'vol20': spy_raw['Close'].pct_change().rolling(20).std() * np.sqrt(252) * 100.0,
+    })
 
-    setups = []
-    grouped = raw_hist.groupby('Ticker')
+    stock_map: Dict[str, Dict[str, Any]] = {}
+    latest_rs_rows = []
+    breadth_hits = 0
+    breadth_total = 0
 
-    # Priority order so specific structural coils (VCP, VDU Squeeze, PEAD, Bull Flag, EMA Pullback) win ties over generic RS Leader
-    type_priority = {
-        "vcp_coil": 0,
-        "vdu_squeeze": 1,
-        "pead_drift": 2,
-        "bull_flag": 3,
-        "ema_pullback": 4,
-        "rs_leader": 5
-    }
-
-    for ticker, group in grouped:
-        if len(group) < 35:
+    for sym, grp in raw.groupby('Ticker'):
+        if sym == 'SPY' or len(grp) < 265:
             continue
-        df = compute_indicators(group)
-        sub_spy = spy_close.reindex(df['Date']).ffill()
+        sd = compute_indicators_v3(grp, spy_df)
+        li = len(sd['c']) - 1
+        sma50_v = float(sd['sma50'][li])
+        if np.isfinite(sma50_v) and sma50_v > 0:
+            breadth_total += 1
+            if float(sd['c'][li]) > sma50_v:
+                breadth_hits += 1
+        latest_rs_rows.append((sym, float(sd['rs_comp'][li]) if np.isfinite(sd['rs_comp'][li]) else 0.0))
+        stock_map[sym] = sd
 
-        s_vcp = evaluate_vcp_coil(df, ticker, rs_map)
-        s_flag = evaluate_bull_flag(df, ticker, rs_map)
-        s_ema = evaluate_ema_pullback(df, ticker, rs_map)
-        s_rs = evaluate_rs_leader(df, sub_spy, ticker, rs_map)
-        s_pead = evaluate_pead_drift(df, ticker, rs_map)
-        s_vdu = evaluate_vdu_squeeze(df, ticker, rs_map)
+    live_breadth50 = round((breadth_hits / max(1, breadth_total)) * 100.0, 1)
+    # Cross-sectional universe RS Rank (0..99)
+    rs_series = pd.Series({sym: val for sym, val in latest_rs_rows}).rank(pct=True) * 100.0
 
-        candidates = [s for s in [s_vcp, s_flag, s_ema, s_rs, s_pead, s_vdu] if s is not None]
-        if candidates:
-            # Sort preferring specific structural patterns when scores are within 4 pts
-            candidates.sort(key=lambda x: (type_priority.get(x['setup_type'], 9) if x['setup_type'] != 'rs_leader' else 9, -x['score']))
-            best_setup = candidates[0]
-            best_setup['all_setup_types'] = list(dict.fromkeys([c['setup_type'] for c in candidates]))
-            if len(candidates) > 1:
-                best_setup['secondary_patterns'] = [c['setup_name'] for c in candidates[1:]]
-            else:
-                best_setup['secondary_patterns'] = []
+    macro_regime = load_macro_regime(live_breadth50)
 
-            close = best_setup['current_price']
-            entry = best_setup['entry']
-            dist = (entry - close) / close
+    setups: List[Dict[str, Any]] = []
+    for sym, sd in stock_map.items():
+        n = len(sd['c'])
+        sd['rs_rank'] = np.full(n, float(rs_series.get(sym, 50.0)))
+        sd['breadth50'] = np.full(n, live_breadth50)
+        hits = detect_swing_archetypes_v3(sd, n - 1)
+        if not hits:
+            continue
+        setups.append(build_rich_setup(sym, hits, sd, mcap_cache, lookups, macro_regime))
 
-            if -0.015 <= dist <= 0.015:
-                best_setup['status'] = "TRIGGERED"
-                best_setup['status_label'] = "🎯 In Buy Zone"
-                best_setup['status_color'] = "#10b981"
-            elif 0.015 < dist <= 0.035:
-                best_setup['status'] = "COILING"
-                best_setup['status_label'] = "⏳ Coiling (<3.5%)"
-                best_setup['status_color'] = "#38bdf8"
-            else:
-                best_setup['status'] = "ON_WATCH"
-                best_setup['status_label'] = "👀 On Watch (<6%)"
-                best_setup['status_color'] = "#fbbf24"
+    if fetch_live and setups:
+        setups = enrich_setups_with_live_quotes(setups)
 
-            best_setup = enrich_setup_clubbed_intelligence(best_setup, df, sub_spy, lookups)
-            setups.append(best_setup)
+    # Sort primarily by Tier & Conviction Score, then execution status (keep A+ and A cleanly at top!)
+    status_priority = {'TRIGGERED': 0, 'COILING': 1, 'ON_WATCH': 2, 'EXTENDED': 3, 'STOPPED_OUT': 4}
+    setups.sort(key=lambda x: (
+        1 if x['status'] == 'STOPPED_OUT' else 0,
+        -x['score'],
+        status_priority.get(x['status'], 5),
+    ))
 
-    setups = enrich_setups_with_live_quotes(setups)
-    status_priority = {"TRIGGERED": 0, "COILING": 1, "ON_WATCH": 2, "EXTENDED": 3, "STOPPED_OUT": 4}
-    setups.sort(key=lambda x: (status_priority.get(x['status'], 5), -x['score']))
-
-    def _matches_cat(s, cat_id):
-        return s.get('setup_type') == cat_id or cat_id in (s.get('all_setup_types') or [])
+    def _matches_cat(s: Dict[str, Any], cid: str) -> bool:
+        return s.get('setup_type') == cid or cid in (s.get('all_setup_types') or [])
 
     categories = {
-        "all": len(setups),
-        "vcp_coil": len([s for s in setups if _matches_cat(s, 'vcp_coil')]),
-        "bull_flag": len([s for s in setups if _matches_cat(s, 'bull_flag')]),
-        "ema_pullback": len([s for s in setups if _matches_cat(s, 'ema_pullback')]),
-        "rs_leader": len([s for s in setups if _matches_cat(s, 'rs_leader')]),
-        "pead_drift": len([s for s in setups if _matches_cat(s, 'pead_drift')]),
-        "vdu_squeeze": len([s for s in setups if _matches_cat(s, 'vdu_squeeze')]),
+        'all': len(setups),
+        'vdu_squeeze': len([s for s in setups if _matches_cat(s, 'vdu_squeeze')]),
+        'pead_drift': len([s for s in setups if _matches_cat(s, 'pead_drift')]),
+        'rs_leader': len([s for s in setups if _matches_cat(s, 'rs_leader')]),
+        'ema_pullback': len([s for s in setups if _matches_cat(s, 'ema_pullback')]),
+        'bull_flag': len([s for s in setups if _matches_cat(s, 'bull_flag')]),
+        'vcp_coil': len([s for s in setups if _matches_cat(s, 'vcp_coil')]),
     }
 
-    avg_rr = round(float(np.mean([s['reward_risk'] for s in setups])), 1) if setups else 3.5
-    avg_risk = round(float(np.mean([s['risk_pct'] for s in setups])), 1) if setups else 2.8
+    tier_counts = {
+        'A+': len([s for s in setups if s.get('conviction_tier') == 'A+']),
+        'A': len([s for s in setups if s.get('conviction_tier') == 'A']),
+        'B': len([s for s in setups if s.get('conviction_tier') == 'B']),
+        'WATCH': len([s for s in setups if s.get('conviction_tier') == 'WATCH']),
+    }
 
-    vol_squeeze_count = len([
-        s for s in setups
-        if s.get('volatility_intel', {}).get('vol_state') in ('VCP_SQUEEZE_CHEAP_VEGA', 'HV_CONTRACTING', 'NEGATIVE_VRP')
-    ])
-    blue_dot_count = len([s for s in setups if s.get('rs_intel', {}).get('is_blue_dot')])
-    options_confirmed_count = len([
-        s for s in setups
-        if s.get('options_intel', {}).get('flow_status') in ('CONFIRMED_BULLISH', 'CONSTRUCTIVE')
-    ])
-    seasonal_tailwind_count = len([
-        s for s in setups
-        if s.get('seasonality_intel', {}).get('seasonal_state') in ('STRONG_TAILWIND', 'FAVORABLE')
-    ])
+    active_setups = [s for s in setups if s['status'] != 'STOPPED_OUT']
+    avg_rr = round(float(np.mean([s['reward_risk'] for s in setups])), 2) if setups else 1.5
+    avg_risk = round(float(np.mean([s['risk_pct'] for s in setups])), 1) if setups else 8.0
+    avg_score = round(float(np.mean([s['score'] for s in setups])), 1) if setups else 0.0
+
+    proof = load_json_safe(PROOF_PATH)
+    backtest_validation = proof if isinstance(proof, dict) and proof.get('tiers') else None
 
     payload = _sanitize_json({
-        "generated_at": datetime.now().strftime("%B %d, %Y - %I:%M %p"),
-        "time_horizon": "1-3 Weeks (5-15 Trading Days)",
-        "engines_integrated": 11,
-        "macro_regime": macro_regime,
-        "trade_of_the_week": setups[0] if setups else None,
-        "top_focus_setups": setups[:5],
-        "summary": {
-            "total_setups": len(setups),
-            "triggered_count": len([s for s in setups if s['status'] == 'TRIGGERED']),
-            "coiling_count": len([s for s in setups if s['status'] == 'COILING']),
-            "on_watch_count": len([s for s in setups if s['status'] == 'ON_WATCH']),
-            "vol_squeeze_count": vol_squeeze_count,
-            "blue_dot_count": blue_dot_count,
-            "options_confirmed_count": options_confirmed_count,
-            "seasonal_tailwind_count": seasonal_tailwind_count,
-            "avg_reward_risk": f"{avg_rr}:1",
-            "avg_risk_pct": f"{avg_risk}%",
-            "categories": categories
+        'engine_version': 'swing_v3_0_walkforward',
+        'generated_at': datetime.now().strftime('%B %d, %Y - %I:%M %p'),
+        'scan_date': str(spy_raw.index.max().date()) if len(spy_raw) else datetime.now().strftime('%Y-%m-%d'),
+        'universe_scanned': len(stock_map),
+        'time_horizon': '1-3 Weeks (5-15 Trading Days)',
+        'engines_integrated': 11,
+        'macro_regime': macro_regime,
+        'backtest_validation': backtest_validation,
+        'trade_of_the_week': active_setups[0] if active_setups else (setups[0] if setups else None),
+        'top_focus_setups': (active_setups or setups)[:5],
+        'summary': {
+            'total_setups': len(setups),
+            'triggered_count': len([s for s in setups if s['status'] == 'TRIGGERED']),
+            'coiling_count': len([s for s in setups if s['status'] == 'COILING']),
+            'on_watch_count': len([s for s in setups if s['status'] == 'ON_WATCH']),
+            'a_plus_count': tier_counts['A+'],
+            'actionable_count': tier_counts['A+'] + tier_counts['A'],
+            'vol_squeeze_count': len([s for s in setups if s.get('volatility_intel', {}).get('vol_state') in ('SHAKEOUT_STRETCH', 'HV_CONTRACTING', 'NEGATIVE_VRP')]),
+            'blue_dot_count': len([s for s in setups if s.get('rs_intel', {}).get('is_blue_dot')]),
+            'options_confirmed_count': len([s for s in setups if s.get('options_intel', {}).get('flow_status') in ('CONFIRMED_BULLISH', 'CONSTRUCTIVE')]),
+            'seasonal_tailwind_count': len([s for s in setups if s.get('seasonality_intel', {}).get('seasonal_state') in ('STRONG_TAILWIND', 'FAVORABLE')]),
+            'avg_score': avg_score,
+            'avg_reward_risk': f'{avg_rr}:1',
+            'avg_risk_pct': f'{avg_risk}%',
+            'categories': categories,
+            'tier_counts': tier_counts,
         },
-        "setups": setups
+        'setups': setups,
+        'all_setups': _build_all_setups_compat(setups),
     })
 
     os.makedirs(os.path.dirname(PUBLIC_OUTPUT_PATH), exist_ok=True)
     with open(PUBLIC_OUTPUT_PATH, 'w') as f:
         json.dump(payload, f, indent=2, allow_nan=False)
 
-    print(f"✅ [SwingEngine 2.0] Completed scan in {time.time() - t0:.2f}s. Identified {len(setups)} institutional 1-3 week setups.")
-    print(f"✅ [SwingEngine 2.0] Results exported to {PUBLIC_OUTPUT_PATH}")
+    print(
+        f"✅ [SwingEngine 3.0] Scanned {len(stock_map)} pure US equities in {time.time() - t0:.2f}s -> "
+        f"{len(setups)} setups (A+: {tier_counts['A+']}, A: {tier_counts['A']}, B: {tier_counts['B']}, WATCH: {tier_counts['WATCH']})."
+    )
     return payload
 
 

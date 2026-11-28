@@ -136,9 +136,10 @@ def get_screener_monitored_tickers():
 
 def should_dispatch_telegram(alert: dict) -> bool:
     """
-    Strict Screener Monitor Telegram Gatekeeper:
-    Only dispatches to Telegram when the alert explicitly originates from
-    the Screener Monitor (`source == 'screener_monitor'` or `'SCREENER MONITOR'` in `council`).
+    Live-Market Telegram Gatekeeper:
+    Only dispatches to Telegram when alerts originate from Screener Monitor
+    OR the AI Agent Council (`agent_council`) AND (either it is a manual user
+    dispatch OR NYSE regular market is currently open).
     """
     if not alert or not isinstance(alert, dict):
         return False
@@ -146,10 +147,20 @@ def should_dispatch_telegram(alert: dict) -> bool:
     source = str(alert.get("source") or "").lower().strip()
     council = str(alert.get("council") or "").upper().strip()
 
-    if source == "screener_monitor" or "SCREENER MONITOR" in council or "MASTER 30-DAY RADAR" in council:
-        return True
+    is_allowed_source = (
+        source in ("screener_monitor", "agent_council")
+        or "SCREENER MONITOR" in council
+        or "MASTER 30-DAY RADAR" in council
+        or "AGENT COUNCIL" in council
+        or "AI MARKET AGENTS" in council
+    )
+    if not is_allowed_source:
+        return False
 
-    return False
+    if not alert.get("manual_override") and not is_market_open():
+        return False
+
+    return True
 
 def telegram_worker():
     while True:
@@ -182,6 +193,8 @@ def telegram_worker():
                         msg += f"\n• {n}"
             elif "SCREENER MONITOR" in council or alert.get("source") == "screener_monitor":
                 msg = f"🎯 <b>SCREENER MONITOR SURVEILLANCE</b>\n\n🚨 {ticker}: {setup}"
+            elif "AGENT COUNCIL" in council or "AI MARKET AGENTS" in council or alert.get("source") == "agent_council":
+                msg = f"🏛️ <b>AI AGENT COUNCIL ALERT</b>\n\n🚨 <b>{ticker}</b>: {setup}"
             else:
                 msg = f"<b>{council}</b>\n\n🚨 {ticker}: {setup}"
             
@@ -3405,6 +3418,99 @@ def get_agents():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+
+@app.route('/api/agent_council/ledger', methods=['GET'])
+def api_agent_council_ledger():
+    """Serves the persistent Multi-Scanner AI Agent Council Ledger, Alerts & Scorecard."""
+    try:
+        import sys
+        bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if bdir not in sys.path:
+            sys.path.insert(0, bdir)
+        from agent_council_tracker import get_council_ledger, run_council_sweep
+        data = get_council_ledger(auto_init=False)
+        if not data.get('stocks'):
+            cb = broadcast_live_alert if is_market_open() else None
+            data = run_council_sweep(alert_callback=cb)
+        return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/agent_council/sweep', methods=['POST'])
+def api_agent_council_sweep():
+    """Triggers an immediate sweep across all 17+ scanner engines and dispatches live alerts."""
+    try:
+        import sys
+        bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if bdir not in sys.path:
+            sys.path.insert(0, bdir)
+        from agent_council_tracker import run_council_sweep
+        payload = request.get_json(silent=True) or {}
+        force_alerts = bool(payload.get('force_alerts', False))
+        data = run_council_sweep(alert_callback=broadcast_live_alert, force_alerts=force_alerts)
+        return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/agent_council/settings', methods=['POST'])
+def api_agent_council_settings():
+    """Updates persistent AI Agent Council alert rules & Telegram thresholds."""
+    try:
+        import sys
+        bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if bdir not in sys.path:
+            sys.path.insert(0, bdir)
+        from agent_council_tracker import update_council_settings
+        payload = request.get_json(silent=True) or {}
+        settings = update_council_settings(payload)
+        return jsonify({"status": "ok", "settings": settings})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/agent_council/stock_action', methods=['POST'])
+def api_agent_council_stock_action():
+    """Applies pin, mute, archive, restore, note, or immediate alert dispatch on a tracked stock."""
+    try:
+        import sys
+        bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if bdir not in sys.path:
+            sys.path.insert(0, bdir)
+        from agent_council_tracker import apply_stock_action, get_council_ledger
+        payload = request.get_json(silent=True) or {}
+        res = apply_stock_action(
+            ticker=payload.get('ticker', ''),
+            action=payload.get('action', ''),
+            note=payload.get('note', ''),
+            alert_callback=broadcast_live_alert,
+        )
+        if res.get('status') == 'error':
+            return jsonify(res), 400
+        return jsonify({**res, "ledger": get_council_ledger(auto_init=False)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/agent_council/alerts/ack', methods=['POST'])
+def api_agent_council_alerts_ack():
+    """Marks Agent Council alerts acknowledged."""
+    try:
+        import sys
+        bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if bdir not in sys.path:
+            sys.path.insert(0, bdir)
+        from agent_council_tracker import acknowledge_alerts, get_council_ledger
+        payload = request.get_json(silent=True) or {}
+        cnt = acknowledge_alerts(
+            alert_id=payload.get('id'),
+            ack_all=bool(payload.get('all', False)),
+        )
+        return jsonify({"status": "ok", "acknowledged_count": cnt, "ledger": get_council_ledger(auto_init=False)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 @app.route('/api/market_health', methods=['GET', 'POST'])
 def get_market_health_api():
     """Serves the latest 15-parameter Market Health Council payload."""
@@ -3482,7 +3588,7 @@ def get_screener_monitor():
 
 @app.route('/api/weekly_playbook', methods=['GET'])
 def get_weekly_playbook():
-    """Serves the latest Weekly Playbook 2.0 data."""
+    """Serves the latest Weekly Playbook 5.0 (Command Deck) data."""
     try:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         public_file = os.path.join(base_dir, 'public', 'weekly_playbook.json')
@@ -3502,7 +3608,7 @@ def get_weekly_playbook():
 
 @app.route('/api/run_weekly_playbook', methods=['POST'])
 def run_weekly_playbook_endpoint():
-    """Triggers background generation of Weekly Playbook 2.0."""
+    """Triggers background generation of Weekly Playbook 5.0 (Command Deck)."""
     try:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         import sys
@@ -3511,7 +3617,7 @@ def run_weekly_playbook_endpoint():
             sys.path.append(backend_dir)
         from weekly_playbook_engine import generate_weekly_playbook
         threading.Thread(target=generate_weekly_playbook, daemon=True).start()
-        return jsonify({"status": "started", "message": "Weekly Playbook 2.0 generation started successfully."})
+        return jsonify({"status": "started", "message": "Weekly Playbook 5.0 Command Deck generation started."})
     except Exception as e:
         return jsonify({"status": "error", "error": str(e)}), 500
 
@@ -4911,6 +5017,27 @@ def expert_monitor_agent_worker():
     except Exception as e:
         print(f"Expert Monitor Agent Error: {e}")
 
+
+def agent_council_worker():
+    """Continuously sweeps all 17+ scanner engines and dispatches Agent Council alerts."""
+    time.sleep(5)
+    bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+    if bdir not in sys.path:
+        sys.path.insert(0, bdir)
+    while True:
+        try:
+            from agent_council_tracker import run_council_sweep
+            cb = broadcast_live_alert if is_market_open() else None
+            res = run_council_sweep(alert_callback=cb)
+            print(
+                f"🏛️ Agent Council sweep complete: {len(res.get('stocks', []))} tracked stocks, "
+                f"{res.get('stage_counts', {}).get('TRIGGERED', 0)} triggered, "
+                f"{res.get('unread_alerts', 0)} unread alerts."
+            )
+        except Exception as e:
+            print(f"Agent Council Worker error: {e}")
+        time.sleep(300 if is_market_open() else 900)
+
 _squeeze_scan_lock = threading.Lock()
 
 
@@ -4961,6 +5088,7 @@ if __name__ == '__main__':
     threading.Thread(target=gex_council_worker, daemon=True).start()
     threading.Thread(target=key_levels_worker, daemon=True).start()
     threading.Thread(target=morning_options_dump_worker, daemon=True).start()
+    threading.Thread(target=agent_council_worker, daemon=True).start()
     # threading.Thread(target=expert_screener_worker, daemon=True).start() # Disabled to prevent collision with crontab
     
 

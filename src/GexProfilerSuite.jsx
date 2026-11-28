@@ -2125,6 +2125,84 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 })}
               </div>
 
+              {thirdOrder.activation_windows && (
+                <div className="gex-aw-section" data-testid="third-order-activation-windows">
+                  <div className="gex-aw-header">
+                    <span className="gex-aw-title">
+                      🎯 SPEED · COLOR · ZOMMA ACTIVATION WINDOWS (EXACT SHAPLEY 3RD-ORDER)
+                    </span>
+                    {thirdOrder.backtest_validation?.n_stocks > 0 && (
+                      <span className="gex-aw-proof-pill">
+                        ✓ {thirdOrder.backtest_validation.n_stocks} Stocks · {thirdOrder.backtest_validation.greek_exactness_pct}% Greeks · {thirdOrder.backtest_validation.shapley_conservation_pct}% Shapley Exact · +{thirdOrder.backtest_validation.oos_zomma_hl_lift_pct}% OOS Zomma Range Lift
+                      </span>
+                    )}
+                  </div>
+                  <div className="gex-aw-grid">
+                    {/* Speed Activation Window */}
+                    {(() => {
+                      const w = thirdOrder.activation_windows.speed || {};
+                      const stCls = w.status === 'ACTIVE NOW' ? 'is-active' : (w.status === 'ARMED' ? 'is-armed' : 'is-dormant');
+                      return (
+                        <div className="gex-aw-card" data-testid="aw-card-speed" style={{ borderColor: 'rgba(245,158,11,0.35)' }}>
+                          <div className="gex-aw-card-top">
+                            <span style={{ color: '#f59e0b', fontWeight: 800 }}>⚡ SPEED ACTIVATION WINDOW</span>
+                            <span className={`gex-aw-status ${stCls}`}>{w.status}</span>
+                          </div>
+                          <div className="gex-aw-rows">
+                            <div><span>Gamma Cliff Corridor:</span><strong>${w.corridor_low} – ${w.corridor_high} (Cliff ${w.cliff_strike})</strong></div>
+                            <div><span>Trigger / Dist:</span><strong>|ΔSpot| ≥ {w.trigger_threshold_pct}% ({w.dist_to_cliff_pct >= 0 ? '+' : ''}{w.dist_to_cliff_pct}% vs spot)</strong></div>
+                            <div><span>Peak Clock:</span><strong>{w.peak_clock_window} · {w.regime_bias}</strong></div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Color Activation Window */}
+                    {(() => {
+                      const w = thirdOrder.activation_windows.color || {};
+                      const stCls = w.status === 'ACTIVE NOW' ? 'is-active' : (w.status === 'ARMED' ? 'is-armed' : 'is-dormant');
+                      return (
+                        <div className="gex-aw-card" data-testid="aw-card-color" style={{ borderColor: 'rgba(192,132,252,0.35)' }}>
+                          <div className="gex-aw-card-top">
+                            <span style={{ color: '#c084fc', fontWeight: 800 }}>⏳ COLOR PIN WINDOW</span>
+                            <span className={`gex-aw-status ${stCls}`}>{w.status}</span>
+                          </div>
+                          <div className="gex-aw-rows">
+                            <div><span>ATM Decay Pin Zone:</span><strong>${w.pin_low} – ${w.pin_high} (Pin ${w.pin_strike})</strong></div>
+                            <div><span>0–2 DTE GEX Share:</span><strong>{w.front_dte_share_pct}% of |GEX| in front expiries</strong></div>
+                            <div><span>Peak Clock:</span><strong>{w.peak_clock_window} · {w.regime_bias}</strong></div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Zomma Activation Window */}
+                    {(() => {
+                      const w = thirdOrder.activation_windows.zomma || {};
+                      const stCls = w.status === 'ACTIVE NOW' ? 'is-active' : (w.status === 'ARMED' ? 'is-armed' : 'is-dormant');
+                      return (
+                        <div className="gex-aw-card" data-testid="aw-card-zomma" style={{ borderColor: 'rgba(0,240,255,0.38)' }}>
+                          <div className="gex-aw-card-top">
+                            <span style={{ color: '#00F0FF', fontWeight: 800 }}>🌊 ZOMMA ACTIVATION WINDOW</span>
+                            <span className={`gex-aw-status ${stCls}`}>{w.status}</span>
+                          </div>
+                          <div className="gex-aw-rows">
+                            <div><span>±1σ ATM Core / Trig:</span><strong>${w.atm_1sigma_low}–${w.atm_1sigma_high} · Trig ${w.vol_trigger_strike}</strong></div>
+                            <div><span>Put/Call Wing Amp:</span><strong>${w.wing_put_strike} Put / ${w.wing_call_strike} Call</strong></div>
+                            <div>
+                              <span>IV Trig / Flip-GEX:</span>
+                              <strong>
+                                |ΔIV| ≥ {w.iv_trigger_pts} pts · {w.iv_to_flip_gex_pts !== null && w.iv_to_flip_gex_pts !== undefined ? `Flip ${w.iv_to_flip_gex_pts >= 0 ? '+' : ''}${w.iv_to_flip_gex_pts}v` : w.regime_bias}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
+
               <div className="gex-3og-footer">
                 <p className="gex-3og-explanation">{thirdOrder.explanation}</p>
                 <div className="gex-3og-footer-meta">
@@ -2705,7 +2783,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 )}
 
                 {activeChartMode === 'third_order' && thirdOrder && (
-                  <ComposedChart data={thirdOrder.strike_profile || []} margin={{ top: 44, right: 30, left: 20, bottom: 12 }}>
+                  <ComposedChart data={thirdOrder.strike_profile || []} margin={{ top: 58, right: 32, left: 28, bottom: 20 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis
                       dataKey="strike"
@@ -2715,6 +2793,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                       label={{ value: 'Strike Price ($)', position: 'insideBottom', offset: 2, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <YAxis
+                      width={84}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
                       tickFormatter={(val) => formatDollarGex(val)}
@@ -2722,6 +2801,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         value: thirdOrderChartMeta ? thirdOrderChartMeta.yAxis : 'Live Session ΔGEX Impact ($)',
                         angle: -90,
                         position: 'insideLeft',
+                        dx: -16,
                         fill: '#94a3b8',
                         fontSize: 11,
                       }}
@@ -2737,7 +2817,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         stroke="#ffffff"
                         strokeDasharray="4 4"
                         strokeWidth={2.5}
-                        label={{ position: 'top', value: `Spot $${spot.toFixed(2)}`, fill: '#ffffff', fontSize: 11, fontWeight: 800 }}
+                        label={{ position: 'top', dy: 4, value: `Spot $${spot.toFixed(2)}`, fill: '#ffffff', fontSize: 11, fontWeight: 800 }}
                       />
                     )}
                     {thirdOrderChartMeta?.inflectionStrike && (
@@ -2747,7 +2827,8 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         strokeDasharray="3 3"
                         strokeWidth={1.8}
                         label={{
-                          position: 'top',
+                          position: 'insideTopRight',
+                          dy: 16,
                           value: `${thirdOrderChartMeta.inflectionLabel} $${thirdOrderChartMeta.inflectionStrike}`,
                           fill: thirdOrderChartMeta.posColor,
                           fontSize: 10,
@@ -2763,7 +2844,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         <Bar dataKey="live_zomma_impact" name="Zomma ΔGEX (IV)" fill="#00F0FF" fillOpacity={0.85} radius={[3, 3, 0, 0]} />
                       </>
                     ) : (
-                      <Bar dataKey={thirdOrderChartMeta.dataKey} name={thirdOrderChartMeta.label} radius={[3, 3, 0, 0]}>
+                      <Bar dataKey={thirdOrderChartMeta.dataKey} name={thirdOrderChartMeta.label} fill={thirdOrderChartMeta.posColor} radius={[3, 3, 0, 0]}>
                         {(thirdOrder.strike_profile || []).map((entry) => {
                           const v = Number(entry[thirdOrderChartMeta.dataKey] || 0);
                           return (
@@ -3149,17 +3230,17 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 </div>
                 <div className="impact-footer-grid">
                   <div className="impact-footer-item">
-                    <span className="lbl">Speed Impact (∂Γ/∂S):</span>
+                    <span className="lbl">Speed Impact (<span className="math-sym">∂Γ/∂S</span>):</span>
                     <strong style={{ color: '#f59e0b' }}>{formatDollarGex(thirdOrder.live_speed_impact)} ({thirdOrder.speed_share_pct}%)</strong>
                     <span className="sub">Sensitivity {formatDollarGex(thirdOrder.total_speed_1pct)} / +1% Spot · Cliff ${thirdOrder.key_strikes?.max_speed_strike}</span>
                   </div>
                   <div className="impact-footer-item">
-                    <span className="lbl">Color Impact (∂Γ/∂t):</span>
+                    <span className="lbl">Color Impact (<span className="math-sym">∂Γ/∂t</span>):</span>
                     <strong style={{ color: '#c084fc' }}>{formatDollarGex(thirdOrder.live_color_impact)} ({thirdOrder.color_share_pct}%)</strong>
                     <span className="sub">Sensitivity {formatDollarGex(thirdOrder.total_color_1d)} / 1d · Pin ${thirdOrder.key_strikes?.max_color_strike}</span>
                   </div>
                   <div className="impact-footer-item">
-                    <span className="lbl">Zomma Impact (∂Γ/∂σ):</span>
+                    <span className="lbl">Zomma Impact (<span className="math-sym">∂Γ/∂σ</span>):</span>
                     <strong style={{ color: '#00F0FF' }}>{formatDollarGex(thirdOrder.live_zomma_impact)} ({thirdOrder.zomma_share_pct}%)</strong>
                     <span className="sub">Sensitivity {formatDollarGex(thirdOrder.total_zomma_1iv)} / +1v IV · Trig ${thirdOrder.key_strikes?.max_zomma_strike}</span>
                   </div>

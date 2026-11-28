@@ -297,6 +297,7 @@ export default function VolHeatmapStudio({
   const [showInfoGuide, setShowInfoGuide] = useState(false);
   const [guideTab, setGuideTab] = useState('concepts');
   const [selectedCell, setSelectedCell] = useState(null);
+  const [containerWidth, setContainerWidth] = useState(680);
 
   const heatmapPayload = data?.vol_heatmap_v3 || null;
   const interdayMotion = heatmapPayload?.interday_motion || null;
@@ -306,6 +307,29 @@ export default function VolHeatmapStudio({
       : ['1D', '3D', '5D', '10D']
   ), [interdayMotion]);
   const isLightTheme = surfaceBg === '#f8fafc';
+
+  // Track responsive Plotly container width (drawer toggle / window resize)
+  useEffect(() => {
+    const el = chartRef.current;
+    if (!el) return undefined;
+    const syncWidth = (w) => {
+      if (!w || !Number.isFinite(w)) return;
+      const bucket = Math.max(320, Math.round(w / 16) * 16);
+      setContainerWidth((prev) => (prev === bucket ? prev : bucket));
+      if (window.Plotly?.Plots?.resize) {
+        window.Plotly.Plots.resize(el);
+      }
+    };
+    syncWidth(el.clientWidth);
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        syncWidth(entry.contentRect?.width || el.clientWidth);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [Boolean(heatmapPayload)]);
 
   // Sync parent toolbar COLOR -> Studio Lens cleanly without loops
   useEffect(() => {
@@ -602,10 +626,9 @@ export default function VolHeatmapStudio({
     return () => onRegisterExport(null);
   }, [onRegisterExport, ticker, activeLens, coordMode]);
 
-  // Render Plotly Synchronized Matrix + Marginals
-  useEffect(() => {
-    if (!plotlyReady || !window.Plotly || !chartRef.current || !slicedView) return;
-
+  // Shared Heatmap Matrix + Top Marginal (Mean vs Front Tenor) Analytics Model
+  const heatmapModel = useMemo(() => {
+    if (!slicedView) return null;
     const {
       xLabels,
       yLabels,
@@ -620,24 +643,16 @@ export default function VolHeatmapStudio({
     } = slicedView;
     const nRows = cells.length;
     const nCols = xLabels.length;
-    if (nRows === 0 || nCols === 0) return;
+    if (nRows === 0 || nCols === 0) return null;
 
     const isInterdayActive = activeLens === 'delta_iv';
     const lbTag = activeLbObj?.key || interdayLookback || '1D';
     const lbDate = activeLbObj?.date || '';
     const anchorModeLabel = coordMode === 'delta' ? 'Sticky-Delta Smile Shift' : 'Sticky-Strike Contract Shift';
 
-    const paletteName = SEQUENTIAL_SCALES[surfaceColor] ? surfaceColor : 'Plasma';
-    let activeScale = SEQUENTIAL_SCALES[paletteName];
-    if (activeLens === 'edge' || activeLens === 'vrp' || activeLens === 'delta_iv') {
-      activeScale = makeDivergingScale(isLightTheme);
-    } else if (activeLens === 'vega_liq') {
-      activeScale = makeVegaScale(isLightTheme);
-    }
-
     const zMatrix = [];
     const customMatrix = [];
-    let flatVals = [];
+    const flatVals = [];
 
     for (let r = 0; r < nRows; r++) {
       const zRow = [];
@@ -705,25 +720,218 @@ export default function VolHeatmapStudio({
     }
 
     // Domain-appropriate zMin / zMax (robust clipping prevents outlier distortion)
-    flatVals.sort((a, b) => a - b);
-    let zMin = flatVals.length ? flatVals[0] : 0;
-    let zMax = flatVals.length ? flatVals[flatVals.length - 1] : 1;
+    const sortedVals = [...flatVals].sort((a, b) => a - b);
+    let zMin = sortedVals.length ? sortedVals[0] : 0;
+    let zMax = sortedVals.length ? sortedVals[sortedVals.length - 1] : 1;
     let zMid;
     if (activeLens === 'edge' || activeLens === 'vrp' || activeLens === 'delta_iv') {
       const absMax = Math.max(
         activeLens === 'edge' ? 1.5 : activeLens === 'delta_iv' ? 1.0 : 2.0,
-        ...flatVals.map((v) => Math.abs(v))
+        ...sortedVals.map((v) => Math.abs(v))
       );
-      const q98 = flatVals.length ? Math.abs(flatVals[Math.floor(flatVals.length * 0.98)] || absMax) : absMax;
+      const q98 = sortedVals.length ? Math.abs(sortedVals[Math.floor(sortedVals.length * 0.98)] || absMax) : absMax;
       const cap = Math.min(absMax, Math.max(q98 * 1.15, activeLens === 'vrp' ? 6.0 : 2.5));
       zMin = -cap;
       zMax = cap;
       zMid = 0;
-    } else if (flatVals.length > 4) {
-      const p02 = flatVals[Math.floor(flatVals.length * 0.02)];
-      const p98 = flatVals[Math.floor(flatVals.length * 0.98)];
+    } else if (sortedVals.length > 4) {
+      const p02 = sortedVals[Math.floor(sortedVals.length * 0.02)];
+      const p98 = sortedVals[Math.floor(sortedVals.length * 0.98)];
       zMin = p02;
       zMax = Math.max(p02 + 0.5, p98 * 1.03);
+    }
+
+    // Spot ATM column marker index
+    let atmColIdx = -1;
+    if (coordMode === 'delta') {
+      atmColIdx = xLabels.findIndex((lbl) => lbl === '50Δ');
+    } else if (Array.isArray(grid.strikes) && Number.isFinite(spot)) {
+      let bestD = Infinity;
+      grid.strikes.forEach((k, idx) => {
+        const d = Math.abs(k - spot);
+        if (d < bestD) {
+          bestD = d;
+          atmColIdx = idx;
+        }
+      });
+    }
+
+    const colMeans = xLabels.map((_, c) => {
+      const vals = zMatrix.map((row) => row[c]).filter((v) => v !== null && Number.isFinite(v));
+      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    });
+    const frontRowVals = zMatrix[0] || [];
+    const frontExpiry = expirations[0] || '';
+    const frontCellWithDte = (cells[0] || []).find((c) => c && c.dte !== undefined && c.dte !== null && c.dte !== '');
+    const frontDte = frontCellWithDte?.dte ?? harRows[0]?.dte ?? null;
+    const frontLabel = `${frontExpiry}${frontDte !== null && frontDte !== '' ? ` (${frontDte}D)` : ''}`;
+
+    const finiteMeans = colMeans.filter((v) => v !== null && Number.isFinite(v));
+    const finiteFront = frontRowVals.filter((v) => v !== null && Number.isFinite(v));
+    const meanAvg = finiteMeans.length ? finiteMeans.reduce((a, b) => a + b, 0) / finiteMeans.length : null;
+    const frontAvg = finiteFront.length ? finiteFront.reduce((a, b) => a + b, 0) / finiteFront.length : null;
+    const avgSpread = (frontAvg !== null && meanAvg !== null) ? frontAvg - meanAvg : null;
+    const atmMean = atmColIdx >= 0 && Number.isFinite(colMeans[atmColIdx]) ? colMeans[atmColIdx] : null;
+    const atmFront = atmColIdx >= 0 && Number.isFinite(frontRowVals[atmColIdx]) ? frontRowVals[atmColIdx] : null;
+    const atmSpread = (atmFront !== null && atmMean !== null) ? atmFront - atmMean : null;
+
+    const putSpreads = [];
+    const callSpreads = [];
+    let peakDiv = null;
+    for (let c = 0; c < nCols; c++) {
+      const mVal = colMeans[c];
+      const fVal = frontRowVals[c];
+      if (!Number.isFinite(mVal) || !Number.isFinite(fVal)) continue;
+      const sp = fVal - mVal;
+      if (atmColIdx >= 0) {
+        if (c < atmColIdx) putSpreads.push(sp);
+        else if (c > atmColIdx) callSpreads.push(sp);
+      }
+      if (!peakDiv || Math.abs(sp) > Math.abs(peakDiv.spread)) {
+        peakDiv = {
+          colIdx: c,
+          xLabel: xLabels[c],
+          frontVal: fVal,
+          meanVal: mVal,
+          spread: sp,
+        };
+      }
+    }
+    const putSpread = putSpreads.length ? putSpreads.reduce((a, b) => a + b, 0) / putSpreads.length : null;
+    const callSpread = callSpreads.length ? callSpreads.reduce((a, b) => a + b, 0) / callSpreads.length : null;
+
+    let verdictBadge = '';
+    let verdictTone = 'neutral';
+    let verdictColor = '#38bdf8';
+    let verdictSummary = '';
+
+    if (activeLens === 'delta_iv') {
+      if (avgSpread !== null && avgSpread >= 0.40) {
+        verdictBadge = `FRONT BIDDING FASTER (+${avgSpread.toFixed(2)} vp)`;
+        verdictTone = 'hot';
+        verdictColor = '#f59e0b';
+        verdictSummary = `Nearest expiry ${frontLabel} IV moved +${avgSpread.toFixed(2)} vp higher than the ${nRows}-expiry average → traders are paying up for immediate/event risk.`;
+      } else if (avgSpread !== null && avgSpread <= -0.40) {
+        verdictBadge = `FRONT CRUSHING FASTER (${avgSpread.toFixed(2)} vp)`;
+        verdictTone = 'cool';
+        verdictColor = '#10b981';
+        verdictSummary = `Nearest expiry ${frontLabel} IV dropped ${Math.abs(avgSpread).toFixed(2)} vp faster than the ${nRows}-expiry average → near-term fear/event premium is deflating.`;
+      } else if (meanAvg !== null && meanAvg >= 0.35) {
+        verdictBadge = 'PARALLEL VOL EXPANSION';
+        verdictTone = 'hot';
+        verdictColor = '#f97316';
+        verdictSummary = `Front tenor and all ${nRows} expiries rose together (avg +${meanAvg.toFixed(2)} vp) → broad surface-wide hedging bid.`;
+      } else if (meanAvg !== null && meanAvg <= -0.35) {
+        verdictBadge = 'PARALLEL VOL CRUSH';
+        verdictTone = 'cool';
+        verdictColor = '#10b981';
+        verdictSummary = `Front tenor and all ${nRows} expiries fell together (avg ${meanAvg.toFixed(2)} vp) → broad vol compression across the curve.`;
+      } else {
+        const spStr = avgSpread !== null ? `${avgSpread >= 0 ? '+' : ''}${avgSpread.toFixed(2)} vp` : '0.00 vp';
+        verdictBadge = 'CURVE MOVING IN LOCKSTEP';
+        verdictTone = 'neutral';
+        verdictColor = '#38bdf8';
+        verdictSummary = `Front tenor (${frontLabel}) and the ${nRows}-expiry mean are closely aligned (spread ${spStr}).`;
+      }
+    } else if (activeLens === 'iv') {
+      if (avgSpread !== null && avgSpread >= 1.5) {
+        verdictBadge = `BACKWARDATION (FRONT +${avgSpread.toFixed(1)} vp)`;
+        verdictTone = 'hot';
+        verdictColor = '#f59e0b';
+        verdictSummary = `Nearest expiry ${frontLabel} IV sits above the ${nRows}-expiry mean → elevated near-term event/stress premium.`;
+      } else if (avgSpread !== null && avgSpread <= -1.5) {
+        verdictBadge = `CONTANGO (FRONT ${avgSpread.toFixed(1)} vp)`;
+        verdictTone = 'cool';
+        verdictColor = '#10b981';
+        verdictSummary = `Nearest expiry ${frontLabel} IV sits below the ${nRows}-expiry mean → calm near-term pricing vs back-month uncertainty.`;
+      } else {
+        verdictBadge = 'FLAT TERM SMILE';
+        verdictTone = 'neutral';
+        verdictColor = '#38bdf8';
+        verdictSummary = `Nearest expiry ${frontLabel} sits close to the ${nRows}-expiry mean smile.`;
+      }
+    }
+
+    return {
+      xLabels,
+      yLabels,
+      expirations,
+      cells,
+      harRows,
+      grid,
+      activeLbObj,
+      interdayExpiryAtmDelta,
+      nRows,
+      nCols,
+      isInterdayActive,
+      lbTag,
+      lbDate,
+      anchorModeLabel,
+      zMatrix,
+      customMatrix,
+      flatVals: sortedVals,
+      zMin,
+      zMax,
+      zMid,
+      atmColIdx,
+      colMeans,
+      frontRowVals,
+      frontExpiry,
+      frontDte,
+      frontLabel,
+      topMarginalStats: {
+        meanAvg,
+        frontAvg,
+        avgSpread,
+        atmMean,
+        atmFront,
+        atmSpread,
+        putSpread,
+        callSpread,
+        peakDiv,
+        verdictBadge,
+        verdictTone,
+        verdictColor,
+        verdictSummary,
+      },
+    };
+  }, [slicedView, activeLens, coordMode, spot, interdayLookback]);
+
+  // Render Plotly Synchronized Matrix + Marginals
+  useEffect(() => {
+    if (!plotlyReady || !window.Plotly || !chartRef.current || !heatmapModel) return;
+
+    const {
+      xLabels,
+      yLabels,
+      expirations,
+      cells,
+      harRows,
+      interdayExpiryAtmDelta,
+      nRows,
+      nCols,
+      isInterdayActive,
+      lbTag,
+      zMatrix,
+      customMatrix,
+      zMin,
+      zMax,
+      zMid,
+      atmColIdx,
+      colMeans,
+      frontRowVals,
+      frontExpiry,
+      frontDte,
+      frontLabel,
+      topMarginalStats,
+    } = heatmapModel;
+
+    const paletteName = SEQUENTIAL_SCALES[surfaceColor] ? surfaceColor : 'Plasma';
+    let activeScale = SEQUENTIAL_SCALES[paletteName];
+    if (activeLens === 'edge' || activeLens === 'vrp' || activeLens === 'delta_iv') {
+      activeScale = makeDivergingScale(isLightTheme);
+    } else if (activeLens === 'vega_liq') {
+      activeScale = makeVegaScale(isLightTheme);
     }
 
     const activeLensObj = LENS_META.find((l) => l.id === activeLens) || LENS_META[0];
@@ -731,6 +939,13 @@ export default function VolHeatmapStudio({
     const subInk = isLightTheme ? '#475569' : '#94a3b8';
     const gridStroke = isLightTheme ? 'rgba(15, 23, 42, 0.10)' : 'rgba(148, 163, 184, 0.14)';
     const pillBg = isLightTheme ? 'rgba(255, 255, 255, 0.92)' : 'rgba(15, 23, 42, 0.90)';
+
+    const plotW = Math.max(320, chartRef.current?.clientWidth || containerWidth || 680);
+    const marginL = plotW < 520 ? 74 : 92;
+    const marginR = plotW < 520 ? 54 : 72;
+    const innerW = Math.max(180, plotW - marginL - marginR);
+    const mainPlotPx = showMarginals ? innerW * 0.76 : innerW;
+    const cellPxW = mainPlotPx / Math.max(1, nCols);
 
     const traces = [
       {
@@ -754,8 +969,8 @@ export default function VolHeatmapStudio({
             font: { size: 10, color: textInk, family: 'JetBrains Mono, monospace' },
           },
           thickness: 12,
-          len: showMarginals ? 0.72 : 0.92,
-          y: showMarginals ? 0.36 : 0.5,
+          len: showMarginals ? 0.67 : 0.92,
+          y: showMarginals ? 0.335 : 0.5,
           x: 1.015,
           tickfont: { size: 10, color: subInk, family: 'JetBrains Mono, monospace' },
           outlinewidth: 0,
@@ -786,7 +1001,12 @@ export default function VolHeatmapStudio({
     const annotations = [];
 
     // High-contrast adaptive cell value labels (readable on both indigo and bright yellow stops)
-    const shouldDrawLabels = showCellText && nCols <= 15 && nRows <= 28;
+    const shouldDrawLabels = showCellText && nCols <= 15 && nRows <= 28 && cellPxW >= 30;
+    const cellFontSize = cellPxW < 36
+      ? 7.8
+      : cellPxW < 46
+        ? 8.6
+        : (nRows > 20 ? 8.8 : 9.6);
     if (shouldDrawLabels) {
       for (let r = 0; r < nRows; r++) {
         for (let c = 0; c < nCols; c++) {
@@ -804,7 +1024,7 @@ export default function VolHeatmapStudio({
             text: formatCellValue(val, activeLens),
             showarrow: false,
             font: {
-              size: nRows > 20 ? 8.8 : (nCols <= 10 ? 9.8 : 8.8),
+              size: cellFontSize,
               color: ink,
               family: 'JetBrains Mono, ui-monospace, monospace',
               weight: isTradableFlag ? 800 : 600,
@@ -812,21 +1032,6 @@ export default function VolHeatmapStudio({
           });
         }
       }
-    }
-
-    // Spot ATM column marker index
-    let atmColIdx = -1;
-    if (coordMode === 'delta') {
-      atmColIdx = xLabels.findIndex((lbl) => lbl === '50Δ');
-    } else if (Array.isArray(grid.strikes) && Number.isFinite(spot)) {
-      let bestD = Infinity;
-      grid.strikes.forEach((k, idx) => {
-        const d = Math.abs(k - spot);
-        if (d < bestD) {
-          bestD = d;
-          atmColIdx = idx;
-        }
-      });
     }
 
     if (atmColIdx >= 0 && atmColIdx < nCols) {
@@ -840,7 +1045,58 @@ export default function VolHeatmapStudio({
         y1: 1,
         line: { color: '#38bdf8', width: 2, dash: 'dot' },
       });
-      if (!showMarginals) {
+      if (showMarginals) {
+        shapes.push({
+          type: 'line',
+          xref: 'x',
+          yref: 'y2 domain',
+          x0: xLabels[atmColIdx],
+          x1: xLabels[atmColIdx],
+          y0: 0,
+          y1: 1,
+          line: { color: 'rgba(56, 189, 248, 0.55)', width: 1.5, dash: 'dot' },
+        });
+        annotations.push({
+          x: xLabels[atmColIdx],
+          y: 0.712,
+          xref: 'x',
+          yref: 'paper',
+          yanchor: 'middle',
+          text: mainPlotPx >= 340 ? `Spot $${spot?.toFixed(2)} · ATM` : `ATM $${spot?.toFixed(0)}`,
+          showarrow: false,
+          bgcolor: pillBg,
+          bordercolor: '#38bdf8',
+          borderwidth: 1,
+          borderpad: 3,
+          font: { size: mainPlotPx >= 380 ? 9.5 : 8.6, color: isLightTheme ? '#0284c7' : '#38bdf8', family: 'JetBrains Mono, monospace', weight: 700 },
+        });
+        if (mainPlotPx >= 360 && atmColIdx > 2) {
+          annotations.push({
+            xref: 'paper',
+            yref: 'paper',
+            x: 0.0,
+            y: 0.712,
+            xanchor: 'left',
+            yanchor: 'middle',
+            showarrow: false,
+            text: mainPlotPx >= 460 ? '← Put Wing' : '← Puts',
+            font: { size: 9.2, color: subInk, family: 'JetBrains Mono, monospace', weight: 600 },
+          });
+        }
+        if (mainPlotPx >= 360 && atmColIdx < nCols - 3) {
+          annotations.push({
+            xref: 'paper',
+            yref: 'paper',
+            x: 0.76,
+            y: 0.712,
+            xanchor: 'right',
+            yanchor: 'middle',
+            showarrow: false,
+            text: mainPlotPx >= 460 ? 'Call Wing →' : 'Calls →',
+            font: { size: 9.2, color: subInk, family: 'JetBrains Mono, monospace', weight: 600 },
+          });
+        }
+      } else {
         annotations.push({
           x: xLabels[atmColIdx],
           y: 1.03,
@@ -929,12 +1185,88 @@ export default function VolHeatmapStudio({
     }
 
     // Top Marginal (Column Smile) + Right Marginal (Term / HAR-YZ / Lens Bar)
+    let y2Range = null;
     if (showMarginals) {
-      const colMeans = xLabels.map((_, c) => {
-        const vals = zMatrix.map((row) => row[c]).filter((v) => v !== null && Number.isFinite(v));
-        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      const cyanInk = isLightTheme ? '#0284c7' : '#38bdf8';
+      const amberInk = isLightTheme ? '#d97706' : '#f59e0b';
+      const greenInk = isLightTheme ? '#059669' : '#10b981';
+      const hasFrontCurve = (activeLens === 'iv' || activeLens === 'delta_iv') && nRows >= 2;
+      const unitTag = isInterdayActive ? 'vp' : activeLensObj.unit;
+      const decimals = isInterdayActive ? 2 : 1;
+
+      const y2Vals = colMeans.filter((v) => v !== null && Number.isFinite(v));
+      if (hasFrontCurve) {
+        frontRowVals.forEach((v) => {
+          if (v !== null && Number.isFinite(v)) y2Vals.push(v);
+        });
+      }
+      if (activeLens === 'delta_iv' || activeLens === 'edge' || activeLens === 'vrp') {
+        y2Vals.push(0);
+      }
+      const y2RawMin = y2Vals.length ? Math.min(...y2Vals) : -1;
+      const y2RawMax = y2Vals.length ? Math.max(...y2Vals) : 1;
+      const y2Span = Math.max(0.8, y2RawMax - y2RawMin);
+      const y2Pad = Math.max(0.35, y2Span * 0.28);
+      y2Range = [y2RawMin - y2Pad, y2RawMax + y2Pad];
+
+      const marginalCustom = xLabels.map((_, c) => {
+        const mVal = colMeans[c];
+        const fVal = frontRowVals[c];
+        const sp = (Number.isFinite(fVal) && Number.isFinite(mVal)) ? fVal - mVal : null;
+        const wing = atmColIdx < 0
+          ? 'Strike Slice'
+          : c < atmColIdx
+            ? 'Put Wing (Downside)'
+            : c > atmColIdx
+              ? 'Call Wing (Upside)'
+              : 'ATM / Spot';
+        const fmtVal = (v) => (Number.isFinite(v)
+          ? `${isInterdayActive && v > 0 ? '+' : ''}${v.toFixed(decimals)} ${unitTag}`
+          : '—');
+        const spStr = sp !== null
+          ? `${sp >= 0 ? '+' : ''}${sp.toFixed(decimals)} vp`
+          : '—';
+        let interp = 'Aligned with curve mean';
+        if (sp !== null) {
+          if (isInterdayActive) {
+            interp = sp >= 0.35
+              ? 'Front hotter (near-term bid)'
+              : sp <= -0.35
+                ? 'Front cooler (front crush)'
+                : 'Front & curve moving together';
+          } else {
+            interp = sp >= 1.0
+              ? 'Backwardation (front event bid)'
+              : sp <= -1.0
+                ? 'Contango (calm front curve)'
+                : 'Flat front vs mean curve';
+          }
+        }
+        const zone = isInterdayActive && Number.isFinite(mVal)
+          ? (mVal >= 0 ? '▲ Above 0 (IV Expanding)' : '▼ Below 0 (IV Crushing)')
+          : '';
+        return {
+          wing,
+          meanStr: fmtVal(mVal),
+          frontStr: fmtVal(fVal),
+          spreadStr: spStr,
+          interp,
+          zone,
+        };
       });
-      const frontRowVals = zMatrix[0] || [];
+
+      const meanLabelTitle = isInterdayActive ? `${lbTag} Mean ΔIV (All ${nRows} Exp)` : `Mean Smile (All ${nRows} Exp)`;
+      const meanHover = hasFrontCurve
+        ? (
+          '<b>%{x} · %{customdata.wing}</b><br>' +
+          `${meanLabelTitle}: <b>%{customdata.meanStr}</b><br>` +
+          `Front ${frontLabel}: <b>%{customdata.frontStr}</b><br>` +
+          'Front − Mean Spread: <b>%{customdata.spreadStr}</b><br>' +
+          '<i>%{customdata.interp}</i>' +
+          (isInterdayActive ? '<br>%{customdata.zone}' : '') +
+          '<extra></extra>'
+        )
+        : `%{x} · %{customdata.wing}<br>Mean ${activeLensObj.shortLabel}: <b>%{customdata.meanStr}</b><extra></extra>`;
 
       traces.push({
         type: 'scatter',
@@ -942,42 +1274,117 @@ export default function VolHeatmapStudio({
         name: `Mean ${activeLensObj.shortLabel}`,
         x: xLabels,
         y: colMeans,
+        customdata: marginalCustom,
         xaxis: 'x',
         yaxis: 'y2',
-        line: { color: isLightTheme ? '#0284c7' : '#38bdf8', width: 2.2 },
-        marker: { size: 5, color: isLightTheme ? '#0284c7' : '#38bdf8' },
+        line: { color: cyanInk, width: 2.3 },
+        marker: { size: 5, color: cyanInk },
         showlegend: false,
-        hovertemplate: `%{x} Mean ${activeLensObj.shortLabel}: <b>%{y:.2f}${activeLensObj.unit}</b><extra></extra>`,
+        hovertemplate: meanHover,
       });
 
-      if ((activeLens === 'iv' || activeLens === 'delta_iv') && nRows >= 2) {
+      if (hasFrontCurve) {
+        const ribbonFill = (topMarginalStats.avgSpread ?? 0) >= 0
+          ? 'rgba(245, 158, 11, 0.13)'
+          : 'rgba(16, 185, 129, 0.13)';
         traces.push({
           type: 'scatter',
-          mode: 'lines',
-          name: `Front (${expirations[0]})`,
+          mode: 'lines+markers',
+          name: `Front (${frontLabel})`,
           x: xLabels,
           y: frontRowVals,
+          customdata: marginalCustom,
           xaxis: 'x',
           yaxis: 'y2',
-          line: { color: '#f59e0b', width: 1.6, dash: 'dot' },
+          fill: 'tonexty',
+          fillcolor: ribbonFill,
+          line: { color: amberInk, width: 2.0, dash: 'dash' },
+          marker: { size: 4.5, symbol: 'diamond', color: amberInk },
           showlegend: false,
-          hovertemplate: isInterdayActive
-            ? `%{x} Front ${expirations[0]} (${lbTag}): <b>%{y:+.2f} vp</b><extra></extra>`
-            : `%{x} Front ${expirations[0]}: <b>%{y:.2f}%</b><extra></extra>`,
+          hovertemplate: meanHover,
         });
       }
+
       if (activeLens === 'edge' || activeLens === 'vrp' || activeLens === 'delta_iv') {
-        traces.push({
-          type: 'scatter',
-          mode: 'lines',
-          x: xLabels,
-          y: xLabels.map(() => 0),
-          xaxis: 'x',
-          yaxis: 'y2',
-          line: { color: subInk, width: 1, dash: 'dot' },
-          showlegend: false,
-          hoverinfo: 'skip',
+        shapes.push({
+          type: 'line',
+          xref: 'x domain',
+          yref: 'y2',
+          x0: 0,
+          x1: 1,
+          y0: 0,
+          y1: 0,
+          line: {
+            color: isLightTheme ? 'rgba(71, 85, 105, 0.55)' : 'rgba(148, 163, 184, 0.55)',
+            width: 1.2,
+            dash: 'dash',
+          },
         });
+        if (mainPlotPx >= 310) {
+          const posBadge = activeLens === 'delta_iv'
+            ? '▲ +ΔIV Expanding'
+            : activeLens === 'edge'
+              ? '▲ +Rich'
+              : '▲ +VRP Rich';
+          const negBadge = activeLens === 'delta_iv'
+            ? '▼ −ΔIV Crushing'
+            : activeLens === 'edge'
+              ? '▼ −Cheap'
+              : '▼ −VRP Cheap';
+          annotations.push(
+            {
+              xref: 'x domain',
+              yref: 'y2 domain',
+              x: 0.992,
+              y: 0.99,
+              xanchor: 'right',
+              yanchor: 'top',
+              showarrow: false,
+              text: `<span style="color:${amberInk}"><b>${posBadge}</b></span>`,
+              font: { size: 9.0, family: 'JetBrains Mono, monospace' },
+            },
+            {
+              xref: 'x domain',
+              yref: 'y2 domain',
+              x: 0.992,
+              y: 0.01,
+              xanchor: 'right',
+              yanchor: 'bottom',
+              showarrow: false,
+              text: `<span style="color:${greenInk}"><b>${negBadge}</b></span>`,
+              font: { size: 9.0, family: 'JetBrains Mono, monospace' },
+            }
+          );
+        }
+      }
+
+      if (hasFrontCurve && mainPlotPx >= 380 && topMarginalStats.peakDiv) {
+        const pd = topMarginalStats.peakDiv;
+        const threshold = isInterdayActive ? 0.35 : 0.8;
+        if (Math.abs(pd.spread) >= threshold) {
+          const y2Mid = (y2Range[0] + y2Range[1]) / 2;
+          const ayOffset = pd.frontVal > y2Mid ? 22 : -22;
+          const axOffset = pd.colIdx <= 1 ? 62 : pd.colIdx >= nCols - 2 ? -72 : 0;
+          annotations.push({
+            x: pd.xLabel,
+            y: pd.frontVal,
+            xref: 'x',
+            yref: 'y2',
+            text: `Peak ${pd.xLabel}: ${pd.spread >= 0 ? '+' : ''}${pd.spread.toFixed(decimals)} vp`,
+            showarrow: true,
+            arrowhead: 2,
+            arrowsize: 0.85,
+            arrowwidth: 1.3,
+            arrowcolor: amberInk,
+            ax: axOffset,
+            ay: ayOffset,
+            bgcolor: pillBg,
+            bordercolor: amberInk,
+            borderwidth: 1,
+            borderpad: 3,
+            font: { size: 9.2, color: textInk, family: 'JetBrains Mono, monospace', weight: 700 },
+          });
+        }
       }
 
       // Right Marginal: Per-expiry Term / VRP / Edge / ΔIV profile
@@ -1012,7 +1419,7 @@ export default function VolHeatmapStudio({
         rightColors = isLightTheme ? '#0284c7' : '#22d3ee';
         rightHover = '%{y} · Avg Vega Heat: <b>%{x:.1f}</b><extra></extra>';
       } else {
-        rightVals = harRows.map((hr, r) => (hr?.atm_iv ?? colMeans[0] ?? 0));
+        rightVals = harRows.map((hr) => (hr?.atm_iv ?? colMeans[0] ?? 0));
         rightColors = isLightTheme ? '#4f46e5' : '#818cf8';
         rightHover = '%{y} · ATM IV: <b>%{x:.1f}%</b><extra></extra>';
       }
@@ -1045,50 +1452,62 @@ export default function VolHeatmapStudio({
         });
       }
 
-      // Marginal subplot titles cleanly positioned in paper coords
+      // Marginal subplot titles cleanly positioned in paper coords (single left title, zero collision)
+      const frontShortTag = (frontDte !== null && frontDte !== undefined && frontDte !== '')
+        ? `${frontDte}D`
+        : frontExpiry;
+      const topTitleText = activeLens === 'iv'
+        ? (plotW >= 560
+          ? `<b>Mean Smile</b> <span style="color:${cyanInk}">(${nRows} Exp)</span> vs <b>Front ${frontShortTag}</b> <span style="color:${amberInk}">(dashed)</span>`
+          : `<b>Mean Smile</b> vs <b>Front ${frontShortTag}</b>`)
+        : activeLens === 'delta_iv'
+          ? (plotW >= 560
+            ? `<b>${lbTag} Mean ΔIV</b> <span style="color:${cyanInk}">(${nRows} Exp)</span> vs <b>Front ${frontShortTag}</b> <span style="color:${amberInk}">(dashed)</span>`
+            : `<b>${lbTag} Mean ΔIV</b> vs <b>Front ${frontShortTag}</b>`)
+          : `<b>Mean ${activeLensObj.shortLabel}</b>`;
       annotations.push({
         xref: 'paper',
         yref: 'paper',
         x: 0.0,
-        y: 1.04,
+        y: 1.02,
         xanchor: 'left',
+        yanchor: 'bottom',
         showarrow: false,
-        text: activeLens === 'iv'
-          ? '<b>Mean Smile</b> (cyan) vs <b>Front Tenor</b> (amber dashed)'
-          : activeLens === 'delta_iv'
-            ? `<b>${lbTag} Mean ΔIV</b> (cyan) vs <b>Front Tenor</b> (amber dashed)`
-            : `<b>Column Profile: Mean ${activeLensObj.label}</b>`,
-        font: { size: 10.5, color: subInk, family: 'Inter, system-ui, sans-serif' },
+        text: topTitleText,
+        font: { size: plotW < 560 ? 9.8 : 10.2, color: subInk, family: 'Inter, system-ui, sans-serif' },
       });
 
+      const rightTitleText = activeLens === 'iv' || activeLens === 'local_vol'
+        ? (plotW < 580 ? '<b>IV vs RV◆</b>' : '<b>ATM IV</b> vs <span style="color:#10b981"><b>HAR-RV◆</b></span>')
+        : activeLens === 'delta_iv'
+          ? (plotW < 580 ? `<b>${lbTag} ATM ΔIV</b>` : `<b>${lbTag} ATM ΔIV by Expiry</b>`)
+          : `<b>By Expiry (${activeLensObj.unit})</b>`;
       annotations.push({
         xref: 'paper',
         yref: 'paper',
         x: 0.80,
-        y: 0.77,
+        y: 0.712,
         xanchor: 'left',
+        yanchor: 'middle',
         showarrow: false,
-        text: activeLens === 'iv' || activeLens === 'local_vol'
-          ? '<b>ATM IV</b> vs <span style="color:#10b981"><b>HAR-RV◆</b></span>'
-          : activeLens === 'delta_iv'
-            ? `<b>${lbTag} ATM ΔIV by Expiry</b>`
-            : `<b>By Expiry (${activeLensObj.unit})</b>`,
-        font: { size: 10.5, color: subInk, family: 'Inter, system-ui, sans-serif' },
+        text: rightTitleText,
+        font: { size: plotW < 580 ? 9.5 : 10.5, color: subInk, family: 'Inter, system-ui, sans-serif' },
       });
     }
 
     const totalHeight = showMarginals
-      ? Math.max(495, Math.min(800, 225 + nRows * 28))
+      ? Math.max(555, Math.min(860, 285 + nRows * 28))
       : Math.max(420, Math.min(720, 155 + nRows * 27));
 
     const layout = {
+      autosize: true,
       paper_bgcolor: 'rgba(0,0,0,0)',
       plot_bgcolor: isLightTheme ? '#f8fafc' : '#0b0f19',
       height: totalHeight,
       margin: {
-        l: 92,
-        r: 72,
-        t: showMarginals ? 34 : 26,
+        l: marginL,
+        r: marginR,
+        t: showMarginals ? 42 : 26,
         b: 54,
       },
       hovermode: 'closest',
@@ -1098,25 +1517,36 @@ export default function VolHeatmapStudio({
         domain: showMarginals ? [0, 0.76] : [0, 1],
         anchor: 'y',
         type: 'category',
-        tickangle: nCols > 12 ? -38 : nCols > 10 ? -28 : 0,
-        tickfont: { size: nCols > 14 ? 9.2 : 10.5, color: textInk, family: 'JetBrains Mono, monospace' },
+        dtick: cellPxW < 18 ? 4 : cellPxW < 24 ? 3 : (cellPxW < 28 || nCols > 14) ? 2 : 1,
+        tickangle: (nCols > 14 || cellPxW < 34) ? -58 : (cellPxW < 44 || nCols > 12) ? -38 : nCols > 10 ? -28 : 0,
+        tickfont: { size: cellPxW < 38 ? 8.5 : (nCols > 14 ? 9.2 : 10.5), color: textInk, family: 'JetBrains Mono, monospace' },
         showgrid: false,
         zeroline: false,
       },
       yaxis: {
-        domain: showMarginals ? [0, 0.73] : [0, 1],
+        domain: showMarginals ? [0, 0.67] : [0, 1],
         anchor: 'x',
         type: 'category',
         autorange: 'reversed',
-        tickfont: { size: 10.5, color: textInk, family: 'JetBrains Mono, monospace' },
+        tickfont: { size: plotW < 520 ? 9.2 : 10.5, color: textInk, family: 'JetBrains Mono, monospace' },
         showgrid: false,
         zeroline: false,
       },
       ...(showMarginals
         ? {
             yaxis2: {
-              domain: [0.78, 0.99],
+              domain: [0.75, 0.96],
               anchor: 'x',
+              title: {
+                text: isInterdayActive
+                  ? `${lbTag} ΔIV (vp)`
+                  : activeLens === 'iv'
+                    ? 'IV (%)'
+                    : `${activeLensObj.shortLabel} (${activeLensObj.unit})`,
+                font: { size: 9.5, color: subInk, family: 'JetBrains Mono, monospace' },
+                standoff: 6,
+              },
+              ...(y2Range ? { range: y2Range } : {}),
               tickfont: { size: 9.5, color: subInk, family: 'JetBrains Mono, monospace' },
               gridcolor: gridStroke,
               zeroline: false,
@@ -1139,7 +1569,7 @@ export default function VolHeatmapStudio({
 
     const config = {
       responsive: true,
-      displayModeBar: true,
+      displayModeBar: plotW >= 480 ? true : 'hover',
       displaylogo: false,
       modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d'],
     };
@@ -1186,7 +1616,7 @@ export default function VolHeatmapStudio({
     };
   }, [
     plotlyReady,
-    slicedView,
+    heatmapModel,
     activeLens,
     coordMode,
     surfaceColor,
@@ -1198,6 +1628,7 @@ export default function VolHeatmapStudio({
     selectedCell,
     heatmapPayload,
     setFocusedHotspot,
+    containerWidth,
   ]);
 
   const handleChipClick = useCallback((chipCell) => {
@@ -1557,7 +1988,7 @@ export default function VolHeatmapStudio({
                     <li><strong>IV / SVI Edge / VRP / Local Vol / Vega Heat:</strong> Switch lenses across surface level, strike mispricing, RV markup, forward cliffs, and OI×Vega depth.</li>
                     <li><strong>Interday ΔIV:</strong> Real Alpaca 1D–10D option bar changes with chronological <strong>▶ Replay</strong>.</li>
                     <li><strong>10ΔP–10ΔC (Sticky-Δ) vs. Strike ($):</strong> Sticky-Δ isolates pure smile repricing independent of spot gaps; Sticky-Strike tracks fixed contracts.</li>
-                    <li><strong>Marginals:</strong> Top Mean vs. Front Smile; Right <strong>ATM IV vs. HAR-RV◆</strong> bars.</li>
+                    <li><strong>Marginals:</strong> Top chart compares <strong>Mean Smile / 1D Mean ΔIV</strong> (cyan, avg across all expiries) vs <strong>Front Tenor</strong> (amber dashed, nearest expiry urgency) — when amber sits above cyan, near-term risk is bidding faster; Right shows <strong>ATM IV vs HAR-RV◆</strong> bars.</li>
                   </ul>
                 </div>
               </div>
@@ -1887,6 +2318,95 @@ export default function VolHeatmapStudio({
           borderColor: isLightTheme ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.09)',
         }}
       >
+        {showMarginals && heatmapModel && (activeLens === 'delta_iv' || activeLens === 'iv') && (
+          <div className="vhm-marginal-guide" data-testid="vhm-top-marginal-guide">
+            <div className="vhm-mg-top">
+              <div className="vhm-mg-legend">
+                <div className="vhm-mg-item">
+                  <span className="vhm-mg-swatch-cyan" />
+                  <span>
+                    <strong>{activeLens === 'delta_iv' ? `${heatmapModel.lbTag} Mean ΔIV` : 'Mean Smile'}</strong>
+                    {' '}— Avg across all {heatmapModel.nRows} expiries
+                  </span>
+                  {heatmapModel.topMarginalStats.meanAvg !== null && (
+                    <span className="vhm-mg-val">
+                      Avg: {activeLens === 'delta_iv' && heatmapModel.topMarginalStats.meanAvg > 0 ? '+' : ''}
+                      {heatmapModel.topMarginalStats.meanAvg.toFixed(activeLens === 'delta_iv' ? 2 : 1)}
+                      {activeLens === 'delta_iv' ? ' vp' : '%'}
+                    </span>
+                  )}
+                </div>
+
+                {heatmapModel.nRows >= 2 && (
+                  <div className="vhm-mg-item">
+                    <span className="vhm-mg-swatch-amber" />
+                    <span>
+                      <strong>Front Tenor · {heatmapModel.frontLabel}</strong>
+                      {' '}— Nearest expiry only (short-term urgency)
+                    </span>
+                    {heatmapModel.topMarginalStats.frontAvg !== null && (
+                      <span className="vhm-mg-val">
+                        Avg: {activeLens === 'delta_iv' && heatmapModel.topMarginalStats.frontAvg > 0 ? '+' : ''}
+                        {heatmapModel.topMarginalStats.frontAvg.toFixed(activeLens === 'delta_iv' ? 2 : 1)}
+                        {activeLens === 'delta_iv' ? ' vp' : '%'}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {heatmapModel.nRows >= 2 && heatmapModel.topMarginalStats.avgSpread !== null && (
+                <div className="vhm-mg-spread">
+                  <span>
+                    Front − Mean:{' '}
+                    <strong
+                      style={{
+                        color: heatmapModel.topMarginalStats.avgSpread >= 0
+                          ? (isLightTheme ? '#d97706' : '#fbbf24')
+                          : (isLightTheme ? '#059669' : '#34d399'),
+                      }}
+                    >
+                      {heatmapModel.topMarginalStats.avgSpread >= 0 ? '+' : ''}
+                      {heatmapModel.topMarginalStats.avgSpread.toFixed(activeLens === 'delta_iv' ? 2 : 1)} vp
+                    </strong>
+                  </span>
+                  <span
+                    className="vhm-verdict-badge"
+                    style={{
+                      backgroundColor: `${heatmapModel.topMarginalStats.verdictColor}22`,
+                      borderColor: `${heatmapModel.topMarginalStats.verdictColor}66`,
+                      color: heatmapModel.topMarginalStats.verdictColor,
+                    }}
+                  >
+                    {heatmapModel.topMarginalStats.verdictBadge}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="vhm-mg-bottom">
+              <div className="vhm-mg-readout">
+                <strong>Live Takeaway:</strong> {heatmapModel.topMarginalStats.verdictSummary}
+                {heatmapModel.topMarginalStats.peakDiv && (
+                  <span className="vhm-mg-peak">
+                    · Max Gap at {heatmapModel.topMarginalStats.peakDiv.xLabel}: Front{' '}
+                    {activeLens === 'delta_iv' && heatmapModel.topMarginalStats.peakDiv.frontVal > 0 ? '+' : ''}
+                    {heatmapModel.topMarginalStats.peakDiv.frontVal.toFixed(activeLens === 'delta_iv' ? 2 : 1)}
+                    {activeLens === 'delta_iv' ? ' vp' : '%'} vs Mean{' '}
+                    {activeLens === 'delta_iv' && heatmapModel.topMarginalStats.peakDiv.meanVal > 0 ? '+' : ''}
+                    {heatmapModel.topMarginalStats.peakDiv.meanVal.toFixed(activeLens === 'delta_iv' ? 2 : 1)}
+                    {activeLens === 'delta_iv' ? ' vp' : '%'}
+                  </span>
+                )}
+              </div>
+              <div className="vhm-mg-rules">
+                {activeLens === 'delta_iv'
+                  ? 'How to read: Amber above Cyan = front event/fear bid · Amber below Cyan = front vol crush · Above 0 = IV rising · Below 0 = IV falling'
+                  : 'How to read: Amber above Cyan = backwardation (near-term event premium) · Amber below Cyan = contango (calm front curve)'}
+              </div>
+            </div>
+          </div>
+        )}
         <div ref={chartRef} style={{ width: '100%' }} />
       </div>
 

@@ -1,39 +1,32 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Compass, 
-  TrendingUp, 
-  TrendingDown, 
-  ShieldAlert, 
-  ShieldCheck, 
-  AlertTriangle, 
-  Activity, 
-  Copy, 
-  Check, 
-  Target, 
-  ArrowUpRight, 
-  Flame, 
-  Layers, 
-  SlidersHorizontal,
-  ExternalLink,
-  Percent,
-  Zap,
-  ActivitySquare,
+import {
+  Compass,
+  Activity,
+  Copy,
+  Check,
   RefreshCw,
   LayoutGrid,
   Table as TableIcon,
   Award,
-  Search
+  TrendingUp,
+  TrendingDown,
+  ShieldAlert,
+  Calendar,
+  Sliders,
+  BarChart3,
+  Layers,
+  Target,
+  Zap,
+  ArrowRight,
+  AlertTriangle,
 } from 'lucide-react';
-import { StockPersonalityBadge } from './StockPersonalityBadge';
+import './WeeklyPlaybookDashboard.css';
 
-// =========================================================================
-// 30-Day Price + EMA10/21 + Gold RS Line Sparkline (Weekly Playbook 3.0)
-// =========================================================================
-const PlaybookSparkline = ({ spark, width = 148, height = 44 }) => {
+const PlaybookSparkline = ({ spark, width = 128, height = 38 }) => {
   if (!spark || !Array.isArray(spark.close) || spark.close.length < 5) {
     return (
-      <div style={{ width, height, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', fontSize: '0.68rem' }}>
-        No 30D Curve
+      <div style={{ width, height, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', fontSize: '0.66rem' }}>
+        No Curve
       </div>
     );
   }
@@ -71,1283 +64,1037 @@ const PlaybookSparkline = ({ spark, width = 148, height = 44 }) => {
   const lastY = padY + h - ((closes[closes.length - 1] - minP) / rng) * h;
 
   return (
-    <svg width={width} height={height} style={{ display: 'block', overflow: 'visible' }}>
-      {rsPts && (
-        <polyline
-          fill="none"
-          stroke="#f59e0b"
-          strokeWidth="1.15"
-          strokeDasharray="2,2"
-          opacity="0.75"
-          points={rsPts}
-        />
-      )}
-      {ema21Pts && (
-        <polyline fill="none" stroke="#a855f7" strokeWidth="1.05" opacity="0.55" points={ema21Pts} />
-      )}
-      {ema10Pts && (
-        <polyline fill="none" stroke="#38bdf8" strokeWidth="1.1" opacity="0.65" points={ema10Pts} />
-      )}
-      <polyline fill="none" stroke={strokeCol} strokeWidth="1.85" points={closePts} />
-      <circle cx={lastX} cy={lastY} r="2.5" fill={strokeCol} />
+    <svg width={width} height={height} style={{ display: 'block', overflow: 'visible', maxWidth: '100%' }}>
+      {rsPts && <polyline fill="none" stroke="#f59e0b" strokeWidth="1.1" strokeDasharray="2,2" opacity="0.72" points={rsPts} />}
+      {ema21Pts && <polyline fill="none" stroke="#a855f7" strokeWidth="1.0" opacity="0.55" points={ema21Pts} />}
+      {ema10Pts && <polyline fill="none" stroke="#38bdf8" strokeWidth="1.0" opacity="0.65" points={ema10Pts} />}
+      <polyline fill="none" stroke={strokeCol} strokeWidth="1.8" points={closePts} />
+      <circle cx={lastX} cy={lastY} r="2.4" fill={strokeCol} />
     </svg>
   );
 };
 
+const gradeColor = (grade) => {
+  if (grade === 'A+') return '#10b981';
+  if (grade === 'A') return '#38bdf8';
+  if (grade === 'B') return '#f59e0b';
+  return '#94a3b8';
+};
+
 export const WeeklyPlaybookDashboard = ({ playbook, onTickerClick, onRefresh }) => {
-  const [copied, setCopied] = useState(false);
+  const [activeTab, setActiveTab] = useState('gameplan'); // 'gameplan' | 'tradedesk' | 'sectors' | 'catalysts' | 'proof'
+  const [selectedIdxSym, setSelectedIdxSym] = useState('SPY');
+  const [deskMode, setDeskMode] = useState('longs'); // 'longs' | 'avoid' | 'extended'
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
+  const [filterArch, setFilterArch] = useState('ALL');
+  const [searchQ, setSearchQ] = useState('');
+  const [sortBy, setSortBy] = useState('conviction');
+  const [accountSize, setAccountSize] = useState(100000);
+  const [baseRiskPct, setBaseRiskPct] = useState(0.75);
+  const [applyRegimeScale, setApplyRegimeScale] = useState(true);
+  const [selectedSectorEtf, setSelectedSectorEtf] = useState(null);
+  const [earnWindow, setEarnWindow] = useState('imminent'); // 'imminent' | 'all'
+  const [copiedAll, setCopiedAll] = useState(false);
   const [copiedTicket, setCopiedTicket] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshMessage, setRefreshMessage] = useState('');
-  const [filterSetup, setFilterSetup] = useState('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState('conviction'); // 'conviction' | 'alpha' | 'rr' | 'rs'
-  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
+  const [refreshMsg, setRefreshMsg] = useState('');
 
   if (!playbook) return null;
 
   const regime = playbook.regime_briefing || {
-    score_value: 50.0,
+    score_value: 50,
     score_label: 'Neutral',
-    regime_status: 'NEUTRAL',
+    regime_status: 'CAUTIOUS',
     regime_color: '#f59e0b',
-    recommended_exposure: 'Moderate Exposure (40% - 60% Invested)',
-    exposure_percent: 50,
-    mco_status: 'Neutral',
+    size_multiplier: 0.75,
+    exposure_percent: 55,
+    recommended_exposure: '50% - 65% Invested',
     mco_value: 0,
+    mco_status: 'Neutral',
     breadth_above_50: 50,
     breadth_above_200: 50,
-    actionable_takeaway: 'Trade selectively with strict risk management.',
-    distribution_warning: false,
-    sizing_rules: {
-      core_position_pct: '8% - 10%',
-      pilot_position_pct: '4% - 5%',
-      max_open_risk_bps: '50 bps per trade',
-      max_new_positions: '3 - 4 positions',
-      profit_taking_rule: 'Trim 1/3 at +2R; trail 21-EMA'
-    }
+    actionable_takeaway: 'Trade selectively with strict risk limits.',
+    sizing_rules: {},
   };
 
   const kpis = playbook.summary_kpis || {};
+  const battleMap = playbook.index_battle_map || [];
+  const activeIdx = battleMap.find(x => x.ticker === selectedIdxSym) || battleMap[0] || null;
   const focusList = playbook.focus_list || playbook.top_3_picks || [];
   const spotlight = playbook.trade_of_the_week || focusList[0] || null;
-  const sectorRotation = playbook.sector_rotation || { leading_sectors: [], weakening_sectors: [], lagging_sectors: [] };
-  const characterWatch = playbook.character_change_watch || [];
+  const avoidTraps = playbook.avoid_traps || [];
   const stocksThatRan = playbook.stocks_that_ran || [];
-  const aboutToFly = playbook.about_to_fly || [];
+  const sectorAll = playbook.sector_rotation?.all_sectors || [];
+  const activeSector = sectorAll.find(s => s.ticker === selectedSectorEtf) || sectorAll[0] || null;
+  const earningsCal = playbook.earnings_calendar || { imminent_14d: [], upcoming_radar: [] };
+  const protocol = playbook.weekly_protocol || [];
+  const proof = playbook.backtest_validation || null;
 
-  // Filter & Sort Focus List
+  const regimeMult = applyRegimeScale ? (regime.size_multiplier ?? 0.5) : 1.0;
+  const effectiveRiskDollars = Math.max(25, accountSize * (baseRiskPct / 100.0) * regimeMult);
+
+  const calcPosition = (pick) => {
+    const ent = Number(pick.entry_num || pick.close || 0);
+    const stp = Number(pick.stop_num || ent * 0.94);
+    const t1 = Number(pick.t1_num || ent * 1.05);
+    const t2 = Number(pick.target_num || ent * 1.1);
+    const riskPerSh = Math.max(0.05, ent - stp);
+    const rawShares = Math.floor(effectiveRiskDollars / riskPerSh);
+    // Cap single position at 18% * regimeMult of account
+    const maxPosDollars = accountSize * (0.18 * Math.max(0.4, regimeMult));
+    const cappedShares = ent > 0 ? Math.min(rawShares, Math.floor(maxPosDollars / ent)) : 0;
+    const shares = Math.max(1, cappedShares);
+    const posDollars = shares * ent;
+    const pctEquity = accountSize > 0 ? (posDollars / accountSize) * 100.0 : 0;
+    const dollarT1 = shares * Math.max(0, t1 - ent) * 0.5;
+    const dollarT2 = shares * Math.max(0, t2 - ent) * 0.5;
+    return {
+      shares,
+      posDollars: Math.round(posDollars),
+      pctEquity: pctEquity.toFixed(1),
+      actualRisk: Math.round(shares * riskPerSh),
+      estMaxProfit: Math.round(dollarT1 + dollarT2),
+    };
+  };
+
   const filteredFocus = useMemo(() => {
     let list = [...focusList];
-    if (filterSetup !== 'ALL') {
-      list = list.filter(item => {
-        const st = (item.setup_type || '').toUpperCase();
-        const engs = (item.confluence_engines || []).join(' ').toUpperCase();
-        if (filterSetup === 'VCP') return st.includes('VCP') || st.includes('ASCENDING');
-        if (filterSetup === 'FLAG') return st.includes('FLAG') || st.includes('BREAKOUT') || st.includes('PIVOT') || st.includes('PARABOLIC');
-        if (filterSetup === 'BASE') return st.includes('BASE') || st.includes('FLAT');
-        if (filterSetup === 'PULLBACK') return st.includes('PULLBACK') || st.includes('SUPPORT') || st.includes('REVERSION');
-        if (filterSetup === 'TIGHT') return item.personality?.personality_tier === 'TIGHT_AND_ORDERLY';
-        if (filterSetup === 'MULTI_ENGINE') return (item.engine_count || (item.confluence_engines || []).length) >= 3;
-        if (filterSetup === 'SQUEEZE') return Boolean(item.is_squeezing) || engs.includes('SQUEEZE');
+    if (filterArch !== 'ALL') {
+      list = list.filter(it => {
+        if (filterArch === 'GRADE_A') return it.grade === 'A+' || it.grade === 'A';
+        if (filterArch === 'WASHOUT') return (it.all_archetypes || [it.archetype]).includes('weekly_washout_bounce');
+        if (filterArch === 'RESET2W') return (it.all_archetypes || [it.archetype]).includes('weekly_2wk_reset');
+        if (filterArch === 'LOWERBB') return (it.all_archetypes || [it.archetype]).includes('weekly_lower_band');
+        if (filterArch === 'HAMMER') return (it.all_archetypes || [it.archetype]).includes('weekly_hammer_support');
         return true;
       });
     }
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      list = list.filter(item =>
-        (item.ticker || '').toLowerCase().includes(q) ||
-        (item.name || '').toLowerCase().includes(q) ||
-        (item.sector || '').toLowerCase().includes(q) ||
-        (item.setup_type || '').toLowerCase().includes(q)
+    if (searchQ.trim()) {
+      const q = searchQ.trim().toLowerCase();
+      list = list.filter(it =>
+        (it.ticker || '').toLowerCase().includes(q) ||
+        (it.name || '').toLowerCase().includes(q) ||
+        (it.sector || '').toLowerCase().includes(q)
       );
     }
     list.sort((a, b) => {
-      if (sortBy === 'alpha') return (b.alpha_30d || 0) - (a.alpha_30d || 0);
-      if (sortBy === 'rr') return (b.rr_num || 0) - (a.rr_num || 0);
       if (sortBy === 'rs') return (b.rs_rating || 0) - (a.rs_rating || 0);
+      if (sortBy === 'ret1w') return (a.return_5d || 0) - (b.return_5d || 0); // deepest oversold weekly dip first
+      if (sortBy === 'rr') return (b.rr_num || 0) - (a.rr_num || 0);
       return (b.conviction_score || 0) - (a.conviction_score || 0);
     });
     return list;
-  }, [focusList, filterSetup, searchQuery, sortBy]);
+  }, [focusList, filterArch, searchQ, sortBy]);
 
-  // Copy tickers for TradingView watchlist
-  const handleCopyTickers = () => {
-    const tickers = focusList.map(item => item.ticker).join(', ');
-    navigator.clipboard.writeText(tickers).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    }).catch(err => {
-      console.error('Failed to copy tickers:', err);
+  const handleCopyList = () => {
+    const tks = focusList.map(x => x.ticker).join(', ');
+    navigator.clipboard.writeText(tks).then(() => {
+      setCopiedAll(true);
+      setTimeout(() => setCopiedAll(false), 2200);
     });
   };
 
-  // Copy single Bracket Order Ticket
-  const handleCopyBracketTicket = (e, pick) => {
+  const handleCopyTicket = (e, pick) => {
     e.stopPropagation();
-    const text = `${pick.ticker} (${pick.setup_type}) | Entry: ${pick.entry_price} | Stop: ${pick.stop_loss} (${pick.risk_pct} risk) | Target: ${pick.profit_target} (${pick.reward_risk} R:R) | Sizing: ${pick.personality?.sizing_recommendation || 'Core'} | Guardian: ${pick.personality?.guardian_ma || '21-SMA'}`;
-    navigator.clipboard.writeText(text).then(() => {
+    const pos = calcPosition(pick);
+    const txt = `${pick.ticker} [${pick.grade} ${pick.conviction_score}] BUY ${pos.shares}sh ($${pos.posDollars.toLocaleString()}, ${pos.pctEquity}% acct, Risk $${pos.actualRisk}) | Entry ${pick.entry_price} | Stop ${pick.stop_loss} | T1 (50%) ${pick.t1_price} | T2 ${pick.profit_target}`;
+    navigator.clipboard.writeText(txt).then(() => {
       setCopiedTicket(pick.ticker);
       setTimeout(() => setCopiedTicket(null), 2000);
     });
   };
 
-  // Trigger Playbook 3.0 Re-generation
-  const handleRefreshPlaybook = async () => {
+  const handleRefresh = async () => {
     try {
       setRefreshing(true);
-      setRefreshMessage('Synthesizing 11 Quantitative Engines, RRG Sector Flow & Ross Haber Personality Matrix...');
-      const res = await fetch('/api/run_weekly_playbook', { method: 'POST' });
-      const data = await res.json();
-      setRefreshMessage(data.message || 'Playbook 3.0 generation started.');
+      setRefreshMsg('Scanning Weekly-Candle OHLCV, Index Battle Map, and 11-GICS Money Flow...');
+      await fetch('/api/run_weekly_playbook', { method: 'POST' });
       setTimeout(async () => {
-        setRefreshMessage('Loading updated Weekly Playbook 3.0...');
         try {
-          const freshRes = await fetch('/api/weekly_playbook?t=' + Date.now());
-          const freshData = await freshRes.json();
-          if (freshData && freshData.date && !freshData.error) {
-            if (onRefresh) onRefresh(freshData);
-            setRefreshing(false);
-            setRefreshMessage('Weekly Playbook 3.0 updated!');
-            setTimeout(() => setRefreshMessage(''), 3000);
-            return;
-          }
-        } catch (e) {
-          console.warn('Could not fetch fresh playbook via API, falling back to reload:', e);
+          const r = await fetch('/api/weekly_playbook?t=' + Date.now());
+          const d = await r.json();
+          if (d && d.engine_version && onRefresh) onRefresh(d);
+          setRefreshMsg('Weekly Playbook 5.0 refreshed.');
+          setTimeout(() => setRefreshMsg(''), 2500);
+        } catch {
+          // ignore
+        } finally {
+          setRefreshing(false);
         }
-        window.location.reload();
-      }, 3500);
-    } catch (err) {
-      console.error('Error refreshing playbook:', err);
+      }, 4200);
+    } catch {
       setRefreshing(false);
-      setRefreshMessage('Error triggering playbook refresh.');
+      setRefreshMsg('Failed to trigger refresh.');
     }
   };
 
+  // Ruler positioning helper
+  const pctOnRuler = (val, lo, hi) => {
+    if (!hi || hi <= lo) return 50;
+    return Math.max(2, Math.min(98, ((val - lo) / (hi - lo)) * 100));
+  };
+
+  const maxAbsFlow = Math.max(15, ...sectorAll.map(s => Math.abs(s.score || 0)));
+  const earnRows = earnWindow === 'imminent' ? (earningsCal.imminent_14d || []) : (earningsCal.upcoming_radar || []);
+
   return (
-    <div style={{ marginTop: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      
-      {/* 1. Executive Header Banner & Quick Actions */}
-      <div className="glass-card" style={{ padding: '1.5rem 1.75rem', background: 'linear-gradient(135deg, rgba(15,23,42,0.92) 0%, rgba(30,41,59,0.82) 100%)', border: '1px solid rgba(56,189,248,0.22)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <Compass size={28} color="#38bdf8" />
-              <h1 style={{ margin: 0, fontSize: '1.75rem', color: '#fff', fontWeight: '900', letterSpacing: '-0.5px' }}>
-                Institutional Weekly Playbook 3.0
-              </h1>
-              <span style={{ 
-                background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(16, 185, 129, 0.2))', 
-                color: '#38bdf8', 
-                border: '1px solid rgba(56, 189, 248, 0.4)', 
-                padding: '3px 11px', 
-                borderRadius: '999px', 
-                fontSize: '0.72rem', 
-                fontWeight: '800', 
-                letterSpacing: '0.07em', 
-                textTransform: 'uppercase' 
-              }}>
-                11-Engine Synthesis + RRG Flow + Ross Haber Sizing
+    <div className="wp5-deck">
+
+      {/* EXECUTIVE COMMAND DECK HEADER + 5 TABS */}
+      <div className="wp5-topbar">
+        <div className="wp5-header-row">
+          <div className="wp5-title-group">
+            <div className="wp5-title-line">
+              <Compass size={24} color="#38bdf8" />
+              <h1>Weekly Playbook 5.0</h1>
+              <span className="wp5-pill-quant">Weekly-Candle 5D Quant Desk</span>
+              {proof && (
+                <button type="button" onClick={() => setActiveTab('proof')} className="wp5-pill-proof">
+                  <Award size={11} style={{ verticalAlign: '-2px', marginRight: '4px' }} />
+                  {proof.gates_passed_count}/{proof.gates_total_count} OOS Gates PASS
+                </button>
+              )}
+            </div>
+            <div className="wp5-meta-line">
+              <span>Week of <strong style={{ color: '#e2e8f0' }}>{playbook.date}</strong>{playbook.market_date ? ` (Close ${playbook.market_date})` : ''}</span>
+              <span>•</span>
+              <span style={{ color: regime.regime_color, fontWeight: 700 }}>
+                {regime.regime_status} ({regime.exposure_percent}% Invested • {regime.size_multiplier}x Sizing)
               </span>
+              <span>•</span>
+              <span><strong style={{ color: '#38bdf8' }}>{kpis.a_or_above_count ?? 0}</strong> Grade A+/A / <strong>{focusList.length}</strong> Weekly Setups</span>
             </div>
-            <p style={{ margin: '6px 0 0 0', color: '#94a3b8', fontSize: '0.9rem' }}>
-              Week of <strong style={{ color: '#e2e8f0' }}>{playbook.date}</strong> • Macro Exposure Matrix, Multi-Timeframe Sector Rotation & 30D RS Sparkline Execution Tickets
-            </p>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            {/* View Mode Toggle */}
-            <div style={{
-              display: 'inline-flex',
-              background: 'rgba(2,6,23,0.65)',
-              border: '1px solid rgba(148,163,184,0.2)',
-              borderRadius: '8px',
-              padding: '3px'
-            }}>
-              <button
-                type="button"
-                onClick={() => setViewMode('cards')}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '6px',
-                  background: viewMode === 'cards' ? 'rgba(56,189,248,0.22)' : 'transparent',
-                  color: viewMode === 'cards' ? '#38bdf8' : '#94a3b8',
-                  border: 'none', padding: '7px 12px', borderRadius: '6px',
-                  fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer'
-                }}
-              >
-                <LayoutGrid size={14} /> Cards
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('table')}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '6px',
-                  background: viewMode === 'table' ? 'rgba(56,189,248,0.22)' : 'transparent',
-                  color: viewMode === 'table' ? '#38bdf8' : '#94a3b8',
-                  border: 'none', padding: '7px 12px', borderRadius: '6px',
-                  fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer'
-                }}
-              >
-                <TableIcon size={14} /> Table
-              </button>
-            </div>
-
-            <button
-              onClick={handleRefreshPlaybook}
-              disabled={refreshing}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                background: 'rgba(255,255,255,0.06)',
-                color: '#e2e8f0',
-                border: '1px solid rgba(255,255,255,0.15)',
-                padding: '9px 15px',
-                borderRadius: '8px',
-                fontWeight: '700',
-                fontSize: '0.84rem',
-                cursor: refreshing ? 'not-allowed' : 'pointer'
-              }}
-            >
-              <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
-              {refreshing ? 'Synthesizing...' : 'Re-Calculate Playbook'}
+          <div className="wp5-actions">
+            <button type="button" onClick={handleRefresh} disabled={refreshing} className="wp5-btn">
+              <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+              {refreshing ? 'Running...' : 'Re-Scan'}
             </button>
-
-            <button
-              onClick={handleCopyTickers}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                background: copied ? '#10b981' : 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                color: '#fff',
-                border: 'none',
-                padding: '9px 16px',
-                borderRadius: '8px',
-                fontWeight: '700',
-                fontSize: '0.84rem',
-                cursor: 'pointer',
-                boxShadow: copied ? '0 0 15px rgba(16, 185, 129, 0.4)' : '0 4px 12px rgba(37, 99, 235, 0.3)'
-              }}
-            >
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-              {copied ? `Copied ${focusList.length} Tickers!` : 'Copy TV Watchlist'}
+            <button type="button" onClick={handleCopyList} className={`wp5-btn wp5-btn-primary ${copiedAll ? 'copied' : ''}`}>
+              {copiedAll ? <Check size={14} /> : <Copy size={14} />}
+              {copiedAll ? `Copied ${focusList.length}` : 'Copy Watchlist'}
             </button>
           </div>
         </div>
 
-        {/* Executive KPI Strip */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
-          gap: '10px',
-          marginTop: '16px'
-        }}>
-          {[
-            { id: 'ALL', label: 'Curated Focus Leaders', val: kpis.focus_leaders_count ?? focusList.length, sub: `${kpis.a_plus_count ?? focusList.length} Grade A+ Setups`, col: '#38bdf8' },
-            { id: 'MULTI_ENGINE', label: '🏛️ 3+ Engine Confluence', val: kpis.multi_engine_count ?? 0, sub: 'Cross-Engine Agreement', col: '#10b981' },
-            { id: 'SQUEEZE', label: '⚡ Active Volatility Coils', val: kpis.squeeze_coils_count ?? aboutToFly.length, sub: 'BB Inside KC Compression', col: '#f59e0b' },
-            { id: 'ALL', label: '🔵 RS Blue-Dot Leaders', val: kpis.rs_blue_dots_count ?? 0, sub: 'RS New High Before Price', col: '#a855f7' },
-            { id: 'TIGHT', label: '🛡️ Avg Reward : Risk', val: `${kpis.avg_rr ?? 3.0} : 1`, sub: 'Asymmetric Trade Plans', col: '#34d399' },
-            { id: 'ALL', label: '⚠️ Character Warnings', val: kpis.character_warnings_count ?? characterWatch.length, sub: '21-SMA Sell Rule Triggered', col: '#f43f5e' }
-          ].map((card, idx) => (
-            <div
-              key={idx}
-              onClick={() => setFilterSetup(card.id)}
-              style={{
-                background: 'rgba(2,6,23,0.55)',
-                border: '1px solid rgba(148,163,184,0.14)',
-                borderRadius: '10px',
-                padding: '10px 13px',
-                cursor: 'pointer'
-              }}
-            >
-              <div style={{ fontSize: '0.69rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                {card.label}
-              </div>
-              <div style={{ fontSize: '1.45rem', fontWeight: 900, color: card.col, marginTop: '2px' }}>
-                {card.val}
-              </div>
-              <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '2px' }}>{card.sub}</div>
-            </div>
-          ))}
-        </div>
-
-        {refreshMessage && (
-          <div style={{ marginTop: '12px', padding: '8px 12px', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', borderRadius: '6px', fontSize: '0.85rem', color: '#38bdf8' }}>
-            ℹ️ {refreshMessage}
+        {refreshMsg && (
+          <div style={{ padding: '7px 11px', background: 'rgba(56,189,248,0.1)', border: '1px solid rgba(56,189,248,0.3)', borderRadius: '7px', fontSize: '0.78rem', color: '#38bdf8' }}>
+            {refreshMsg}
           </div>
         )}
-      </div>
 
-      {/* 2. #1 Trade of the Week Hero Spotlight */}
-      {spotlight && (
-        <div
-          onClick={() => onTickerClick && onTickerClick(spotlight.ticker)}
-          className="glass-card"
-          style={{
-            padding: '1.35rem 1.65rem',
-            background: 'linear-gradient(135deg, rgba(16,185,129,0.13) 0%, rgba(15,23,42,0.94) 45%, rgba(56,189,248,0.12) 100%)',
-            border: '1px solid rgba(16,185,129,0.45)',
-            boxShadow: '0 10px 30px rgba(0,0,0,0.35)',
-            cursor: 'pointer',
-            display: 'grid',
-            gridTemplateColumns: '1.35fr 1fr 1.2fr auto',
-            gap: '18px',
-            alignItems: 'center'
-          }}
-        >
-          {/* Left: Identity & Thesis */}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-              <span style={{
-                background: 'rgba(16,185,129,0.2)',
-                color: '#34d399',
-                border: '1px solid rgba(16,185,129,0.5)',
-                padding: '2px 10px',
-                borderRadius: '999px',
-                fontSize: '0.7rem',
-                fontWeight: 800,
-                textTransform: 'uppercase'
-              }}>
-                ★ #1 Trade of the Week
-              </span>
-              <span style={{
-                background: 'rgba(56,189,248,0.18)',
-                color: '#38bdf8',
-                border: '1px solid rgba(56,189,248,0.35)',
-                padding: '2px 9px',
-                borderRadius: '6px',
-                fontSize: '0.73rem',
-                fontWeight: 800
-              }}>
-                {spotlight.setup_type}
-              </span>
-              {(spotlight.confluence_engines || []).map(eng => (
-                <span
-                  key={eng}
-                  style={{
-                    background: 'rgba(168,85,247,0.18)',
-                    color: '#d8b4fe',
-                    border: '1px solid rgba(168,85,247,0.35)',
-                    padding: '2px 7px',
-                    borderRadius: '4px',
-                    fontSize: '0.67rem',
-                    fontWeight: 700
-                  }}
-                >
-                  {eng}
-                </span>
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '1.75rem', fontWeight: 900, color: '#fff' }}>{spotlight.ticker}</span>
-              <span style={{ fontSize: '0.92rem', color: '#94a3b8', fontWeight: 600 }}>
-                {spotlight.name} • {spotlight.sector}
-              </span>
-              {spotlight.close && (
-                <span style={{ fontSize: '1.2rem', fontWeight: 800, color: '#e2e8f0' }}>
-                  ${spotlight.close.toFixed(2)}
-                </span>
-              )}
-              {spotlight.return_5d !== undefined && (
-                <span style={{
-                  fontSize: '0.82rem',
-                  fontWeight: 700,
-                  color: spotlight.return_5d >= 0 ? '#10b981' : '#f43f5e'
-                }}>
-                  {spotlight.return_5d >= 0 ? '+' : ''}{spotlight.return_5d}% (5D)
-                </span>
-              )}
-            </div>
-
-            <p style={{ margin: '6px 0 0 0', fontSize: '0.8rem', color: '#cbd5e1', lineHeight: 1.45 }}>
-              {spotlight.reasoning}
-            </p>
-          </div>
-
-          {/* Middle: 30D Sparkline + Conviction & RS */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <div>
-              <div style={{ fontSize: '0.65rem', color: '#94a3b8', textTransform: 'uppercase', marginBottom: '3px' }}>
-                30D Price + EMA10/21 + RS Line
-              </div>
-              <PlaybookSparkline spark={spotlight.sparkline} width={165} height={48} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '0.75rem' }}>
-              <span style={{ color: '#94a3b8' }}>
-                Conviction: <strong style={{ color: '#10b981' }}>{spotlight.conviction_score} ({spotlight.grade})</strong>
-              </span>
-              <span style={{ color: '#94a3b8' }}>
-                RS Rating: <strong style={{ color: '#fbbf24' }}>{spotlight.rs_rating}{spotlight.is_blue_dot ? ' 🔵' : ''}</strong>
-              </span>
-              <span style={{ color: '#94a3b8' }}>
-                30D Alpha: <strong style={{ color: (spotlight.alpha_30d || 0) >= 0 ? '#10b981' : '#f43f5e' }}>
-                  {(spotlight.alpha_30d || 0) >= 0 ? '+' : ''}{spotlight.alpha_30d ?? 0}%
-                </strong>
-              </span>
-              <span style={{ color: '#94a3b8' }}>
-                Guardian: <strong style={{ color: '#60a5fa' }}>{spotlight.personality?.guardian_ma}</strong>
-              </span>
-            </div>
-          </div>
-
-          {/* Right: Bracket Execution Plan */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
-            gap: '8px',
-            background: 'rgba(2,6,23,0.68)',
-            padding: '10px 12px',
-            borderRadius: '10px',
-            border: '1px solid rgba(148,163,184,0.16)'
-          }}>
-            <div>
-              <div style={{ fontSize: '0.65rem', color: '#94a3b8', textTransform: 'uppercase' }}>Entry Pivot</div>
-              <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#38bdf8' }}>{spotlight.entry_price}</div>
-            </div>
-            <div>
-              <div style={{ fontSize: '0.65rem', color: '#94a3b8', textTransform: 'uppercase' }}>Stop Loss</div>
-              <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#f43f5e' }}>{spotlight.stop_loss}</div>
-              <div style={{ fontSize: '0.64rem', color: '#f87171' }}>Risk {spotlight.risk_pct}</div>
-            </div>
-            <div>
-              <div style={{ fontSize: '0.65rem', color: '#94a3b8', textTransform: 'uppercase' }}>Target</div>
-              <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#10b981' }}>{spotlight.profit_target}</div>
-            </div>
-            <div>
-              <div style={{ fontSize: '0.65rem', color: '#94a3b8', textTransform: 'uppercase' }}>Reward:Risk</div>
-              <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#fbbf24' }}>{spotlight.reward_risk}</div>
-            </div>
-          </div>
-
-          {/* Copy Ticket Button */}
-          <div>
-            <button
-              type="button"
-              onClick={(e) => handleCopyBracketTicket(e, spotlight)}
-              style={{
-                background: copiedTicket === spotlight.ticker ? '#10b981' : 'rgba(56,189,248,0.18)',
-                color: copiedTicket === spotlight.ticker ? '#022c22' : '#38bdf8',
-                border: '1px solid rgba(56,189,248,0.4)',
-                padding: '10px 14px',
-                borderRadius: '8px',
-                fontSize: '0.78rem',
-                fontWeight: 800,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              {copiedTicket === spotlight.ticker ? <Check size={14} /> : <Copy size={14} />}
-              {copiedTicket === spotlight.ticker ? 'Ticket Copied' : 'Copy Ticket'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 3. Macro Health, Exposure Regime & Position Sizing Matrix */}
-      <div className="glass-card" style={{ 
-        padding: '1.65rem', 
-        borderLeft: `6px solid ${regime.regime_color}`,
-        background: 'linear-gradient(135deg, rgba(15,23,42,0.9) 0%, rgba(30,41,59,0.8) 100%)'
-      }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1.25rem', marginBottom: '1.25rem' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px', flexWrap: 'wrap' }}>
-              <span style={{ 
-                background: `${regime.regime_color}20`, 
-                color: regime.regime_color, 
-                border: `1px solid ${regime.regime_color}40`,
-                padding: '4px 12px', 
-                borderRadius: '6px', 
-                fontSize: '0.82rem', 
-                fontWeight: 'bold', 
-                letterSpacing: '0.06em', 
-                textTransform: 'uppercase',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}>
-                <Activity size={14} /> Market Regime: {regime.score_label}
-              </span>
-              {regime.distribution_warning && (
-                <span style={{ 
-                  background: 'rgba(239, 68, 68, 0.2)', 
-                  color: '#f87171', 
-                  border: '1px solid #ef4444', 
-                  padding: '4px 10px', 
-                  borderRadius: '6px', 
-                  fontSize: '0.78rem', 
-                  fontWeight: 'bold' 
-                }}>
-                  ⚠️ Elevated Distribution Risk — Enforce Pilot Sizing
-                </span>
-              )}
-            </div>
-            <h2 style={{ margin: '4px 0 0 0', color: '#fff', fontSize: '1.45rem', fontWeight: '800' }}>
-              Recommended Exposure: <span style={{ color: regime.regime_color }}>{regime.recommended_exposure}</span>
-            </h2>
-          </div>
-
-          <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: '0.78rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '1px' }}>Macro Health Score</div>
-            <div style={{ fontSize: '2.25rem', fontWeight: '900', color: regime.regime_color, lineHeight: '1.1' }}>
-              {regime.score_value} <span style={{ fontSize: '1.1rem', color: '#64748b' }}>/ 100</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Exposure Progress Bar */}
-        <div style={{ marginBottom: '1.25rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '6px', color: '#cbd5e1' }}>
-            <span>Invested Allocation: <strong style={{ color: regime.regime_color }}>{regime.exposure_percent}%</strong></span>
-            <span>Tactical Cash Reserve: <strong style={{ color: '#38bdf8' }}>{100 - regime.exposure_percent}%</strong></span>
-          </div>
-          <div style={{ width: '100%', height: '9px', background: 'rgba(255,255,255,0.1)', borderRadius: '6px', overflow: 'hidden', display: 'flex' }}>
-            <div style={{ width: `${regime.exposure_percent}%`, background: regime.regime_color, transition: 'width 0.5s' }} />
-            <div style={{ width: `${100 - regime.exposure_percent}%`, background: '#38bdf8', opacity: 0.7, transition: 'width 0.5s' }} />
-          </div>
-        </div>
-
-        {/* Key Breadth & Position Sizing Row */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.85rem', marginBottom: '1.25rem' }}>
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.75rem 0.95rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>McClellan Oscillator</div>
-            <div style={{ fontSize: '1.15rem', fontWeight: 'bold', color: regime.mco_value >= 0 ? '#10b981' : '#ef4444', marginTop: '2px' }}>
-              {regime.mco_value} ({regime.mco_status})
-            </div>
-          </div>
-
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.75rem 0.95rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>Stocks &gt; 50 / 200 SMA</div>
-            <div style={{ fontSize: '1.15rem', fontWeight: 'bold', color: regime.breadth_above_50 >= 50 ? '#10b981' : '#f59e0b', marginTop: '2px' }}>
-              {regime.breadth_above_50}% / {regime.breadth_above_200}%
-            </div>
-          </div>
-
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.75rem 0.95rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>Core / Pilot Position Size</div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 'bold', color: '#38bdf8', marginTop: '2px' }}>
-              {regime.sizing_rules?.core_position_pct || '8% - 10%'}
-            </div>
-          </div>
-
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.75rem 0.95rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>Max Open Portfolio Risk</div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 'bold', color: '#fbbf24', marginTop: '2px' }}>
-              {regime.sizing_rules?.max_open_risk_bps || '50 bps / trade'}
-            </div>
-          </div>
-
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.75rem 0.95rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.05)' }}>
-            <div style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase' }}>SPY 5D / 30D Pace</div>
-            <div style={{ fontSize: '1.1rem', fontWeight: 'bold', color: playbook.market_summary?.spy_weekly_return?.startsWith('+') ? '#10b981' : '#ef4444', marginTop: '2px' }}>
-              {playbook.market_summary?.spy_weekly_return || '0.00%'} / {playbook.market_summary?.spy_30d_return || '0.00%'}
-            </div>
-          </div>
-        </div>
-
-        {/* Actionable Directive Box */}
-        <div style={{ 
-          background: 'rgba(0,0,0,0.32)', 
-          padding: '0.9rem 1.15rem', 
-          borderRadius: '8px', 
-          borderLeft: `4px solid ${regime.regime_color}`,
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: '12px'
-        }}>
-          <Target size={20} color={regime.regime_color} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <strong style={{ color: '#fff', fontSize: '0.9rem', display: 'block', marginBottom: '2px' }}>
-              Tactical Playbook Directive ({regime.sizing_rules?.profit_taking_rule || 'Discipline First'}):
-            </strong>
-            <p style={{ margin: 0, fontSize: '0.86rem', color: '#cbd5e1', lineHeight: '1.5' }}>
-              {regime.actionable_takeaway} {playbook.market_summary?.text}
-            </p>
-          </div>
+        {/* 5 Clean Command Deck Sub-Tabs */}
+        <div className="wp5-tabs">
+          {[
+            { id: 'gameplan', label: 'Game Plan & Battle Map', icon: Compass, badge: 'SPY/QQQ/IWM' },
+            { id: 'tradedesk', label: 'Trade Desk & Sizer', icon: Sliders, badge: `${focusList.length} / ${avoidTraps.length}` },
+            { id: 'sectors', label: '11-Sector Flow Heatmap', icon: BarChart3, badge: '11 GICS' },
+            { id: 'catalysts', label: 'Catalysts & Mon–Fri', icon: Calendar, badge: `${earningsCal.imminent_count ?? 0}` },
+            { id: 'proof', label: 'Walk-Forward OOS Proof', icon: Award, badge: `${proof?.gates_passed_count ?? 8}/8` },
+          ].map(t => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={`wp5-tab-btn ${activeTab === t.id ? 'active' : ''}`}
+                onClick={() => setActiveTab(t.id)}
+              >
+                <Icon size={14} />
+                <span>{t.label}</span>
+                <span className="wp5-tab-badge">{t.badge}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* 4. Sector Rotation & Money Flow Matrix */}
-      <div>
-        <h2 style={{ color: '#fff', fontSize: '1.3rem', margin: '0 0 0.85rem 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Layers size={21} color="#38bdf8" /> Institutional RRG Sector Flow & Money Rotation
-        </h2>
-        
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem' }}>
-          {/* Leading Sectors */}
-          <div className="glass-card" style={{ padding: '1.35rem', borderLeft: '4px solid #10b981', background: 'rgba(15,23,42,0.75)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-              <h3 style={{ margin: 0, color: '#10b981', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.05rem' }}>
-                <TrendingUp size={19} /> Leading Sectors (Accumulation)
-              </h3>
-              <span style={{ fontSize: '0.72rem', color: '#6ee7b7', background: 'rgba(16, 185, 129, 0.12)', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-                Weekly Inflows
+      {/* ===================================================================== */}
+      {/* TAB 1: GAME PLAN & INDEX BATTLE MAP                                   */}
+      {/* ===================================================================== */}
+      {activeTab === 'gameplan' && (
+        <>
+          <div className="wp5-card">
+            <div className="wp5-section-head">
+              <h2><Target size={18} color="#38bdf8" /> Index Battle Map — Weekly Expected Move (±1σ) &amp; Floor Pivots</h2>
+              <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
+                Click an index to inspect pivot ruler &amp; Bull / Base / Bear weekly levels
               </span>
             </div>
-            
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {sectorRotation.leading_sectors?.map(sec => (
-                <div key={sec.ticker} style={{ background: 'rgba(255,255,255,0.03)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                    <div>
-                      <strong style={{ color: '#fff', fontSize: '0.92rem' }}>{sec.ticker}</strong>
-                      <span style={{ color: '#94a3b8', fontSize: '0.82rem', marginLeft: '6px' }}>({sec.name})</span>
-                    </div>
-                    <span style={{ color: '#10b981', fontWeight: 'bold', fontSize: '0.82rem' }}>
-                      RS: {sec.rs_ratio}
-                    </span>
-                  </div>
-                  {sec.note && (
-                    <div style={{ fontSize: '0.72rem', color: '#6ee7b7', marginBottom: '6px' }}>
-                      {sec.note}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Top Leaders:</span>
-                    {sec.top_stocks?.map(st => (
-                      <span 
-                        key={st}
-                        onClick={() => onTickerClick && onTickerClick(st)}
-                        style={{ 
-                          cursor: 'pointer', 
-                          background: 'rgba(16, 185, 129, 0.15)', 
-                          color: '#6ee7b7', 
-                          border: '1px solid rgba(16, 185, 129, 0.3)', 
-                          padding: '1px 7px', 
-                          borderRadius: '4px', 
-                          fontSize: '0.75rem', 
-                          fontWeight: '600'
-                        }}
-                      >
-                        {st}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
 
-          {/* Rotating Out / Weakening Sectors */}
-          {sectorRotation.weakening_sectors && sectorRotation.weakening_sectors.length > 0 && (
-            <div className="glass-card" style={{ padding: '1.35rem', borderLeft: '4px solid #f59e0b', background: 'rgba(15,23,42,0.75)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-                <h3 style={{ margin: 0, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.05rem' }}>
-                  <AlertTriangle size={19} /> Rotating Out (Weakening)
-                </h3>
-                <span style={{ fontSize: '0.72rem', color: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-                  Momentum Decay
-                </span>
-              </div>
-              
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {sectorRotation.weakening_sectors.map(sec => (
-                  <div key={sec.ticker} style={{ background: 'rgba(255,255,255,0.03)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(245, 158, 11, 0.15)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                      <div>
-                        <strong style={{ color: '#fff', fontSize: '0.92rem' }}>{sec.ticker}</strong>
-                        <span style={{ color: '#94a3b8', fontSize: '0.82rem', marginLeft: '6px' }}>({sec.name})</span>
-                      </div>
-                      <span style={{ color: '#f59e0b', fontWeight: 'bold', fontSize: '0.82rem' }}>
-                        RS: {sec.rs_ratio}
-                      </span>
-                    </div>
-                    {sec.note && (
-                      <div style={{ fontSize: '0.72rem', color: '#fcd34d', marginBottom: '6px' }}>
-                        {sec.note}
-                      </div>
-                    )}
-                    {sec.rs_stocks && sec.rs_stocks.length > 0 && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '0.72rem', color: '#34d399' }}>RS Islands:</span>
-                        {sec.rs_stocks.map(st => (
-                          <span 
-                            key={st}
-                            onClick={() => onTickerClick && onTickerClick(st)}
-                            style={{ 
-                              cursor: 'pointer', 
-                              background: 'rgba(16, 185, 129, 0.15)', 
-                              color: '#6ee7b7', 
-                              border: '1px solid rgba(16, 185, 129, 0.3)', 
-                              padding: '1px 7px', 
-                              borderRadius: '4px', 
-                              fontSize: '0.75rem', 
-                              fontWeight: '600'
-                            }}
-                          >
-                            {st}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Lagging Sectors */}
-          <div className="glass-card" style={{ padding: '1.35rem', borderLeft: '4px solid #ef4444', background: 'rgba(15,23,42,0.75)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-              <h3 style={{ margin: 0, color: '#ef4444', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.05rem' }}>
-                <TrendingDown size={19} /> Lagging Sectors (Outflow)
-              </h3>
-              <span style={{ fontSize: '0.72rem', color: '#fca5a5', background: 'rgba(239, 68, 68, 0.12)', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-                Avoid / Short Candidate Pool
-              </span>
-            </div>
-            
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {sectorRotation.lagging_sectors?.map(sec => (
-                <div key={sec.ticker} style={{ background: 'rgba(255,255,255,0.03)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                    <div>
-                      <strong style={{ color: '#fff', fontSize: '0.92rem' }}>{sec.ticker}</strong>
-                      <span style={{ color: '#94a3b8', fontSize: '0.82rem', marginLeft: '6px' }}>({sec.name})</span>
-                    </div>
-                    <span style={{ color: '#ef4444', fontWeight: 'bold', fontSize: '0.82rem' }}>
-                      RS: {sec.rs_ratio}
-                    </span>
-                  </div>
-                  {sec.note && (
-                    <div style={{ fontSize: '0.72rem', color: '#fca5a5', marginBottom: '6px' }}>
-                      {sec.note}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Laggards:</span>
-                    {sec.top_stocks?.map(st => (
-                      <span 
-                        key={st}
-                        onClick={() => onTickerClick && onTickerClick(st)}
-                        style={{ 
-                          cursor: 'pointer', 
-                          background: 'rgba(239, 68, 68, 0.15)', 
-                          color: '#fca5a5', 
-                          border: '1px solid rgba(239, 68, 68, 0.3)', 
-                          padding: '1px 7px', 
-                          borderRadius: '4px', 
-                          fontSize: '0.75rem', 
-                          fontWeight: '600'
-                        }}
-                      >
-                        {st}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Curated Focus List: True Market Leaders */}
-      <div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
-          <div>
-            <h2 style={{ color: '#fff', fontSize: '1.35rem', margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Flame size={23} color="#f59e0b" /> Multi-Engine Institutional Focus List ({filteredFocus.length})
-            </h2>
-            <p style={{ margin: '3px 0 0 0', color: '#94a3b8', fontSize: '0.84rem' }}>
-              30D Price + EMA10/21 + RS Line Sparklines, Multi-Engine Confluence Badges, Ross Haber Personality & 1-Click Bracket Tickets
-            </p>
-          </div>
-
-          {/* Filter Pills + Search + Sort */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', gap: '4px', background: 'rgba(15,23,42,0.7)', padding: '4px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)', flexWrap: 'wrap' }}>
-              {[
-                { id: 'ALL', label: 'All Leaders' },
-                { id: 'MULTI_ENGINE', label: '🏛️ 3+ Engines' },
-                { id: 'SQUEEZE', label: '⚡ Squeeze Coil' },
-                { id: 'FLAG', label: 'Breakouts & Pivots' },
-                { id: 'VCP', label: 'VCP / Ascending' },
-                { id: 'BASE', label: 'Flat Base' },
-                { id: 'TIGHT', label: 'Tight & Orderly' }
-              ].map(tab => (
+            <div className="wp5-index-strip">
+              {battleMap.map(idx => (
                 <button
-                  key={tab.id}
-                  onClick={() => setFilterSetup(tab.id)}
-                  style={{
-                    background: filterSetup === tab.id ? '#38bdf8' : 'transparent',
-                    color: filterSetup === tab.id ? '#0f172a' : '#94a3b8',
-                    border: 'none',
-                    padding: '5px 10px',
-                    borderRadius: '6px',
-                    fontSize: '0.76rem',
-                    fontWeight: '700',
-                    cursor: 'pointer'
-                  }}
+                  key={idx.ticker}
+                  type="button"
+                  onClick={() => setSelectedIdxSym(idx.ticker)}
+                  className={`wp5-index-pill ${activeIdx?.ticker === idx.ticker ? 'selected' : ''}`}
                 >
-                  {tab.label}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ color: '#fff', fontSize: '1rem' }}>{idx.ticker}</strong>
+                    <span style={{ fontSize: '0.75rem', fontWeight: 800, color: idx.ret_1w >= 0 ? '#10b981' : '#f43f5e' }}>
+                      {idx.ret_1w >= 0 ? '+' : ''}{idx.ret_1w}% (1W)
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#e2e8f0', margin: '3px 0' }}>${idx.close}</div>
+                  <div style={{ fontSize: '0.7rem', color: '#38bdf8', fontWeight: 700 }}>
+                    ±1σ EM: ±${idx.expected_move_1s} (±{idx.expected_move_pct}%)
+                  </div>
+                  <div style={{ fontSize: '0.67rem', color: idx.trend_color, fontWeight: 700, marginTop: '3px' }}>
+                    {idx.trend_label}
+                  </div>
                 </button>
               ))}
             </div>
 
-            <input
-              type="text"
-              placeholder="Filter ticker or sector..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                background: 'rgba(15,23,42,0.8)',
-                border: '1px solid rgba(148,163,184,0.22)',
-                color: '#e2e8f0',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                fontSize: '0.78rem',
-                width: '165px'
-              }}
-            />
-
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              style={{
-                background: 'rgba(15,23,42,0.8)',
-                border: '1px solid rgba(148,163,184,0.22)',
-                color: '#e2e8f0',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                fontSize: '0.78rem',
-                fontWeight: 700
-              }}
-            >
-              <option value="conviction">Sort: Conviction Score</option>
-              <option value="alpha">Sort: 30D Alpha vs SPY</option>
-              <option value="rs">Sort: RS Rating</option>
-              <option value="rr">Sort: Reward : Risk</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Cards Mode vs Table Mode */}
-        {viewMode === 'cards' ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: '1.25rem' }}>
-            {filteredFocus.map((pick, i) => {
-              const pTier = pick.personality?.personality_tier || 'TIGHT_AND_ORDERLY';
-              const tierColor = pick.personality?.tier_color || '#10b981';
-              const gradeCol = pick.grade === 'A+' ? '#10b981' : '#38bdf8';
-
-              return (
-                <div 
-                  key={pick.ticker} 
-                  className="glass-card" 
-                  onClick={() => onTickerClick && onTickerClick(pick.ticker)}
-                  style={{ 
-                    padding: '1.25rem 1.35rem', 
-                    background: 'linear-gradient(145deg, rgba(15,23,42,0.92) 0%, rgba(30,41,59,0.78) 100%)', 
-                    border: '1px solid rgba(148,163,184,0.16)',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '10px'
-                  }}
-                >
-                  {/* Top Row: Rank, Ticker, Price, Grade & Personality */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '0.9rem', fontWeight: '800', color: '#64748b' }}>#{i + 1}</span>
-                        <h3 style={{ margin: 0, fontSize: '1.45rem', color: '#fff', fontWeight: '900' }}>
-                          {pick.ticker}
-                        </h3>
-                        {pick.close && (
-                          <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#e2e8f0' }}>
-                            ${pick.close.toFixed(2)}
-                          </span>
-                        )}
-                        {pick.rs_rating && (
-                          <span style={{
-                            background: 'rgba(245,158,11,0.16)',
-                            color: '#fbbf24',
-                            border: '1px solid rgba(245,158,11,0.35)',
-                            padding: '1px 6px',
-                            borderRadius: '4px',
-                            fontSize: '0.68rem',
-                            fontWeight: 800
-                          }}>
-                            RS {pick.rs_rating}{pick.is_blue_dot ? ' 🔵' : ''}
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '0.73rem', color: '#94a3b8', marginTop: '2px' }}>
-                        {pick.name || pick.ticker} • {pick.sector || 'Leader'}
-                      </div>
-                    </div>
-
-                    <div style={{ textAlign: 'right' }}>
-                      <span style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        background: `${gradeCol}20`,
-                        color: gradeCol,
-                        border: `1px solid ${gradeCol}55`,
-                        padding: '3px 9px',
-                        borderRadius: '999px',
-                        fontSize: '0.74rem',
-                        fontWeight: 900
-                      }}>
-                        {pick.grade || 'A+'} • {pick.conviction_score ?? 90}
-                      </span>
-                      {pick.personality && (
-                        <div style={{ fontSize: '0.7rem', color: tierColor, fontWeight: 700, marginTop: '3px' }}>
-                          {pick.personality.tier_label} ({pick.personality.adr_10d}% ADR)
-                        </div>
-                      )}
-                    </div>
+            {activeIdx && (
+              <>
+                {/* Visual Weekly Range Ruler */}
+                <div className="wp5-ruler-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '0.77rem' }}>
+                    <span>
+                      <strong style={{ color: '#fff' }}>{activeIdx.ticker}</strong> ({activeIdx.name}) • 20D Realized Vol <strong style={{ color: '#fbbf24' }}>{activeIdx.hv20_pct}%</strong>
+                    </span>
+                    <span style={{ color: '#94a3b8' }}>
+                      10W SMA <strong style={{ color: '#38bdf8' }}>${activeIdx.sma10w}</strong> • 40W SMA <strong style={{ color: '#a855f7' }}>${activeIdx.sma40w}</strong>
+                    </span>
                   </div>
 
-                  {/* Setup Badge + Multi-Engine Confluence Pills */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                    <span style={{ 
-                      padding: '2px 8px', 
-                      background: 'rgba(56, 189, 248, 0.16)', 
-                      color: '#38bdf8', 
-                      border: '1px solid rgba(56, 189, 248, 0.35)',
-                      borderRadius: '5px', 
-                      fontSize: '0.73rem', 
-                      fontWeight: '800' 
-                    }}>
-                      {pick.setup_type}
-                    </span>
-                    {(pick.confluence_engines || []).map(eng => (
-                      <span
-                        key={eng}
-                        style={{
-                          background: 'rgba(168,85,247,0.15)',
-                          color: '#d8b4fe',
-                          border: '1px solid rgba(168,85,247,0.32)',
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          fontSize: '0.66rem',
-                          fontWeight: 700
-                        }}
-                      >
-                        {eng}
-                      </span>
+                  {(() => {
+                    const lo = Math.min(activeIdx.lower_1s, activeIdx.s2);
+                    const hi = Math.max(activeIdx.upper_1s, activeIdx.r2);
+                    const leftEm = pctOnRuler(activeIdx.lower_1s, lo, hi);
+                    const rightEm = pctOnRuler(activeIdx.upper_1s, lo, hi);
+                    const cPos = pctOnRuler(activeIdx.close, lo, hi);
+                    const pPos = pctOnRuler(activeIdx.pivot, lo, hi);
+                    return (
+                      <div className="wp5-ruler-track">
+                        <div className="wp5-ruler-zone-em" style={{ left: `${leftEm}%`, width: `${Math.max(4, rightEm - leftEm)}%` }} />
+                        <div className="wp5-ruler-marker" style={{ left: `${pPos}%`, background: '#fbbf24' }} title={`Pivot $${activeIdx.pivot}`} />
+                        <div className="wp5-ruler-marker" style={{ left: `${cPos}%`, background: '#10b981', width: '6px' }} title={`Last Close $${activeIdx.close}`} />
+                      </div>
+                    );
+                  })()}
+
+                  <div className="wp5-levels-grid">
+                    {[
+                      ['S2 Support', activeIdx.s2, '#f43f5e'],
+                      ['Lower -1σ', activeIdx.lower_1s, '#fb7185'],
+                      ['S1 Support', activeIdx.s1, '#f59e0b'],
+                      ['Weekly Pivot', activeIdx.pivot, '#fbbf24'],
+                      ['Close', activeIdx.close, '#10b981'],
+                      ['R1 Resist', activeIdx.r1, '#38bdf8'],
+                      ['Upper +1σ', activeIdx.upper_1s, '#60a5fa'],
+                      ['R2 Target', activeIdx.r2, '#34d399'],
+                    ].map(([lbl, val, col]) => (
+                      <div key={lbl} className="wp5-level-chip">
+                        <div style={{ fontSize: '0.62rem', color: '#94a3b8', textTransform: 'uppercase' }}>{lbl}</div>
+                        <div style={{ fontSize: '0.86rem', fontWeight: 800, color: col }}>${val}</div>
+                      </div>
                     ))}
                   </div>
+                </div>
 
-                  {/* 30D Sparkline + Alpha & Guardian Strip */}
-                  <div style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '10px',
-                    background: 'rgba(2,6,23,0.48)',
-                    padding: '8px 10px',
-                    borderRadius: '8px',
-                    border: '1px solid rgba(148,163,184,0.1)'
-                  }}>
-                    <div>
-                      <div style={{ fontSize: '0.63rem', color: '#64748b', textTransform: 'uppercase', marginBottom: '2px' }}>
-                        30D Price + EMA10/21 + RS Line
-                      </div>
-                      <PlaybookSparkline spark={pick.sparkline} width={148} height={42} />
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '0.72rem', textAlign: 'right' }}>
-                      <span style={{ color: '#94a3b8' }}>
-                        30D Alpha: <strong style={{ color: (pick.alpha_30d || 0) >= 0 ? '#10b981' : '#f43f5e' }}>
-                          {(pick.alpha_30d || 0) >= 0 ? '+' : ''}{pick.alpha_30d ?? 0}%
-                        </strong>
-                      </span>
-                      <span style={{ color: '#94a3b8' }}>
-                        Dist 52W High: <strong style={{ color: '#e2e8f0' }}>{pick.dist_52w ?? 0}%</strong>
-                      </span>
-                      <span style={{ color: '#94a3b8' }}>
-                        Guardian: <strong style={{ color: '#60a5fa' }}>{pick.personality?.guardian_ma} ({pick.personality?.guardian_respect_score}%)</strong>
-                      </span>
-                    </div>
+                {/* Bull / Base / Bear Weekly Scenarios */}
+                <div className="wp5-scenarios-grid">
+                  <div className="wp5-scenario-card" style={{ borderLeft: '3px solid #10b981' }}>
+                    <div style={{ color: '#10b981', fontWeight: 800, marginBottom: '4px' }}>BULL CASE (Breakout / Squeeze)</div>
+                    {activeIdx.scenarios?.bull}
                   </div>
-
-                  {/* Execution Plan Grid */}
-                  <div style={{ 
-                    display: 'grid', 
-                    gridTemplateColumns: 'repeat(3, 1fr)', 
-                    gap: '8px', 
-                    background: 'rgba(0,0,0,0.32)', 
-                    padding: '10px', 
-                    borderRadius: '8px',
-                    border: '1px solid rgba(255,255,255,0.05)'
-                  }}>
-                    <div>
-                      <div style={{ fontSize: '0.66rem', color: '#94a3b8', textTransform: 'uppercase' }}>Entry Pivot</div>
-                      <div style={{ fontSize: '1.02rem', fontWeight: '800', color: '#38bdf8' }}>{pick.entry_price}</div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.66rem', color: '#94a3b8', textTransform: 'uppercase' }}>Stop Loss</div>
-                      <div style={{ fontSize: '1.02rem', fontWeight: '800', color: '#ef4444' }}>{pick.stop_loss}</div>
-                      <div style={{ fontSize: '0.65rem', color: '#f87171' }}>Risk: {pick.risk_pct}</div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.66rem', color: '#94a3b8', textTransform: 'uppercase' }}>Target</div>
-                      <div style={{ fontSize: '1.02rem', fontWeight: '800', color: '#10b981' }}>{pick.profit_target}</div>
-                      <div style={{ fontSize: '0.65rem', color: '#34d399' }}>R:R {pick.reward_risk}</div>
-                    </div>
+                  <div className="wp5-scenario-card" style={{ borderLeft: '3px solid #38bdf8' }}>
+                    <div style={{ color: '#38bdf8', fontWeight: 800, marginBottom: '4px' }}>BASE CASE (Range Mean-Reversion)</div>
+                    {activeIdx.scenarios?.base}
                   </div>
+                  <div className="wp5-scenario-card" style={{ borderLeft: '3px solid #ef4444' }}>
+                    <div style={{ color: '#ef4444', fontWeight: 800, marginBottom: '4px' }}>BEAR CASE (Downside Flush)</div>
+                    {activeIdx.scenarios?.bear}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
 
-                  {/* Strategic Reasoning */}
-                  <p style={{ margin: 0, fontSize: '0.79rem', color: '#cbd5e1', lineHeight: '1.45' }}>
-                    {pick.reasoning}
-                  </p>
+          {/* Macro Regime Allocation + #1 Weekly Spotlight Preview */}
+          <div className="wp5-bento-2">
+            <div className="wp5-card" style={{ borderLeft: `5px solid ${regime.regime_color}` }}>
+              <div className="wp5-section-head">
+                <h2><Activity size={17} color={regime.regime_color} /> Regime &amp; Exposure Allocator</h2>
+                <span style={{ fontSize: '1.15rem', fontWeight: 900, color: regime.regime_color }}>{regime.score_value} / 100</span>
+              </div>
+              <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#fff', marginBottom: '8px' }}>
+                {regime.recommended_exposure}
+              </div>
+              <div style={{ width: '100%', height: '8px', background: 'rgba(255,255,255,0.1)', borderRadius: '6px', overflow: 'hidden', display: 'flex', marginBottom: '10px' }}>
+                <div style={{ width: `${regime.exposure_percent}%`, background: regime.regime_color }} />
+                <div style={{ width: `${100 - regime.exposure_percent}%`, background: '#38bdf8', opacity: 0.7 }} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginBottom: '10px', fontSize: '0.75rem' }}>
+                <div style={{ background: 'rgba(2,6,23,0.55)', padding: '7px', borderRadius: '6px' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '0.64rem' }}>McClellan</div>
+                  <strong style={{ color: regime.mco_value >= 0 ? '#10b981' : '#f43f5e' }}>{regime.mco_value}</strong>
+                </div>
+                <div style={{ background: 'rgba(2,6,23,0.55)', padding: '7px', borderRadius: '6px' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '0.64rem' }}>&gt;50 / 200 SMA</div>
+                  <strong>{regime.breadth_above_50}% / {regime.breadth_above_200}%</strong>
+                </div>
+                <div style={{ background: 'rgba(2,6,23,0.55)', padding: '7px', borderRadius: '6px' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '0.64rem' }}>Max Risk / Trade</div>
+                  <strong style={{ color: '#fbbf24' }}>{regime.sizing_rules?.max_open_risk_bps || '35 bps'}</strong>
+                </div>
+              </div>
+              <p style={{ margin: 0, fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.45 }}>
+                {regime.actionable_takeaway} {playbook.market_summary?.text}
+              </p>
+            </div>
 
-                  {/* Footer: Stage + Copy Ticket */}
-                  <div style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginTop: 'auto',
-                    paddingTop: '6px',
-                    borderTop: '1px solid rgba(148,163,184,0.1)'
-                  }}>
-                    <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
-                      {pick.health?.stage || 'Stage 2'} • RSI <strong style={{ color: '#fff' }}>{pick.health?.rsi || 55}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => handleCopyBracketTicket(e, pick)}
-                      style={{
-                        background: copiedTicket === pick.ticker ? '#10b981' : 'rgba(56,189,248,0.14)',
-                        color: copiedTicket === pick.ticker ? '#022c22' : '#38bdf8',
-                        border: '1px solid rgba(56,189,248,0.35)',
-                        padding: '4px 10px',
-                        borderRadius: '6px',
-                        fontSize: '0.72rem',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px'
-                      }}
-                    >
-                      {copiedTicket === pick.ticker ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedTicket === pick.ticker ? 'Copied' : 'Bracket Ticket'}
+            {spotlight && (
+              <div className="wp5-card" style={{ borderLeft: `5px solid ${gradeColor(spotlight.grade)}` }}>
+                <div className="wp5-section-head">
+                  <h2><Zap size={17} color="#10b981" /> #1 Weekly-Candle Spotlight: {spotlight.ticker}</h2>
+                  <span style={{ background: `${gradeColor(spotlight.grade)}20`, color: gradeColor(spotlight.grade), border: `1px solid ${gradeColor(spotlight.grade)}55`, padding: '2px 9px', borderRadius: '999px', fontSize: '0.74rem', fontWeight: 900 }}>
+                    {spotlight.grade} • {spotlight.conviction_score}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: '6px' }}>
+                  {spotlight.name} • {spotlight.sector} • <strong style={{ color: '#fff' }}>${spotlight.close}</strong> ({spotlight.return_5d >= 0 ? '+' : ''}{spotlight.return_5d}% 1W)
+                </div>
+                <p style={{ margin: '0 0 10px 0', fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.45 }}>
+                  {spotlight.reasoning}
+                </p>
+                <div className="wp5-bracket-grid" style={{ marginBottom: '10px' }}>
+                  <div><span style={{ fontSize: '0.64rem', color: '#94a3b8' }}>ENTRY ZONE</span><div style={{ fontWeight: 800, color: '#38bdf8' }}>{spotlight.entry_price}</div></div>
+                  <div><span style={{ fontSize: '0.64rem', color: '#94a3b8' }}>STOP (-1.05x WATR8)</span><div style={{ fontWeight: 800, color: '#f43f5e' }}>{spotlight.stop_loss} ({spotlight.risk_pct})</div></div>
+                  <div><span style={{ fontSize: '0.64rem', color: '#94a3b8' }}>T1 (50% FRI HARVEST)</span><div style={{ fontWeight: 800, color: '#34d399' }}>{spotlight.t1_price} (+{spotlight.t1_pct}%)</div></div>
+                  <div><span style={{ fontSize: '0.64rem', color: '#94a3b8' }}>T2 (+1.40x WATR8)</span><div style={{ fontWeight: 800, color: '#10b981' }}>{spotlight.profit_target} (+{spotlight.t2_pct}%)</div></div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => onTickerClick && onTickerClick(spotlight.ticker)} className="wp5-btn">
+                    Open Deep Chart
+                  </button>
+                  <button type="button" onClick={() => setActiveTab('tradedesk')} className="wp5-btn wp5-btn-primary">
+                    Open Trade Desk &amp; Sizer <ArrowRight size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: TRADE DESK & INTERACTIVE PORTFOLIO SIZER                       */}
+      {/* ===================================================================== */}
+      {activeTab === 'tradedesk' && (
+        <>
+          {/* Live Interactive Risk & Share-Size Calculator */}
+          <div className="wp5-sizer-bar">
+            <div className="wp5-input-group">
+              <label htmlFor="wp5-acct">Account Size ($)</label>
+              <input
+                id="wp5-acct"
+                type="number"
+                min={5000}
+                step={5000}
+                value={accountSize}
+                onChange={(e) => setAccountSize(Math.max(1000, Number(e.target.value) || 0))}
+                className="wp5-input"
+              />
+            </div>
+            <div className="wp5-input-group">
+              <label htmlFor="wp5-risk">Base Risk / Trade (%)</label>
+              <input
+                id="wp5-risk"
+                type="number"
+                min={0.1}
+                max={5.0}
+                step={0.1}
+                value={baseRiskPct}
+                onChange={(e) => setBaseRiskPct(Math.max(0.1, Math.min(5.0, Number(e.target.value) || 0.5)))}
+                className="wp5-input"
+              />
+            </div>
+            <div className="wp5-input-group">
+              <label>Regime Sizing Override</label>
+              <button
+                type="button"
+                onClick={() => setApplyRegimeScale(v => !v)}
+                className="wp5-btn"
+                style={{
+                  justifyContent: 'center',
+                  borderColor: applyRegimeScale ? 'rgba(16,185,129,0.5)' : 'rgba(148,163,184,0.3)',
+                  color: applyRegimeScale ? '#34d399' : '#94a3b8',
+                }}
+              >
+                {applyRegimeScale ? `Active: ${regime.size_multiplier}x (${regime.regime_status})` : 'Off: Full 1.0x Risk'}
+              </button>
+            </div>
+            <div className="wp5-input-group">
+              <label>Effective Risk / Trade</label>
+              <div style={{ fontSize: '1.12rem', fontWeight: 900, color: '#34d399', padding: '5px 0' }}>
+                ${Math.round(effectiveRiskDollars).toLocaleString()} <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>({(baseRiskPct * regimeMult).toFixed(2)}% acct)</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Desk Sub-View & Controls */}
+          <div className="wp5-card">
+            <div className="wp5-section-head">
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {[
+                  { id: 'longs', label: `5D Weekly Longs (${focusList.length})` },
+                  { id: 'avoid', label: `Avoid / Distribution Traps (${avoidTraps.length})` },
+                  { id: 'extended', label: `Extended / Wait for Dip (${stocksThatRan.length})` },
+                ].map(m => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setDeskMode(m.id)}
+                    className={`wp5-tab-btn ${deskMode === m.id ? 'active' : ''}`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {deskMode === 'longs' && (
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="Filter ticker/sector..."
+                    value={searchQ}
+                    onChange={(e) => setSearchQ(e.target.value)}
+                    className="wp5-input"
+                    style={{ width: '150px' }}
+                  />
+                  <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="wp5-input" style={{ width: '135px' }}>
+                    <option value="conviction">Sort: Score</option>
+                    <option value="rs">Sort: RS Rank</option>
+                    <option value="ret1w">Sort: Deepest 1W Dip</option>
+                    <option value="rr">Sort: Reward:Risk</option>
+                  </select>
+                  <div style={{ display: 'inline-flex', gap: '4px' }}>
+                    <button type="button" onClick={() => setViewMode('cards')} className={`wp5-tab-btn ${viewMode === 'cards' ? 'active' : ''}`}>
+                      <LayoutGrid size={13} /> Cards
+                    </button>
+                    <button type="button" onClick={() => setViewMode('table')} className={`wp5-tab-btn ${viewMode === 'table' ? 'active' : ''}`}>
+                      <TableIcon size={13} /> Blotter
                     </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="glass-card" style={{ overflowX: 'auto', padding: '0.5rem' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid rgba(148,163,184,0.2)', color: '#94a3b8', textAlign: 'left', fontSize: '0.72rem', textTransform: 'uppercase' }}>
-                  <th style={{ padding: '10px 12px' }}>Ticker & Sector</th>
-                  <th style={{ padding: '10px 12px' }}>30D Price + RS Curve</th>
-                  <th style={{ padding: '10px 12px' }}>Setup & Confluence</th>
-                  <th style={{ padding: '10px 12px' }}>Conviction & RS</th>
-                  <th style={{ padding: '10px 12px' }}>Entry / Stop / Target</th>
-                  <th style={{ padding: '10px 12px' }}>Guardian & ADR</th>
-                  <th style={{ padding: '10px 12px', textAlign: 'right' }}>Ticket</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredFocus.map((pick) => (
-                  <tr
-                    key={pick.ticker}
-                    onClick={() => onTickerClick && onTickerClick(pick.ticker)}
-                    style={{ borderBottom: '1px solid rgba(148,163,184,0.08)', cursor: 'pointer' }}
-                  >
-                    <td style={{ padding: '10px 12px' }}>
-                      <div style={{ fontWeight: 900, color: '#fff', fontSize: '0.98rem' }}>
-                        {pick.ticker} <span style={{ color: '#38bdf8', fontSize: '0.84rem' }}>${pick.close?.toFixed(2)}</span>
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{pick.name} • {pick.sector}</div>
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <PlaybookSparkline spark={pick.sparkline} width={135} height={38} />
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <div style={{ color: '#38bdf8', fontWeight: 800, marginBottom: '3px' }}>{pick.setup_type}</div>
-                      <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                        {(pick.confluence_engines || []).map(e => (
-                          <span key={e} style={{ fontSize: '0.65rem', background: 'rgba(168,85,247,0.16)', color: '#d8b4fe', padding: '1px 5px', borderRadius: '4px' }}>
-                            {e}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <div style={{ color: '#10b981', fontWeight: 800 }}>{pick.grade} ({pick.conviction_score})</div>
-                      <div style={{ fontSize: '0.72rem', color: '#fbbf24' }}>
-                        RS {pick.rs_rating} • 30D α: {pick.alpha_30d >= 0 ? '+' : ''}{pick.alpha_30d}%
-                      </div>
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <div style={{ color: '#e2e8f0', fontWeight: 700 }}>
-                        E: <span style={{ color: '#38bdf8' }}>{pick.entry_price}</span> • S: <span style={{ color: '#f43f5e' }}>{pick.stop_loss}</span> • T: <span style={{ color: '#10b981' }}>{pick.profit_target}</span>
-                      </div>
-                      <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Risk {pick.risk_pct} • R:R {pick.reward_risk}</div>
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <div style={{ color: '#60a5fa', fontWeight: 700 }}>{pick.personality?.guardian_ma} ({pick.personality?.guardian_respect_score}%)</div>
-                      <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>10D ADR: {pick.personality?.adr_10d}%</div>
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        onClick={(e) => handleCopyBracketTicket(e, pick)}
-                        style={{
-                          background: 'rgba(56,189,248,0.15)',
-                          color: '#38bdf8',
-                          border: '1px solid rgba(56,189,248,0.35)',
-                          padding: '5px 10px',
-                          borderRadius: '6px',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {copiedTicket === pick.ticker ? 'Copied!' : 'Copy Ticket'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+              )}
+            </div>
 
-      {/* 6. Character Change & Sell Rule Watchlist */}
-      {characterWatch.length > 0 && (
-        <div className="glass-card" style={{ 
-          padding: '1.5rem', 
-          borderLeft: '5px solid #ef4444', 
-          background: 'linear-gradient(135deg, rgba(30,10,15,0.7) 0%, rgba(15,23,42,0.85) 100%)'
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '1rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <ShieldAlert size={22} color="#ef4444" />
-              <div>
-                <h3 style={{ margin: 0, color: '#f87171', fontSize: '1.18rem', fontWeight: '800' }}>
-                  Character Change & Distribution Watchlist ({characterWatch.length})
-                </h3>
-                <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-                  Ross Haber Sell Rule: Consecutive closes below 21-day SMA or Volatility Blowout. Avoid new buys; trim into strength.
+            {deskMode === 'longs' && (
+              <>
+                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
+                  {[
+                    { id: 'ALL', label: 'All Weekly Setups' },
+                    { id: 'GRADE_A', label: 'Grade A+/A' },
+                    { id: 'WASHOUT', label: 'Washout Bounce' },
+                    { id: 'RESET2W', label: '2-Week Reset' },
+                    { id: 'LOWERBB', label: 'Weekly Lower Band' },
+                    { id: 'HAMMER', label: 'Hammer Absorption' },
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFilterArch(f.id)}
+                      style={{
+                        background: filterArch === f.id ? '#38bdf8' : 'rgba(2,6,23,0.6)',
+                        color: filterArch === f.id ? '#0f172a' : '#94a3b8',
+                        border: '1px solid rgba(148,163,184,0.2)',
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {viewMode === 'cards' ? (
+                  <div className="wp5-cards-grid">
+                    {filteredFocus.map((pick, i) => {
+                      const pos = calcPosition(pick);
+                      const gc = gradeColor(pick.grade);
+                      const sb = pick.score_breakdown || {};
+                      return (
+                        <div key={pick.ticker} onClick={() => onTickerClick && onTickerClick(pick.ticker)} className="wp5-trade-card">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ color: '#64748b', fontWeight: 800, fontSize: '0.82rem' }}>#{i + 1}</span>
+                                <strong style={{ color: '#fff', fontSize: '1.22rem' }}>{pick.ticker}</strong>
+                                <span style={{ color: '#e2e8f0', fontWeight: 800 }}>${pick.close}</span>
+                                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: pick.return_5d >= 0 ? '#10b981' : '#f43f5e' }}>
+                                  {pick.return_5d >= 0 ? '+' : ''}{pick.return_5d}% 1W
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '2px' }}>{pick.name} • {pick.sector}</div>
+                            </div>
+
+                            <span style={{ background: `${gc}20`, color: gc, border: `1px solid ${gc}55`, padding: '3px 9px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 900 }}>
+                              {pick.grade} • {pick.conviction_score}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                            <span style={{ background: 'rgba(56,189,248,0.16)', color: '#38bdf8', border: '1px solid rgba(56,189,248,0.35)', padding: '2px 7px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: 800 }}>
+                              {pick.setup_type}
+                            </span>
+                            {(pick.confluence_engines || []).slice(0, 2).map(e => (
+                              <span key={e} style={{ background: 'rgba(168,85,247,0.15)', color: '#d8b4fe', padding: '2px 6px', borderRadius: '4px', fontSize: '0.64rem', fontWeight: 700 }}>{e}</span>
+                            ))}
+                            {pick.earnings_warning && (
+                              <span style={{ background: 'rgba(245,158,11,0.18)', color: '#fbbf24', padding: '2px 6px', borderRadius: '4px', fontSize: '0.64rem', fontWeight: 700 }}>
+                                {pick.earnings_warning}
+                              </span>
+                            )}
+                          </div>
+
+                          {sb.oversold_depth !== undefined && (
+                            <div className="wp5-pillar-row">
+                              {[
+                                ['Dip', sb.oversold_depth, 26],
+                                ['Vel', sb.weekly_velocity, 20],
+                                ['Trend', sb.trend_room, 22],
+                                ['Macro', sb.macro_timing, 16],
+                                ['RS', sb.archetype_rs, 16],
+                              ].map(([lbl, val, mx]) => (
+                                <div key={lbl} className="wp5-pillar-box">
+                                  <div style={{ fontSize: '0.57rem', color: '#64748b' }}>{lbl}</div>
+                                  <div style={{ fontSize: '0.67rem', fontWeight: 800 }}>{val}/{mx}</div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(2,6,23,0.48)', padding: '7px 9px', borderRadius: '8px' }}>
+                            <PlaybookSparkline spark={pick.sparkline} width={125} height={36} />
+                            <div style={{ textAlign: 'right', fontSize: '0.7rem', color: '#94a3b8' }}>
+                              <div>RS Rank: <strong style={{ color: '#fbbf24' }}>{pick.rs_rating}/99</strong></div>
+                              <div>8W ATR: <strong style={{ color: '#38bdf8' }}>{pick.watr_pct}%</strong> • RSI3W <strong style={{ color: '#e2e8f0' }}>{pick.rsi_3w}</strong></div>
+                              <div>52W High: <strong>-{pick.dist_52w}%</strong></div>
+                            </div>
+                          </div>
+
+                          {/* Bracket & Dynamic Share Sizer */}
+                          <div className="wp5-bracket-grid">
+                            <div><span style={{ fontSize: '0.6rem', color: '#94a3b8' }}>ENTRY ZONE</span><div style={{ fontWeight: 800, color: '#38bdf8' }}>{pick.entry_price}</div></div>
+                            <div><span style={{ fontSize: '0.6rem', color: '#94a3b8' }}>STOP (-1.05x WATR8)</span><div style={{ fontWeight: 800, color: '#f43f5e' }}>{pick.stop_loss} ({pick.risk_pct})</div></div>
+                            <div><span style={{ fontSize: '0.6rem', color: '#94a3b8' }}>T1 (50% HARVEST)</span><div style={{ fontWeight: 800, color: '#34d399' }}>{pick.t1_price} (+{pick.t1_pct}%)</div></div>
+                            <div><span style={{ fontSize: '0.6rem', color: '#94a3b8' }}>T2 ({pick.reward_risk})</span><div style={{ fontWeight: 800, color: '#10b981' }}>{pick.profit_target} (+{pick.t2_pct}%)</div></div>
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(16,185,129,0.09)', border: '1px solid rgba(16,185,129,0.28)', borderRadius: '7px', padding: '6px 9px', fontSize: '0.73rem' }}>
+                            <span>
+                              Size: <strong style={{ color: '#34d399' }}>{pos.shares} sh</strong> (${pos.posDollars.toLocaleString()} • {pos.pctEquity}%)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => handleCopyTicket(e, pick)}
+                              className="wp5-btn"
+                              style={{ padding: '4px 9px', fontSize: '0.69rem', borderColor: 'rgba(56,189,248,0.4)', color: copiedTicket === pick.ticker ? '#34d399' : '#38bdf8' }}
+                            >
+                              {copiedTicket === pick.ticker ? <Check size={11} /> : <Copy size={11} />}
+                              {copiedTicket === pick.ticker ? 'Copied' : 'Ticket'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="wp5-table-scroll">
+                    <table className="wp5-table">
+                      <thead>
+                        <tr>
+                          <th>Ticker &amp; Sector</th>
+                          <th>30D Trend</th>
+                          <th>Weekly Setup</th>
+                          <th>Tier / RS</th>
+                          <th>Entry / Stop / T1 / T2</th>
+                          <th>Share Size</th>
+                          <th style={{ textAlign: 'right' }}>Order</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredFocus.map(pick => {
+                          const pos = calcPosition(pick);
+                          return (
+                            <tr key={pick.ticker} onClick={() => onTickerClick && onTickerClick(pick.ticker)} style={{ cursor: 'pointer' }}>
+                              <td>
+                                <strong style={{ color: '#fff', fontSize: '0.9rem' }}>{pick.ticker}</strong> <span style={{ color: '#38bdf8' }}>${pick.close}</span>
+                                <div style={{ fontSize: '0.68rem', color: '#94a3b8' }}>{pick.sector}</div>
+                              </td>
+                              <td><div style={{ paddingRight: '8px' }}><PlaybookSparkline spark={pick.sparkline} width={88} height={28} /></div></td>
+                              <td>
+                                <div style={{ color: '#38bdf8', fontWeight: 700 }}>{pick.setup_type}</div>
+                                <div style={{ fontSize: '0.66rem', color: '#94a3b8' }}>1W: {pick.return_5d >= 0 ? '+' : ''}{pick.return_5d}% • WATR8: {pick.watr_pct}%</div>
+                              </td>
+                              <td>
+                                <div style={{ color: gradeColor(pick.grade), fontWeight: 800 }}>{pick.grade} ({pick.conviction_score})</div>
+                                <div style={{ fontSize: '0.67rem', color: '#fbbf24' }}>RS {pick.rs_rating}/99</div>
+                              </td>
+                              <td>
+                                <div>E {pick.entry_price} • S <span style={{ color: '#f43f5e' }}>{pick.stop_loss}</span></div>
+                                <div style={{ fontSize: '0.68rem', color: '#34d399' }}>T1 {pick.t1_price} • T2 {pick.profit_target}</div>
+                              </td>
+                              <td>
+                                <strong style={{ color: '#34d399' }}>{pos.shares} sh</strong>
+                                <div style={{ fontSize: '0.67rem', color: '#94a3b8' }}>${pos.posDollars.toLocaleString()} ({pos.pctEquity}%)</div>
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                <button type="button" onClick={(e) => handleCopyTicket(e, pick)} className="wp5-btn" style={{ padding: '4px 8px', fontSize: '0.68rem' }}>
+                                  {copiedTicket === pick.ticker ? 'Copied' : 'Ticket'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+
+            {deskMode === 'avoid' && (
+              <div className="wp5-cards-grid">
+                {avoidTraps.map(tr => (
+                  <div key={tr.ticker} onClick={() => onTickerClick && onTickerClick(tr.ticker)} className="wp5-trade-card" style={{ borderLeft: '4px solid #ef4444' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        <strong style={{ color: '#fff', fontSize: '1.15rem' }}>{tr.ticker}</strong> <span style={{ color: '#e2e8f0' }}>${tr.close}</span>
+                        <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>{tr.name} • {tr.sector}</div>
+                      </div>
+                      <span style={{ background: 'rgba(239,68,68,0.2)', color: '#fca5a5', padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800 }}>
+                        {tr.ret_1w >= 0 ? '+' : ''}{tr.ret_1w}% 1W
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#f87171' }}>{tr.trap_type}</div>
+                    <p style={{ margin: 0, fontSize: '0.75rem', color: '#cbd5e1', lineHeight: 1.4 }}>{tr.verdict}</p>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: '#94a3b8', borderTop: '1px solid rgba(148,163,184,0.12)', paddingTop: '6px' }}>
+                      <span>40W Resist: <strong style={{ color: '#f59e0b' }}>${tr.sma40w}</strong></span>
+                      <span>RS {tr.rs_rating}/99 • CMF8W {tr.cmf8w}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {deskMode === 'extended' && (
+              <div className="wp5-cards-grid">
+                {stocksThatRan.map(st => (
+                  <div key={st.ticker} onClick={() => onTickerClick && onTickerClick(st.ticker)} className="wp5-trade-card" style={{ borderLeft: '4px solid #f59e0b' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        <strong style={{ color: '#fff', fontSize: '1.1rem' }}>{st.ticker}</strong> <span style={{ color: '#94a3b8' }}>{st.price}</span>
+                        <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>{st.name} • {st.sector}</div>
+                      </div>
+                      <span style={{ color: '#10b981', fontWeight: 800 }}>{st.return} (1W)</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.75rem', color: '#cbd5e1' }}>{st.reason}</p>
+                    <div style={{ fontSize: '0.7rem', color: '#fbbf24' }}>RS Rank: {st.rs_rating}/99 • 1M α: {st.alpha_30d}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 3: 11-SECTOR DIVERGING FLOW HEATMAP                               */}
+      {/* ===================================================================== */}
+      {activeTab === 'sectors' && (
+        <div className="wp5-bento-2">
+          <div className="wp5-card">
+            <div className="wp5-section-head">
+              <h2><Layers size={18} color="#38bdf8" /> 11-GICS Diverging Money-Flow Chart</h2>
+              <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>CMF10*100 + CMF20*50 - 5D*1.5 (Click bar to inspect)</span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              {sectorAll.map(sec => {
+                const sc = sec.score || 0;
+                const widthPct = Math.min(48, (Math.abs(sc) / maxAbsFlow) * 48);
+                const isPos = sc >= 0;
+                const barLeft = isPos ? 50 : 50 - widthPct;
+                const barColor = isPos ? '#10b981' : '#f43f5e';
+                return (
+                  <div
+                    key={sec.ticker}
+                    onClick={() => setSelectedSectorEtf(sec.ticker)}
+                    className={`wp5-flow-row ${activeSector?.ticker === sec.ticker ? 'selected' : ''}`}
+                  >
+                    <div>
+                      <strong style={{ color: '#fff', fontSize: '0.84rem' }}>{sec.ticker}</strong>{' '}
+                      <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}>{sec.name}</span>
+                    </div>
+                    <div className="wp5-bar-axis">
+                      <div className="wp5-bar-center" />
+                      <div style={{ position: 'absolute', top: '2px', bottom: '2px', left: `${barLeft}%`, width: `${Math.max(2, widthPct)}%`, background: barColor, borderRadius: '4px' }} />
+                    </div>
+                    <div style={{ textAlign: 'right', fontWeight: 800, fontSize: '0.78rem', color: barColor }}>
+                      {sc >= 0 ? '+' : ''}{sc.toFixed(1)}
+                    </div>
+                    <div style={{ textAlign: 'right', fontSize: '0.72rem', color: sec.ret5 >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
+                      {sec.ret5 >= 0 ? '+' : ''}{sec.ret5}%
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {activeSector && (
+            <div className="wp5-card">
+              <div className="wp5-section-head">
+                <h2>
+                  {activeSector.ticker} — {activeSector.name}
+                </h2>
+                <span style={{
+                  background: activeSector.stance === 'OVERWEIGHT' ? 'rgba(16,185,129,0.18)' : activeSector.stance === 'UNDERWEIGHT' ? 'rgba(239,68,68,0.18)' : 'rgba(245,158,11,0.18)',
+                  color: activeSector.stance === 'OVERWEIGHT' ? '#34d399' : activeSector.stance === 'UNDERWEIGHT' ? '#fca5a5' : '#fbbf24',
+                  padding: '2px 9px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800,
+                }}>
+                  Rank #{activeSector.rank}/11 • {activeSector.stance}
                 </span>
               </div>
-            </div>
-            <span style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#fca5a5', border: '1px solid #ef4444', padding: '3px 10px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: 'bold' }}>
-              Capital Preservation Defense
-            </span>
-          </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.85rem' }}>
-            {characterWatch.map(item => (
-              <div 
-                key={item.ticker}
-                onClick={() => onTickerClick && onTickerClick(item.ticker)}
-                style={{ 
-                  background: 'rgba(15, 23, 42, 0.65)', 
-                  padding: '10px 14px', 
-                  borderRadius: '8px', 
-                  border: '1px solid rgba(239, 68, 68, 0.28)',
-                  cursor: 'pointer'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <strong style={{ color: '#fff', fontSize: '1.02rem' }}>{item.ticker}</strong>
-                    <span style={{ color: '#94a3b8', fontSize: '0.82rem' }}>{item.price}</span>
-                  </div>
-                  <span style={{ fontSize: '0.7rem', color: '#fca5a5', background: 'rgba(239, 68, 68, 0.25)', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
-                    {item.status}
-                  </span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginBottom: '1rem', fontSize: '0.75rem' }}>
+                <div style={{ background: 'rgba(2,6,23,0.6)', padding: '8px', borderRadius: '7px' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '0.63rem' }}>FLOW SCORE</div>
+                  <strong style={{ color: activeSector.score >= 0 ? '#10b981' : '#f43f5e', fontSize: '1rem' }}>{activeSector.score >= 0 ? '+' : ''}{activeSector.score}</strong>
                 </div>
-                <p style={{ margin: '0 0 6px 0', fontSize: '0.78rem', color: '#fca5a5', lineHeight: '1.35' }}>
-                  {item.signal}
-                </p>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#94a3b8', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '5px' }}>
-                  <span>Breached: <strong style={{ color: '#f87171' }}>{item.guardian_ma}</strong></span>
-                  <span>Action: <strong style={{ color: '#fbbf24' }}>{item.action}</strong></span>
+                <div style={{ background: 'rgba(2,6,23,0.6)', padding: '8px', borderRadius: '7px' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '0.63rem' }}>CMF 10D / 20D</div>
+                  <strong>{activeSector.cmf10 >= 0 ? '+' : ''}{activeSector.cmf10} / {activeSector.cmf20 >= 0 ? '+' : ''}{activeSector.cmf20}</strong>
+                </div>
+                <div style={{ background: 'rgba(2,6,23,0.6)', padding: '8px', borderRadius: '7px' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '0.63rem' }}>RRG COORDS</div>
+                  <strong style={{ color: '#38bdf8' }}>({activeSector.w_x}, {activeSector.w_y}) {activeSector.quadrant}</strong>
                 </div>
               </div>
-            ))}
-          </div>
+
+              <div style={{ marginBottom: '0.9rem' }}>
+                <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#10b981', marginBottom: '6px' }}>CONSTITUENT LEADERS (&gt; 21-SMA)</div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {(activeSector.top_leaders || []).map(l => (
+                    <button key={l.ticker} type="button" onClick={() => onTickerClick && onTickerClick(l.ticker)} className="wp5-btn" style={{ borderColor: 'rgba(16,185,129,0.4)', color: '#6ee7b7' }}>
+                      {l.ticker} ({l.return_5d >= 0 ? '+' : ''}{l.return_5d}%)
+                    </button>
+                  ))}
+                  {(!activeSector.top_leaders || activeSector.top_leaders.length === 0) && <span style={{ fontSize: '0.73rem', color: '#64748b' }}>None holding above 21-SMA</span>}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#f87171', marginBottom: '6px' }}>DISTRIBUTION DRAGS / LAGGARDS</div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {(activeSector.top_drags || []).map(d => (
+                    <button key={d.ticker} type="button" onClick={() => onTickerClick && onTickerClick(d.ticker)} className="wp5-btn" style={{ borderColor: 'rgba(239,68,68,0.4)', color: '#fca5a5' }}>
+                      {d.ticker} ({d.return_5d >= 0 ? '+' : ''}{d.return_5d}%)
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* 7. Stocks That Ran & Volatility Squeeze Watchlists */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem', marginBottom: '1rem' }}>
-        {/* Stocks That Ran */}
-        <div className="glass-card" style={{ padding: '1.35rem', borderLeft: '4px solid #10b981', background: 'rgba(15,23,42,0.75)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-            <h3 style={{ margin: 0, color: '#10b981', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.05rem' }}>
-              <TrendingUp size={18} /> Stocks That Ran (Top 5-Day Momentum)
-            </h3>
-            <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Wait for 10/21-EMA Pullback</span>
-          </div>
-          {stocksThatRan.map(s => (
-            <div 
-              key={s.ticker} 
-              onClick={() => onTickerClick && onTickerClick(s.ticker)}
-              style={{ 
-                display: 'flex', 
-                justifyContent: 'space-between', 
-                alignItems: 'center',
-                borderBottom: '1px solid rgba(255,255,255,0.06)', 
-                padding: '0.6rem 0',
-                cursor: 'pointer'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <strong style={{ color: '#fff', fontSize: '0.92rem' }}>{s.ticker}</strong>
-                <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>{s.price}</span>
-                {s.rs_rating && (
-                  <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: 700 }}>RS {s.rs_rating}</span>
-                )}
-              </div>
-              <span style={{ color: '#10b981', fontWeight: 'bold', fontSize: '0.88rem' }}>{s.return}</span>
+      {/* ===================================================================== */}
+      {/* TAB 4: CATALYSTS & MON-FRI PROTOCOL                                   */}
+      {/* ===================================================================== */}
+      {activeTab === 'catalysts' && (
+        <>
+          <div className="wp5-card">
+            <div className="wp5-section-head">
+              <h2><Compass size={18} color="#38bdf8" /> Monday–Friday Desk Execution Protocol</h2>
+              <span style={{ fontSize: '0.74rem', color: regime.regime_color, fontWeight: 700 }}>Calibrated to {regime.regime_status} Regime</span>
             </div>
-          ))}
-        </div>
-
-        {/* About to Fly (Squeeze) */}
-        <div className="glass-card" style={{ padding: '1.35rem', borderLeft: '4px solid #f59e0b', background: 'rgba(15,23,42,0.75)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-            <h3 style={{ margin: 0, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '1.05rem' }}>
-              <ActivitySquare size={18} /> About to Fly (Squeeze Near 52W High)
-            </h3>
-            <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Coiling Energy</span>
+            <div className="wp5-protocol-grid">
+              {protocol.map(p => (
+                <div key={p.day} className="wp5-day-card">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '5px' }}>
+                    <span style={{ background: 'rgba(56,189,248,0.2)', color: '#38bdf8', padding: '2px 7px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 900 }}>{p.day}</span>
+                    <strong style={{ color: '#fff', fontSize: '0.8rem' }}>{p.title}</strong>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.74rem', color: '#cbd5e1', lineHeight: 1.45 }}>{p.focus}</p>
+                </div>
+              ))}
+            </div>
           </div>
-          {aboutToFly.map(s => (
-            <div 
-              key={s.ticker} 
-              onClick={() => onTickerClick && onTickerClick(s.ticker)}
-              style={{ 
-                display: 'flex', 
-                justifyContent: 'space-between', 
-                alignItems: 'center',
-                borderBottom: '1px solid rgba(255,255,255,0.06)', 
-                padding: '0.6rem 0',
-                cursor: 'pointer'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <strong style={{ color: '#fff', fontSize: '0.92rem' }}>{s.ticker}</strong>
-                <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>{s.price}</span>
-                {s.rs_rating && (
-                  <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: 700 }}>RS {s.rs_rating}</span>
-                )}
+
+          <div className="wp5-card">
+            <div className="wp5-section-head">
+              <h2><Calendar size={18} color="#fbbf24" /> Upcoming Earnings Catalyst Radar ({earnRows.length})</h2>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button type="button" onClick={() => setEarnWindow('imminent')} className={`wp5-tab-btn ${earnWindow === 'imminent' ? 'active' : ''}`}>
+                  Next 18 Days ({earningsCal.imminent_count ?? 0})
+                </button>
+                <button type="button" onClick={() => setEarnWindow('all')} className={`wp5-tab-btn ${earnWindow === 'all' ? 'active' : ''}`}>
+                  All Tracked ({earningsCal.total_tracked ?? 0})
+                </button>
               </div>
-              <span style={{ color: '#f59e0b', fontWeight: 'bold', fontSize: '0.84rem' }}>
-                {s.dist_ath} from ATH
+            </div>
+
+            <div className="wp5-table-scroll">
+              <table className="wp5-table">
+                <thead>
+                  <tr>
+                    <th>Date / Timing</th>
+                    <th>Ticker &amp; Sector</th>
+                    <th>PEDP Score</th>
+                    <th>5D Pre-Run</th>
+                    <th>Setup State &amp; AI Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {earnRows.map(ev => (
+                    <tr key={`${ev.ticker}-${ev.next_earnings_date}`} onClick={() => onTickerClick && onTickerClick(ev.ticker)} style={{ cursor: 'pointer' }}>
+                      <td>
+                        <strong style={{ color: '#fff' }}>{ev.next_earnings_date}</strong>
+                        <div style={{ fontSize: '0.67rem', color: '#fbbf24' }}>{ev.earnings_timing} ({ev.days_away >= 0 ? `in ${ev.days_away}D` : `${Math.abs(ev.days_away)}D ago`})</div>
+                      </td>
+                      <td>
+                        <strong style={{ color: '#38bdf8' }}>{ev.ticker}</strong> {ev.current_price ? <span style={{ color: '#94a3b8' }}>${ev.current_price}</span> : null}
+                        <div style={{ fontSize: '0.67rem', color: '#94a3b8' }}>{ev.sector}</div>
+                      </td>
+                      <td>
+                        <span style={{ color: ev.setup_tier === 'A+' ? '#10b981' : '#38bdf8', fontWeight: 800 }}>
+                          {ev.setup_tier || '—'} ({ev.pedp_score ?? '—'})
+                        </span>
+                      </td>
+                      <td style={{ color: (ev.return_5d_pct || 0) >= 0 ? '#10b981' : '#f43f5e', fontWeight: 700 }}>
+                        {ev.return_5d_pct !== undefined && ev.return_5d_pct !== null ? `${ev.return_5d_pct >= 0 ? '+' : ''}${ev.return_5d_pct}%` : '—'}
+                      </td>
+                      <td style={{ fontSize: '0.71rem', color: '#cbd5e1', maxWidth: '380px' }}>
+                        <strong style={{ color: '#e2e8f0' }}>{ev.runup_badge || ev.runup_state}</strong> — {ev.action_verdict}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 5: WALK-FORWARD OUT-OF-SAMPLE PROOF                               */}
+      {/* ===================================================================== */}
+      {activeTab === 'proof' && proof && (
+        <>
+          <div className="wp5-card">
+            <div className="wp5-section-head">
+              <h2><Award size={18} color="#10b981" /> Walk-Forward Certification — Weekly Playbook 5.0 (2023–2026)</h2>
+              <span style={{ fontSize: '0.74rem', color: '#34d399', fontWeight: 800 }}>
+                {proof.gates_passed_count}/{proof.gates_total_count} GATES PASSED • {proof.dataset?.total_weekly_signals?.toLocaleString()} Mon→Fri Weekly Signals
               </span>
             </div>
-          ))}
-        </div>
-      </div>
 
+            <div className="wp5-table-scroll" style={{ marginBottom: '1rem' }}>
+              <table className="wp5-table">
+                <thead>
+                  <tr>
+                    <th>OOS Tier (2025–2026)</th>
+                    <th>N</th>
+                    <th>5D Win Rate</th>
+                    <th>Profit Factor</th>
+                    <th>Avg R</th>
+                    <th>Avg 5D Return</th>
+                    <th>5D α vs SPY</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {['A+', 'A', 'B', 'WATCH'].map(t => {
+                    const r = proof.oos_tiers_5d?.[t] || {};
+                    return (
+                      <tr key={t}>
+                        <td style={{ fontWeight: 900, color: gradeColor(t) }}>{t}</td>
+                        <td>{r.n}</td>
+                        <td style={{ fontWeight: 800, color: t === 'A+' ? '#10b981' : '#e2e8f0' }}>{r.win_rate}%</td>
+                        <td style={{ fontWeight: 800 }}>{r.profit_factor}</td>
+                        <td style={{ color: (r.avg_r || 0) >= 0 ? '#10b981' : '#f43f5e' }}>{r.avg_r >= 0 ? '+' : ''}{r.avg_r}R</td>
+                        <td>{r.avg_ret >= 0 ? '+' : ''}{r.avg_ret}%</td>
+                        <td style={{ color: (r.avg_alpha || 0) >= 0 ? '#38bdf8' : '#f43f5e' }}>{r.avg_alpha >= 0 ? '+' : ''}{r.avg_alpha}%</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="wp5-table-scroll" style={{ marginBottom: '1rem' }}>
+              <table className="wp5-table">
+                <thead>
+                  <tr>
+                    <th>Annual Focus List A+/A &amp; Benchmarks</th>
+                    <th>Sample</th>
+                    <th>Win Rate / Contained</th>
+                    <th>Profit Factor / Spread</th>
+                    <th>Avg α / Risk Metric</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {['2023', '2024', '2025', '2026'].map(yr => {
+                    const y = proof.yearly_focus_list?.[yr] || {};
+                    return (
+                      <tr key={yr}>
+                        <td style={{ fontWeight: 800 }}>{yr} ({Number(yr) <= 2024 ? 'TRAIN' : 'OOS'})</td>
+                        <td>N={y.n}</td>
+                        <td>WR {y.win_rate}%</td>
+                        <td style={{ color: '#10b981', fontWeight: 800 }}>PF {y.profit_factor}</td>
+                        <td style={{ color: '#38bdf8' }}>α {y.avg_alpha >= 0 ? '+' : ''}{y.avg_alpha}%</td>
+                      </tr>
+                    );
+                  })}
+                  <tr>
+                    <td style={{ color: '#f43f5e', fontWeight: 700 }}>Baseline v3.0 (OOS 5D)</td>
+                    <td>N=1,164</td>
+                    <td>WR 42.2%</td>
+                    <td style={{ color: '#f43f5e' }}>PF 1.05</td>
+                    <td style={{ color: '#f43f5e' }}>α -0.08% (48.2% stopped)</td>
+                  </tr>
+                  <tr>
+                    <td style={{ color: '#34d399', fontWeight: 700 }}>Index ±1σ Expected Move OOS</td>
+                    <td>202 wks</td>
+                    <td>SPY {proof.index_em_calibration?.SPY?.oos_pct}% • QQQ {proof.index_em_calibration?.QQQ?.oos_pct}%</td>
+                    <td>IWM {proof.index_em_calibration?.IWM?.oos_pct}% • DIA {proof.index_em_calibration?.DIA?.oos_pct}%</td>
+                    <td style={{ color: '#94a3b8' }}>Gaussian 1σ Theory: 68.3%</td>
+                  </tr>
+                  <tr>
+                    <td style={{ color: '#34d399', fontWeight: 700 }}>Regime Alloc &amp; Avoid Trap OOS</td>
+                    <td>201 wks</td>
+                    <td>Avoid Trap α: {proof.avoid_trap_proof?.OOS?.avg_alpha}%</td>
+                    <td style={{ color: '#34d399' }}>MaxDD {proof.regime_allocator_proof?.regime_scaled?.max_dd_pct}% vs {proof.regime_allocator_proof?.always_100pct?.max_dd_pct}%</td>
+                    <td style={{ color: '#34d399' }}>Sharpe {proof.regime_allocator_proof?.regime_scaled?.sharpe} / Calmar {proof.regime_allocator_proof?.regime_scaled?.calmar}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '8px' }}>
+              {(proof.gates || []).map(g => (
+                <div key={g.name} style={{ background: 'rgba(2,6,23,0.65)', border: `1px solid ${g.passed ? 'rgba(16,185,129,0.35)' : 'rgba(239,68,68,0.4)'}`, borderRadius: '8px', padding: '9px 11px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                    <strong style={{ fontSize: '0.76rem', color: '#fff' }}>{g.name}</strong>
+                    <span style={{ color: g.passed ? '#10b981' : '#f43f5e', fontWeight: 900, fontSize: '0.72rem' }}>{g.passed ? 'PASS' : 'FAIL'}</span>
+                  </div>
+                  <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>{g.detail}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 };

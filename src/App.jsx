@@ -1700,8 +1700,8 @@ function App() {
           />
         ) : (
           <div className="glass-card" style={{ padding: '3rem', textAlign: 'center', marginTop: '2rem' }}>
-            <h3 style={{ color: '#fff', fontSize: '1.4rem', margin: '0 0 0.5rem' }}>Loading Weekly Playbook 2.0...</h3>
-            <p style={{ color: '#94a3b8' }}>Synthesizing macro regime, sector rotation, and Ross Haber stock personality models.</p>
+            <h3 style={{ color: '#fff', fontSize: '1.4rem', margin: '0 0 0.5rem' }}>Loading Weekly Playbook 5.0 Command Deck...</h3>
+            <p style={{ color: '#94a3b8' }}>Synthesizing Weekly-Candle setups, Index Battle Map, and 11-GICS money flow.</p>
           </div>
         )
       )}

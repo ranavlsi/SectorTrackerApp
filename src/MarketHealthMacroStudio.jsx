@@ -1,9 +1,16 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Camera, Info, RefreshCw, Activity, Layers,
-  Sliders, TrendingUp, BarChart2, RotateCcw
+  Sliders, TrendingUp, BarChart2, RotateCcw,
+  AlertTriangle, ShieldAlert, Compass, Zap, ChevronDown, ChevronUp
 } from 'lucide-react';
 import SectorFlowTopBottomPredictor from './SectorFlowTopBottomPredictor';
+import {
+  fmtOrdinal,
+  buildBreadthIntelligence,
+  buildVolCreditIntelligence,
+  buildMacroLabIntelligence,
+} from './utils/marketHealthIntel';
 import './MarketHealthMacroStudio.css';
 
 const MACRO_Q_META = {
@@ -140,6 +147,211 @@ const shortHealthTag = (score) => {
   return 'Extreme Washout';
 };
 
+const TONE_COLORS = {
+  emerald: '#00E676',
+  crimson: '#ff5c85',
+  amber: '#fbbf24',
+  cyan: '#38bdf8',
+  slate: '#94a3b8',
+};
+
+function IntelDeck({ domainLabel, intel, onTickerClick, collapsible = false, defaultOpen = true }) {
+  const [open, setOpen] = useState(defaultOpen);
+  if (!intel) return null;
+
+  const { headline, internalsStrip, warnings = [], signals = [], contrarian } = intel;
+
+  return (
+    <div className="mhm-intel-wrap">
+      <div className="mhm-intel-header">
+        <div className="mhm-intel-title-row">
+          <span className="mhm-intel-domain">
+            <Zap size={12} style={{ color: headline?.color || '#38bdf8' }} />
+            {domainLabel}
+          </span>
+          {headline?.badge && (
+            <span
+              className="mhm-intel-badge"
+              style={{
+                color: headline.color || '#38bdf8',
+                background: `${headline.color || '#38bdf8'}18`,
+                border: `1px solid ${headline.color || '#38bdf8'}55`,
+              }}
+            >
+              {headline.badge}
+            </span>
+          )}
+        </div>
+        {collapsible && (
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="mhm-btn"
+            style={{ fontSize: 9.5 }}
+          >
+            {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+            {open ? 'Hide Brief' : 'Show Brief'}
+          </button>
+        )}
+      </div>
+
+      {headline?.summary && (
+        <div className="mhm-intel-summary">{headline.summary}</div>
+      )}
+
+      {open && (
+        <>
+          {Array.isArray(internalsStrip) && internalsStrip.length > 0 && (
+            <div className="mhm-internals-strip">
+              {internalsStrip.map((item) => (
+                <div key={item.label} className="mhm-internal-pill">
+                  <span className="mhm-internal-lbl">{item.label}</span>
+                  <span className="mhm-internal-val" style={{ color: TONE_COLORS[item.tone] || '#e2e8f0' }}>
+                    {item.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mhm-intel-grid">
+            {/* 1. Active Warnings & Risk Flags */}
+            <div className="mhm-intel-card warnings">
+              <div className="mhm-intel-card-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#ff5c85' }}>
+                  <ShieldAlert size={12} /> ACTIVE WARNINGS &amp; RISK FLAGS
+                </span>
+                <span style={{ fontSize: 9, color: '#94a3b8' }}>
+                  {warnings.filter((w) => w.severity !== 'CLEAR').length} ACTIVE
+                </span>
+              </div>
+              {warnings.map((w, idx) => (
+                <div key={`${w.title}-${idx}`} className="mhm-intel-item">
+                  <div className="mhm-intel-item-top">
+                    <span className="mhm-intel-item-title">
+                      <span className={`mhm-sev-pill ${String(w.severity || 'warning').toLowerCase()}`}>
+                        {w.severity}
+                      </span>
+                      {w.title}
+                    </span>
+                    <span className="mhm-intel-metric">{w.metric}</span>
+                  </div>
+                  <div className="mhm-intel-detail">{w.detail}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* 2. Buy / Sell Signals (+1Y Empirical SPY Edge) */}
+            <div className="mhm-intel-card signals">
+              <div className="mhm-intel-card-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#00E676' }}>
+                  <TrendingUp size={12} /> BUY / SELL TRIGGERS (+1Y EDGE)
+                </span>
+                <span style={{ fontSize: 9, color: '#94a3b8' }}>LIVE RULES</span>
+              </div>
+              {signals.map((sig, idx) => (
+                <div key={`${sig.name}-${idx}`} className="mhm-intel-item">
+                  <div className="mhm-intel-item-top">
+                    <span className="mhm-intel-item-title">
+                      <span className={`mhm-sev-pill ${String(sig.action || 'neutral').toLowerCase()}`}>
+                        {sig.action}
+                      </span>
+                      {sig.name}
+                    </span>
+                    <span className="mhm-intel-metric">{sig.reading}</span>
+                  </div>
+                  <div className="mhm-intel-detail">{sig.rule}</div>
+                  {sig.edgeText && <div className="mhm-edge-strip">{sig.edgeText}</div>}
+                </div>
+              ))}
+            </div>
+
+            {/* 3. Contrarian View & Positioning Playbook */}
+            {contrarian && (
+              <div className="mhm-intel-card contrarian">
+                <div className="mhm-intel-card-head">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#c084fc' }}>
+                    <Compass size={12} /> CONTRARIAN VIEW &amp; PLAYBOOK
+                  </span>
+                  <span className="mhm-action-badge" style={{ color: contrarian.color }}>
+                    {contrarian.score}/100
+                  </span>
+                </div>
+
+                <div className="mhm-contra-meter">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'JetBrains Mono, monospace', fontSize: 9 }}>
+                    <span style={{ color: '#ff5c85' }}>CROWDED BULL</span>
+                    <strong style={{ color: contrarian.color }}>{contrarian.label}</strong>
+                    <span style={{ color: '#00E676' }}>WASHOUT BUY</span>
+                  </div>
+                  <div className="mhm-contra-track">
+                    <div
+                      className="mhm-contra-marker"
+                      style={{ left: `${Math.min(97, Math.max(3, Number(contrarian.score ?? 50)))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="mhm-intel-detail" style={{ color: '#cbd5e1' }}>
+                  {contrarian.thesis}
+                </div>
+
+                {contrarian.edgeText && (
+                  <div className="mhm-edge-strip" style={{ borderColor: 'rgba(192,132,252,0.35)', background: 'rgba(192,132,252,0.09)' }}>
+                    {contrarian.edgeText}
+                  </div>
+                )}
+
+                {Array.isArray(contrarian.stretchedList) && contrarian.stretchedList.length > 0 && (
+                  <div className="mhm-stretch-row">
+                    {contrarian.stretchedList.map((st) => (
+                      <div key={st.label} className="mhm-stretch-chip">
+                        <span style={{ color: '#cbd5e1', fontWeight: 700 }}>{st.label}</span>
+                        <span style={{ color: st.chg20 >= 0 ? '#00E676' : '#ff5c85', fontWeight: 800 }}>
+                          {st.chg20 >= 0 ? `+${st.chg20.toFixed(1)}%` : `${st.chg20.toFixed(1)}%`}
+                        </span>
+                        <span style={{ color: st.dir === 'NORMAL' ? '#64748b' : '#fbbf24', fontSize: 8 }}>
+                          {st.dir}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mhm-contra-rules">
+                  <div>
+                    <strong style={{ color: '#00E676' }}>Confirm: </strong>
+                    {contrarian.confirmTrigger}
+                  </div>
+                  <div>
+                    <strong style={{ color: '#ff5c85' }}>Invalidate: </strong>
+                    {contrarian.invalidateTrigger}
+                  </div>
+                </div>
+
+                {Array.isArray(contrarian.tickers) && contrarian.tickers.length > 0 && (
+                  <div className="mhm-ticker-row">
+                    {contrarian.tickers.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => onTickerClick && onTickerClick(t)}
+                        className="mhm-tkr-pill"
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function MarketHealthMacroStudio({
   healthData,
   macroData,
@@ -172,6 +384,7 @@ export default function MarketHealthMacroStudio({
   const [simYieldShift, setSimYieldShift] = useState(0);
   const [simOilShift, setSimOilShift] = useState(0);
   const [simDollarShift, setSimDollarShift] = useState(0);
+  const [activePreset, setActivePreset] = useState(null);
 
   // Live refresh & Auto 5m polling
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -356,6 +569,19 @@ export default function MarketHealthMacroStudio({
   const currentScenario = useMemo(
     () => scenarios.find((s) => s.driver.toLowerCase() === selectedDriver.toLowerCase()) || scenarios[0],
     [scenarios, selectedDriver],
+  );
+
+  const breadthIntel = useMemo(
+    () => buildBreadthIntelligence(curr, allHist),
+    [curr, allHist],
+  );
+  const volCreditIntel = useMemo(
+    () => buildVolCreditIntelligence(curr, allHist),
+    [curr, allHist],
+  );
+  const macroLabIntel = useMemo(
+    () => buildMacroLabIntelligence(macroData, curr, allHist),
+    [macroData, curr, allHist],
   );
 
   // =========================================================================
@@ -1148,6 +1374,8 @@ export default function MarketHealthMacroStudio({
           colorscale: [[0, '#be123c'], [0.25, '#fb7185'], [0.5, '#0f172a'], [0.75, '#34d399'], [1, '#047857']],
           colorbar: {
             title: { text: 'Corr ρ', side: 'top', font: { size: 9.5, color: '#fbbf24', family: 'JetBrains Mono, monospace' } },
+            tickvals: [-1, -0.5, 0, 0.5, 1],
+            ticktext: ['-1.0', '-0.5', '0.0', '+0.5', '+1.0'],
             tickfont: { size: 9, color: '#94a3b8' },
             len: 0.84,
             thickness: 12,
@@ -1186,12 +1414,12 @@ export default function MarketHealthMacroStudio({
   };
 
   const applyPreset = (type) => {
-    if (type === 'reflation_boom') { setSimYieldShift(35); setSimOilShift(15); setSimDollarShift(1); }
-    else if (type === 'rate_cut') { setSimYieldShift(-30); setSimOilShift(-5); setSimDollarShift(-2); }
-    else if (type === 'deflation_shock') { setSimYieldShift(-30); setSimOilShift(-15); setSimDollarShift(1.5); }
-    else if (type === 'oil_shock') { setSimYieldShift(25); setSimOilShift(20); setSimDollarShift(1.5); }
-    else if (type === 'dollar_squeeze') { setSimYieldShift(-10); setSimOilShift(-12); setSimDollarShift(4); }
-    else { setSimYieldShift(0); setSimOilShift(0); setSimDollarShift(0); }
+    if (type === 'reflation_boom') { setSimYieldShift(35); setSimOilShift(15); setSimDollarShift(1); setActivePreset(type); }
+    else if (type === 'rate_cut') { setSimYieldShift(-30); setSimOilShift(-5); setSimDollarShift(-2); setActivePreset(type); }
+    else if (type === 'deflation_shock') { setSimYieldShift(-30); setSimOilShift(-15); setSimDollarShift(1.5); setActivePreset(type); }
+    else if (type === 'oil_shock') { setSimYieldShift(25); setSimOilShift(20); setSimDollarShift(1.5); setActivePreset(type); }
+    else if (type === 'dollar_squeeze') { setSimYieldShift(-10); setSimOilShift(-12); setSimDollarShift(4); setActivePreset(type); }
+    else { setSimYieldShift(0); setSimOilShift(0); setSimDollarShift(0); setActivePreset(null); }
   };
 
   const toggleSort = (col) => {
@@ -1510,7 +1738,7 @@ export default function MarketHealthMacroStudio({
               {Number(cycleVerdict?.bottom_score ?? 0).toFixed(1)} / 100
             </span>
             <span className="mhm-tile-sub">
-              {p50y.bottom_score ?? '—'}th 50Y% · ZBT {zbtVal.toFixed(1)}%
+              {p50y.bottom_score != null ? fmtOrdinal(p50y.bottom_score) : '—'} 50Y% · ZBT {zbtVal.toFixed(1)}%
             </span>
           </div>
 
@@ -1520,7 +1748,7 @@ export default function MarketHealthMacroStudio({
               {Number(cycleVerdict?.top_score ?? 0).toFixed(1)} / 100
             </span>
             <span className="mhm-tile-sub">
-              {p50y.top_score ?? '—'}th 50Y% · YC {fmtSigned(cycleVerdict?.yc ?? 0, 2, '%')}
+              {p50y.top_score != null ? fmtOrdinal(p50y.top_score) : '—'} 50Y% · YC {fmtSigned(cycleVerdict?.yc ?? 0, 2, '%')}
             </span>
           </div>
 
@@ -1530,7 +1758,7 @@ export default function MarketHealthMacroStudio({
               VIX {Number(cycleVerdict?.vol_50y ?? vixVal).toFixed(1)} ({p50y.vol_50y ?? '—'}%)
             </span>
             <span className="mhm-tile-sub">
-              {fmtSigned(cycleVerdict?.vol_z ?? 0, 2, 'σ')} · {p50y.vol_z ?? '—'}th 50Y%
+              {fmtSigned(cycleVerdict?.vol_z ?? 0, 2, 'σ')} · {p50y.vol_z != null ? fmtOrdinal(p50y.vol_z) : '—'} 50Y%
             </span>
           </div>
 
@@ -1657,9 +1885,12 @@ export default function MarketHealthMacroStudio({
             {viewMode === 'breadth' && (
               <>
                 <span><strong style={{ color: '#00E676' }}>EMERALD/CRIMSON</strong> MCO · New Highs/Lows</span>
-                <span><strong style={{ color: '#00F0FF' }}>CYAN</strong> % &gt;50 SMA · 10D NH-NL MA</span>
-                <span><strong style={{ color: '#fbbf24' }}>GOLD</strong> Zweig 10D · SMH/SPY</span>
-                <span><strong style={{ color: '#c084fc' }}>VIOLET</strong> QQQ/SPY</span>
+                <span><strong style={{ color: '#00F0FF' }}>CYAN</strong> &gt;50 SMA · 10D NH-NL MA</span>
+                <span><strong style={{ color: '#38bdf8' }}>BLUE</strong> &gt;20 SMA · RSP/SPY</span>
+                <span><strong style={{ color: '#94a3b8' }}>SLATE</strong> &gt;200 SMA</span>
+                <span><strong style={{ color: '#fbbf24' }}>GOLD</strong> Zweig 10D · SMH/SPY · XLK/XLU</span>
+                <span><strong style={{ color: '#c084fc' }}>VIOLET</strong> QQQ/SPY · XLY/XLP</span>
+                <span><strong style={{ color: '#00E676' }}>▲ BUY</strong> / <strong style={{ color: '#ff3366' }}>▼ SELL</strong> MCO Pivots</span>
               </>
             )}
             {viewMode === 'vol_credit' && (
@@ -1667,12 +1898,22 @@ export default function MarketHealthMacroStudio({
                 <span><strong style={{ color: '#ff3366' }}>CRIMSON</strong> VIX · Credit Z &lt;-1.5σ</span>
                 <span><strong style={{ color: '#38bdf8' }}>BLUE</strong> VIX3M · 3M T-Bill</span>
                 <span><strong style={{ color: '#fbbf24' }}>GOLD</strong> 2σ BB · HYG/IEF · 10Y</span>
-                <span><strong style={{ color: '#c084fc' }}>VIOLET</strong> MOVE</span>
+                <span><strong style={{ color: '#c084fc' }}>VIOLET</strong> MOVE Rate Vol</span>
+                <span><strong style={{ color: '#00E676' }}>EMERALD</strong> HYG Z &gt;0 · COT Spec</span>
                 <span><strong style={{ color: '#00F0FF' }}>CYAN</strong> USD/JPY Carry</span>
               </>
             )}
           </div>
         </div>
+      )}
+
+      {/* BREADTH SIGNAL INTELLIGENCE DECK */}
+      {viewMode === 'breadth' && (
+        <IntelDeck
+          domainLabel="BREADTH SIGNAL INTELLIGENCE"
+          intel={breadthIntel}
+          onTickerClick={onTickerClick}
+        />
       )}
 
       {/* 4x1 INSTITUTIONAL ACTION DECK BELOW COMMAND CANVAS */}
@@ -1813,30 +2054,38 @@ export default function MarketHealthMacroStudio({
         </div>
       )}
 
-      {/* 1Y PERCENTILE RANK STRIP BELOW VOL & CREDIT */}
+      {/* 1Y PERCENTILE RANK STRIP + SIGNAL INTELLIGENCE BELOW VOL & CREDIT */}
       {viewMode === 'vol_credit' && (
-        <div className="mhm-pct-strip">
-          {[
-            { label: 'SCORE 1Y%', val: pct1y.score ?? 50, col: '#00F0FF' },
-            { label: 'MCO 1Y%', val: pct1y.mco ?? 50, col: '#00E676' },
-            { label: '>50 SMA 1Y%', val: pct1y.pct_above_50 ?? 50, col: '#38bdf8' },
-            { label: 'VIX 1Y%', val: pct1y.vix ?? 50, col: '#ff3366' },
-            { label: 'MOVE 1Y%', val: pct1y.move ?? 50, col: '#c084fc' },
-            { label: 'CREDIT 1Y%', val: pct1y.hyg_ratio ?? 50, col: '#fbbf24' },
-            { label: '10Y-3M 1Y%', val: pct1y.yield_curve_10y3m ?? 50, col: '#38bdf8' },
-            { label: 'COT NET 1Y%', val: pct1y.cot_net ?? 50, col: '#fbbf24' },
-          ].map((item) => (
-            <div key={item.label} className="mhm-pct-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9, color: '#94a3b8' }}>
-                <span>{item.label}</span>
-                <strong style={{ color: item.col }}>{Number(item.val).toFixed(0)}th</strong>
+        <>
+          <div className="mhm-pct-strip">
+            {[
+              { label: 'SCORE 1Y%', val: pct1y.score ?? 50, col: '#00F0FF' },
+              { label: 'MCO 1Y%', val: pct1y.mco ?? 50, col: '#00E676' },
+              { label: '>50 SMA 1Y%', val: pct1y.pct_above_50 ?? 50, col: '#38bdf8' },
+              { label: 'VIX 1Y%', val: pct1y.vix ?? 50, col: '#ff3366' },
+              { label: 'MOVE 1Y%', val: pct1y.move ?? 50, col: '#c084fc' },
+              { label: 'CREDIT 1Y%', val: pct1y.hyg_ratio ?? 50, col: '#fbbf24' },
+              { label: '10Y-3M 1Y%', val: pct1y.yield_curve_10y3m ?? 50, col: '#38bdf8' },
+              { label: 'COT NET 1Y%', val: pct1y.cot_net ?? 50, col: '#fbbf24' },
+            ].map((item) => (
+              <div key={item.label} className="mhm-pct-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 9, color: '#94a3b8' }}>
+                  <span>{item.label}</span>
+                  <strong style={{ color: item.col }}>{fmtOrdinal(item.val)}</strong>
+                </div>
+                <div className="mhm-pct-bar">
+                  <div style={{ width: `${Math.min(100, Math.max(4, Number(item.val)))}%`, height: '100%', background: item.col }} />
+                </div>
               </div>
-              <div className="mhm-pct-bar">
-                <div style={{ width: `${Math.min(100, Math.max(4, Number(item.val)))}%`, height: '100%', background: item.col }} />
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+
+          <IntelDeck
+            domainLabel="VOL & CREDIT SIGNAL INTELLIGENCE"
+            intel={volCreditIntel}
+            onTickerClick={onTickerClick}
+          />
+        </>
       )}
 
       {/* =================================================================== */}
@@ -1852,6 +2101,7 @@ export default function MarketHealthMacroStudio({
               const c20d = Number(meta.change_20d ?? 0);
               const isVix = sym === '^VIX';
               const trendCol = meta.trend === 'Rising' ? (isVix ? '#ff3366' : '#00E676') : meta.trend === 'Falling' ? (isVix ? '#00E676' : '#38bdf8') : '#94a3b8';
+              const drvBadge = macroLabIntel.driverBadges?.[sym];
               return (
                 <div
                   key={sym}
@@ -1876,10 +2126,24 @@ export default function MarketHealthMacroStudio({
                     <span>5D {fmtSigned(meta.change_5d ?? 0, 1, '%')}</span>
                     <span style={{ color: c20d >= 0 ? '#00E676' : '#ff3366' }}>20D {fmtSigned(c20d, 1, '%')}</span>
                   </div>
+                  {drvBadge && (
+                    <span className={`mhm-sev-pill ${drvBadge.tone} mhm-driver-badge`}>
+                      {drvBadge.label}
+                    </span>
+                  )}
                 </div>
               );
             })}
           </div>
+
+          {/* Macro Lab Signals, Warnings & Contrarian Stretch Intelligence Deck */}
+          <IntelDeck
+            domainLabel="MACRO LAB SIGNAL INTELLIGENCE"
+            intel={macroLabIntel}
+            onTickerClick={onTickerClick}
+            collapsible
+            defaultOpen
+          />
 
           {macroSubView === 'simulator' && (
             <div className="mhm-lab-panel">
@@ -1893,9 +2157,14 @@ export default function MarketHealthMacroStudio({
                     { id: 'rate_cut', label: '✂️ Dovish Cut', cls: 'emerald' },
                     { id: 'deflation_shock', label: '📉 Deflation Shock', cls: 'cyan' },
                     { id: 'oil_shock', label: '🛢️ Oil Spike', cls: 'crimson' },
-                    { id: 'dollar_squeeze', label: '💵 USD Squeeze', cls: '' },
+                    { id: 'dollar_squeeze', label: '💵 USD Squeeze', cls: 'amber' },
                   ].map((p) => (
-                    <button key={p.id} type="button" onClick={() => applyPreset(p.id)} className={`mhm-btn ${p.cls}`}>
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => applyPreset(p.id)}
+                      className={`mhm-btn ${activePreset === p.id ? `active ${p.cls}` : ''}`}
+                    >
                       {p.label}
                     </button>
                   ))}
@@ -1910,21 +2179,21 @@ export default function MarketHealthMacroStudio({
                       <span style={{ color: '#94a3b8' }}>10Y Yield (^TNX) Shock</span>
                       <strong style={{ color: simYieldShift >= 0 ? '#fbbf24' : '#38bdf8' }}>{simYieldShift >= 0 ? `+${simYieldShift}` : simYieldShift} bps</strong>
                     </div>
-                    <input type="range" min={-50} max={50} step={5} value={simYieldShift} onChange={(e) => setSimYieldShift(Number(e.target.value))} />
+                    <input type="range" min={-50} max={50} step={5} value={simYieldShift} onChange={(e) => { setSimYieldShift(Number(e.target.value)); setActivePreset(null); }} />
                   </div>
                   <div className="mhm-slider-box">
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10 }}>
                       <span style={{ color: '#94a3b8' }}>WTI Crude (CL=F) Shock</span>
                       <strong style={{ color: simOilShift >= 0 ? '#fbbf24' : '#38bdf8' }}>{simOilShift >= 0 ? `+${simOilShift}` : simOilShift}%</strong>
                     </div>
-                    <input type="range" min={-25} max={25} step={2.5} value={simOilShift} onChange={(e) => setSimOilShift(Number(e.target.value))} />
+                    <input type="range" min={-25} max={25} step={2.5} value={simOilShift} onChange={(e) => { setSimOilShift(Number(e.target.value)); setActivePreset(null); }} />
                   </div>
                   <div className="mhm-slider-box">
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10 }}>
                       <span style={{ color: '#94a3b8' }}>US Dollar (DXY) Shock</span>
                       <strong style={{ color: simDollarShift >= 0 ? '#ff3366' : '#00E676' }}>{simDollarShift >= 0 ? `+${simDollarShift}` : simDollarShift}%</strong>
                     </div>
-                    <input type="range" min={-5} max={5} step={0.5} value={simDollarShift} onChange={(e) => setSimDollarShift(Number(e.target.value))} />
+                    <input type="range" min={-5} max={5} step={0.5} value={simDollarShift} onChange={(e) => { setSimDollarShift(Number(e.target.value)); setActivePreset(null); }} />
                   </div>
                 </div>
               </div>
@@ -1999,7 +2268,9 @@ export default function MarketHealthMacroStudio({
                     <strong style={{ fontSize: 12.5, color: idx === 0 ? '#00E676' : '#38bdf8' }}>{side.label}</strong>
                     <div style={{ color: '#94a3b8' }}>{side.narrative}</div>
                     <div>
-                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#00E676', marginBottom: 4 }}>WINNING / POSITIVELY CORRELATED</div>
+                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#00E676', marginBottom: 4 }}>
+                        {idx === 0 ? 'WINNING / POSITIVELY CORRELATED' : 'WINNING / INVERSE BENEFICIARIES'}
+                      </div>
                       <div className="mhm-stock-chips">
                         {(side.winning_stocks || []).slice(0, 8).map((st) => (
                           <button key={st.ticker} type="button" onClick={() => onTickerClick && onTickerClick(st.ticker)} className="mhm-stock-chip buy">
@@ -2010,7 +2281,9 @@ export default function MarketHealthMacroStudio({
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#ff3366', marginBottom: 4 }}>AT-RISK / INVERSE HEADWIND</div>
+                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#ff3366', marginBottom: 4 }}>
+                        {idx === 0 ? 'AT-RISK / INVERSE HEADWIND' : 'AT-RISK / POSITIVELY CORRELATED'}
+                      </div>
                       <div className="mhm-stock-chips">
                         {(side.at_risk_stocks || []).slice(0, 6).map((st) => (
                           <button key={st.ticker} type="button" onClick={() => onTickerClick && onTickerClick(st.ticker)} className="mhm-stock-chip avoid">
