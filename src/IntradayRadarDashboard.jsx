@@ -24,12 +24,19 @@ const IntradaySessionSparkline = ({ intradaySpark, height = 74, width = 280 }) =
   const pmSplitIdx = intradaySpark.pm_split_idx ?? 6;
   const orbHigh = intradaySpark.orb_high;
   const orbLow = intradaySpark.orb_low;
+  const fvgZone = intradaySpark.fvg_zone;
+  const ifvgZone = intradaySpark.ifvg_zone;
+  const sweepLvl = intradaySpark.sweep_level;
+  const sweepSide = intradaySpark.sweep_side;
 
   const allVals = [...prices, ...vwap];
   if (pmh) allVals.push(pmh);
   if (pml) allVals.push(pml);
   if (orbHigh) allVals.push(orbHigh);
   if (orbLow) allVals.push(orbLow);
+  if (fvgZone?.low) allVals.push(fvgZone.low, fvgZone.high);
+  if (ifvgZone?.low) allVals.push(ifvgZone.low, ifvgZone.high);
+  if (sweepLvl) allVals.push(sweepLvl);
 
   const minVal = Math.min(...allVals);
   const maxVal = Math.max(...allVals);
@@ -58,6 +65,11 @@ const IntradaySessionSparkline = ({ intradaySpark, height = 74, width = 280 }) =
   const pmlY = pml ? Math.max(padY, Math.min(height - padY, toY(pml))) : null;
   const orbHighY = orbHigh ? Math.max(padY, Math.min(height - padY, toY(orbHigh))) : null;
   const orbLowY = orbLow ? Math.max(padY, Math.min(height - padY, toY(orbLow))) : null;
+  const fvgTopY = fvgZone?.high ? Math.max(padY, Math.min(height - padY, toY(fvgZone.high))) : null;
+  const fvgBotY = fvgZone?.low ? Math.max(padY, Math.min(height - padY, toY(fvgZone.low))) : null;
+  const ifvgTopY = ifvgZone?.high ? Math.max(padY, Math.min(height - padY, toY(ifvgZone.high))) : null;
+  const ifvgBotY = ifvgZone?.low ? Math.max(padY, Math.min(height - padY, toY(ifvgZone.low))) : null;
+  const sweepY = sweepLvl ? Math.max(padY, Math.min(height - padY, toY(sweepLvl))) : null;
   const pmSplitX = padX + (Math.min(pmSplitIdx, prices.length - 1) / Math.max(1, prices.length - 1)) * innerW;
   const lastX = padX + innerW;
   const lastY = toY(prices[prices.length - 1]);
@@ -65,16 +77,18 @@ const IntradaySessionSparkline = ({ intradaySpark, height = 74, width = 280 }) =
   return (
     <div style={{ background: 'rgba(2, 6, 23, 0.68)', borderRadius: '8px', border: '1px solid rgba(51, 65, 85, 0.5)', padding: '6px 8px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3, fontSize: '0.6rem', color: '#94a3b8' }}>
-        <span style={{ fontWeight: 800, color: '#cbd5e1', letterSpacing: '0.03em' }}>04:00 PREMARKET + INTRADAY TAPE</span>
-        <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
-          <span style={{ color: '#38bdf8', fontWeight: 700 }}>-- PMH</span>
+        <span style={{ fontWeight: 800, color: '#cbd5e1', letterSpacing: '0.03em' }}>23/5 OVERNIGHT + PREMARKET + INTRADAY TAPE</span>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <span style={{ color: '#38bdf8', fontWeight: 700 }}>-- ONH/PMH</span>
           <span style={{ color: '#fbbf24', fontWeight: 700 }}>― VWAP</span>
           <span style={{ color: '#ec4899', fontWeight: 700 }}>-- ORB</span>
+          {fvgZone && <span style={{ color: fvgZone.side === 'BULL' ? '#34d399' : '#fb7185', fontWeight: 700 }}>▭ FVG</span>}
+          {ifvgZone && <span style={{ color: '#f59e0b', fontWeight: 700 }}>▭ IFVG</span>}
         </div>
       </div>
 
       <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: `${height}px`, display: 'block', overflow: 'visible' }}>
-        {/* Premarket Session Shaded Zone (04:00 - 09:30 ET) */}
+        {/* Overnight + Premarket Pre-Open Shaded Zone (21:00 - 09:30 ET) */}
         {pmSplitX > padX + 4 && (
           <rect
             x={padX}
@@ -96,6 +110,47 @@ const IntradaySessionSparkline = ({ intradaySpark, height = 74, width = 280 }) =
             width={innerW}
             height={Math.max(2, Math.abs(orbLowY - orbHighY))}
             fill="rgba(236, 72, 153, 0.07)"
+          />
+        )}
+
+        {/* Active 5m FVG Zone Band */}
+        {fvgTopY !== null && fvgBotY !== null && (
+          <rect
+            x={padX + innerW * 0.35}
+            y={Math.min(fvgTopY, fvgBotY)}
+            width={innerW * 0.65}
+            height={Math.max(3, Math.abs(fvgBotY - fvgTopY))}
+            fill={fvgZone?.side === 'BULL' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)'}
+            stroke={fvgZone?.side === 'BULL' ? 'rgba(16, 185, 129, 0.45)' : 'rgba(244, 63, 94, 0.45)'}
+            strokeWidth="0.6"
+          />
+        )}
+
+        {/* Active 5m IFVG Zone Band */}
+        {ifvgTopY !== null && ifvgBotY !== null && (
+          <rect
+            x={padX + innerW * 0.45}
+            y={Math.min(ifvgTopY, ifvgBotY)}
+            width={innerW * 0.55}
+            height={Math.max(3, Math.abs(ifvgBotY - ifvgTopY))}
+            fill="rgba(245, 158, 11, 0.14)"
+            stroke="rgba(245, 158, 11, 0.6)"
+            strokeWidth="0.7"
+            strokeDasharray="2,2"
+          />
+        )}
+
+        {/* Liquidity Sweep Pool Level */}
+        {sweepY !== null && (
+          <line
+            x1={padX + innerW * 0.25}
+            y1={sweepY}
+            x2={width - padX}
+            y2={sweepY}
+            stroke={sweepSide === 'BEAR_BSL' ? '#fb7185' : '#34d399'}
+            strokeWidth="1"
+            strokeDasharray="1.5,2"
+            opacity="0.85"
           />
         )}
 
@@ -217,7 +272,13 @@ export default function IntradayRadarDashboard({
     if (pb === 'ALL') return true;
     if (pb === 'NEAR_PIVOT') return Boolean(item.is_near_pivot);
     if (pb === 'BLUE_DOT') return Boolean(item.is_blue_dot);
-    return item.playbook_type === pb;
+    if (pb === 'LIQUIDITY_SWEEP' && item.smc_patterns?.has_sweep) return true;
+    if (pb === 'FVG_GAP' && item.smc_patterns?.has_fvg) return true;
+    if (pb === 'IFVG_FLIP' && item.smc_patterns?.has_ifvg) return true;
+    return (
+      item.playbook_type === pb ||
+      (Array.isArray(item.all_playbooks) && item.all_playbooks.includes(pb))
+    );
   };
 
   const tierPriority = (tier) => {
@@ -245,6 +306,9 @@ export default function IntradayRadarDashboard({
       hod_thrusts: results.filter((x) => matchesPlaybook(x, 'HOD_THRUST')).length,
       gamma_sweeps: results.filter((x) => matchesPlaybook(x, 'GAMMA_SWEEP')).length,
       liquidity_sweeps: results.filter((x) => matchesPlaybook(x, 'LIQUIDITY_SWEEP')).length,
+      fvg_gaps: results.filter((x) => matchesPlaybook(x, 'FVG_GAP')).length,
+      ifvg_flips: results.filter((x) => matchesPlaybook(x, 'IFVG_FLIP')).length,
+      smc_combos: results.filter((x) => Boolean(x.smc_patterns?.is_smc_combo)).length,
       bull_flag_coils: results.filter((x) => matchesPlaybook(x, 'BULL_FLAG_COIL')).length,
       blue_dot_leaders: results.filter((x) => matchesPlaybook(x, 'BLUE_DOT')).length,
       avg_rvol: results.length
@@ -294,6 +358,8 @@ export default function IntradayRadarDashboard({
           (x.sector || '').toUpperCase().includes(q) ||
           (x.playbook_label || '').toUpperCase().includes(q) ||
           (x.pivot_flash_label || '').toUpperCase().includes(q) ||
+          (x.smc_patterns?.summary || '').toUpperCase().includes(q) ||
+          (x.smc_patterns?.combo_label || '').toUpperCase().includes(q) ||
           (x.confluence_engines || []).some((e) => e.toUpperCase().includes(q))
       );
     }
@@ -333,9 +399,10 @@ export default function IntradayRadarDashboard({
   const handleCopyTicket = (e, item) => {
     e.stopPropagation();
     const tp = item.trade_plan || {};
+    const smcLine = item.smc_patterns?.summary ? `\n5m SMC Structure: ${item.smc_patterns.summary}` : '';
     const text = `📡 [APEX INTRADAY RADAR 3.0 TICKET] $${item.ticker} (${item.setup_grade || 'A+'} | Tape Score ${item.tape_speed_score || 90}/100)
-Playbook: ${item.playbook_label || '15m ORB Breakout'}
-Premarket Range (04:00-09:30 ET): PMH $${(item.pmh || item.orb_pivot)?.toFixed(2)} | PML $${(item.pml || item.orb_low || item.orb_pivot)?.toFixed(2)} (${item.pm_status || 'Active'})
+Playbook: ${item.playbook_label || '15m ORB Breakout'}${smcLine}
+23/5 Pre-Open Range (21:00-09:30 ET): ONH/PMH $${(item.pmh || item.orb_pivot)?.toFixed(2)} | ONL/PML $${(item.pml || item.orb_low || item.orb_pivot)?.toFixed(2)} (${item.pm_status || 'Active'})
 Entry Trigger: $${tp.entry_trigger || item.current_price} | 15m ORB Pivot: $${item.orb_pivot?.toFixed(2)} | VWAP: $${item.vwap?.toFixed(2) || 'N/A'}
 Stop Loss: $${tp.stop_loss || 'N/A'} (-${tp.risk_pct || 1.5}%) [VWAP Stop: $${tp.vwap_stop || 'N/A'}]
 Scalp Target 1 (1.8R): $${tp.scalp_target_1 || 'N/A'} | Runner Target 2 (3.2R): $${tp.runner_target_2 || 'N/A'}
@@ -473,10 +540,38 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
                 APEX INTRADAY RADAR 3.0
               </span>
               <span
+                data-testid="intraday-session-banner"
                 style={{
-                  background: 'rgba(6, 182, 212, 0.18)',
-                  border: '1px solid rgba(6, 182, 212, 0.45)',
-                  color: '#67e8f9',
+                  background:
+                    kpis.session_phase === 'OVERNIGHT'
+                      ? 'rgba(139, 92, 246, 0.2)'
+                      : kpis.session_phase === 'PREMARKET'
+                      ? 'rgba(245, 158, 11, 0.18)'
+                      : kpis.session_phase === 'REGULAR'
+                      ? 'rgba(16, 185, 129, 0.18)'
+                      : kpis.session_phase === 'AFTERHOURS'
+                      ? 'rgba(6, 182, 212, 0.18)'
+                      : 'rgba(100, 116, 139, 0.2)',
+                  border:
+                    kpis.session_phase === 'OVERNIGHT'
+                      ? '1px solid rgba(167, 139, 250, 0.5)'
+                      : kpis.session_phase === 'PREMARKET'
+                      ? '1px solid rgba(251, 191, 36, 0.45)'
+                      : kpis.session_phase === 'REGULAR'
+                      ? '1px solid rgba(52, 211, 153, 0.48)'
+                      : kpis.session_phase === 'AFTERHOURS'
+                      ? '1px solid rgba(6, 182, 212, 0.45)'
+                      : '1px solid rgba(148, 163, 184, 0.4)',
+                  color:
+                    kpis.session_phase === 'OVERNIGHT'
+                      ? '#c4b5fd'
+                      : kpis.session_phase === 'PREMARKET'
+                      ? '#fcd34d'
+                      : kpis.session_phase === 'REGULAR'
+                      ? '#6ee7b7'
+                      : kpis.session_phase === 'AFTERHOURS'
+                      ? '#67e8f9'
+                      : '#cbd5e1',
                   fontWeight: 800,
                   fontSize: '0.68rem',
                   padding: '3px 9px',
@@ -484,7 +579,7 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
                   fontFamily: 'monospace'
                 }}
               >
-                {intradayData?.session_banner || kpis.session_banner || '🌅 PREMARKET + INTRADAY SURVEILLANCE (04:00–16:00 ET)'}
+                {intradayData?.session_banner || kpis.session_banner || '🌙 23/5 OVERNIGHT + PREMARKET + INTRADAY SURVEILLANCE (21:00–20:00 ET)'}
               </span>
               <span
                 style={{
@@ -524,9 +619,9 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
               Premarket High/Low (PMH/PML), 15m ORB, Anchored VWAP &amp; Options Gamma Sweep Terminal
             </h2>
             <p style={{ margin: '6px 0 0 0', fontSize: '0.84rem', color: '#cbd5e1', maxWidth: '890px', lineHeight: 1.45 }}>
-              Continuous surveillance starting from <strong>04:00 AM ET Premarket</strong> tracking live <strong>Premarket High (PMH) &amp; Premarket Low (PML)</strong>,{' '}
-              <strong>15-Minute Opening Range Breakouts (ORB)</strong>, <strong>Anchored VWAP Reclaims &amp; Bounces</strong>,{' '}
-              <strong>High-of-Day (HOD) / PDH Structural Breakouts</strong>, and <strong>Unusual Call Sweep Velocity</strong>.
+              Continuous <strong>23/5 surveillance (Sun 21:00 ET → Fri 20:00 ET, 20:00–21:00 ET maintenance pause)</strong> tracking live{' '}
+              <strong>Overnight (ONH/ONL) &amp; Premarket (PMH/PML)</strong>, <strong>15m ORB</strong>,{' '}
+              <strong>Anchored VWAP</strong>, <strong>5m SMC (Sweep / FVG / IFVG)</strong>, and <strong>Call Sweep Velocity</strong>.
             </p>
           </div>
 
@@ -636,6 +731,9 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
             { id: 'NEAR_PIVOT', label: '⚡ NEAR PIVOT FLASH', value: kpis.near_pivot_count, sub: `${kpis.breaking_now_count} Breaking • ${kpis.imminent_coil_count} Coiling`, color: '#34d399', border: 'rgba(16,185,129,0.55)', isFlashCard: kpis.near_pivot_count > 0 },
             { id: 'PMH_BREAKOUT', label: '🌅 PMH BREAKOUTS', value: kpis.pmh_breakouts ?? 0, sub: 'Clearing Premarket High', color: '#06b6d4', border: 'rgba(6,182,212,0.45)' },
             { id: 'ORB_IGNITION', label: '🔥 15M ORB IGNITIONS', value: kpis.orb_ignitions, sub: 'Clearing Opening Range High', color: '#ec4899', border: 'rgba(236,72,153,0.4)' },
+            { id: 'LIQUIDITY_SWEEP', label: '🪤 LIQUIDITY SWEEPS', value: kpis.liquidity_sweeps, sub: 'SSL / BSL Stop Hunt Reclaims', color: '#34d399', border: 'rgba(52,211,153,0.4)' },
+            { id: 'FVG_GAP', label: '🟩 FVG ZONES', value: kpis.fvg_gaps, sub: '5m Imbalance Zones', color: '#10b981', border: 'rgba(16,185,129,0.4)' },
+            { id: 'IFVG_FLIP', label: '🔄 IFVG FLIPS', value: kpis.ifvg_flips, sub: `${kpis.smc_combos} Sweep+FVG Combos`, color: '#f59e0b', border: 'rgba(245,158,11,0.45)' },
             { id: 'VWAP_RECLAIM', label: '⚓ VWAP RECLAIMS', value: kpis.vwap_reclaims, sub: 'Institutional AVWAP Support', color: '#fbbf24', border: 'rgba(251,191,36,0.4)' },
             { id: 'HOD_THRUST', label: '🚀 HOD / PDH THRUSTS', value: kpis.hod_thrusts, sub: 'Slicing Prev Day High', color: '#10b981', border: 'rgba(16,185,129,0.4)' },
             { id: 'GAMMA_SWEEP', label: '⚡ GAMMA CALL SWEEPS', value: kpis.gamma_sweeps, sub: `Avg C/P Ratio: ${kpis.avg_cp_ratio}x`, color: '#a855f7', border: 'rgba(168,85,247,0.4)' },
@@ -876,7 +974,9 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
             { id: 'VWAP_RECLAIM', label: `⚓ VWAP Bounce / Reclaim (${kpis.vwap_reclaims})` },
             { id: 'HOD_THRUST', label: `🚀 HOD / PDH Thrust (${kpis.hod_thrusts})` },
             { id: 'GAMMA_SWEEP', label: `⚡ Gamma Call Sweeps (${kpis.gamma_sweeps})` },
-            { id: 'LIQUIDITY_SWEEP', label: `🪤 Liquidity Sweep (${kpis.liquidity_sweeps})` },
+            { id: 'LIQUIDITY_SWEEP', label: `🪤 Liquidity Sweep (${kpis.liquidity_sweeps})`, testId: 'tab-liquidity-sweep' },
+            { id: 'FVG_GAP', label: `🟩 FVG Gap (${kpis.fvg_gaps})`, testId: 'tab-fvg-gap' },
+            { id: 'IFVG_FLIP', label: `🔄 IFVG Flip (${kpis.ifvg_flips})`, testId: 'tab-ifvg-flip' },
             { id: 'BULL_FLAG_COIL', label: `📐 5m Bull Flag (${kpis.bull_flag_coils})` },
             { id: 'PIVOT_APPROACH', label: `🎯 Pivot Coil (${kpis.pivot_approaches})` },
             { id: 'BLUE_DOT', label: `🔵 RS Blue Dot (${kpis.blue_dot_leaders})` }
@@ -885,6 +985,7 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
             return (
               <button
                 key={tab.id}
+                data-testid={tab.testId || undefined}
                 onClick={() => setActivePlaybook(tab.id)}
                 style={{
                   padding: '6px 12px',
@@ -1026,6 +1127,30 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
                       {item.is_near_pivot && item.pivot_flash_label && (
                         <div style={{ ...getFlashBadgeStyle(item.pivot_flash_tier), display: 'inline-block', marginTop: 3, padding: '1px 6px', borderRadius: 4, fontSize: '0.62rem', fontWeight: 800, fontFamily: 'monospace' }}>
                           {item.pivot_flash_label}
+                        </div>
+                      )}
+                      {item.smc_patterns && (item.smc_patterns.has_sweep || item.smc_patterns.has_fvg || item.smc_patterns.has_ifvg) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, marginTop: 3, fontFamily: 'monospace', fontSize: '0.59rem' }}>
+                          {item.smc_patterns.is_smc_combo && (
+                            <span style={{ background: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.45)', padding: '1px 4px', borderRadius: 3, fontWeight: 800 }}>
+                              {item.smc_patterns.combo_label}
+                            </span>
+                          )}
+                          {item.smc_patterns.sweep && (
+                            <span style={{ background: item.smc_patterns.sweep.side === 'BULL_SSL' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)', color: item.smc_patterns.sweep.side === 'BULL_SSL' ? '#34d399' : '#fb7185', padding: '1px 4px', borderRadius: 3, fontWeight: 700 }}>
+                              {item.smc_patterns.sweep.label}
+                            </span>
+                          )}
+                          {item.smc_patterns.ifvg && (
+                            <span style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#fcd34d', padding: '1px 4px', borderRadius: 3, fontWeight: 700 }}>
+                              {item.smc_patterns.ifvg.label}
+                            </span>
+                          )}
+                          {item.smc_patterns.fvg && (
+                            <span style={{ background: item.smc_patterns.fvg.side === 'BULL' ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)', color: item.smc_patterns.fvg.side === 'BULL' ? '#6ee7b7' : '#fda4af', padding: '1px 4px', borderRadius: 3, fontWeight: 700 }}>
+                              {item.smc_patterns.fvg.label}
+                            </span>
+                          )}
                         </div>
                       )}
                       <div style={{ fontSize: '0.65rem', color: '#94a3b8', marginTop: 2 }}>VWAP Slope: {item.vwap_slope >= 0 ? '+' : ''}{item.vwap_slope?.toFixed(2)}%</div>
@@ -1179,6 +1304,41 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
                   </span>
                 </div>
 
+                {/* 5m SMC Structure Strip (Liquidity Sweep, FVG & IFVG Zones) */}
+                {item.smc_patterns && (item.smc_patterns.has_sweep || item.smc_patterns.has_fvg || item.smc_patterns.has_ifvg) && (
+                  <div
+                    data-testid="smc-pattern-strip"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '4px',
+                      fontFamily: 'monospace',
+                      fontSize: '0.61rem',
+                    }}
+                  >
+                    {item.smc_patterns.is_smc_combo && (
+                      <span style={{ background: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.5)', padding: '2px 6px', borderRadius: 5, fontWeight: 800 }}>
+                        {item.smc_patterns.combo_label}
+                      </span>
+                    )}
+                    {item.smc_patterns.sweep && (
+                      <span style={{ background: item.smc_patterns.sweep.side === 'BULL_SSL' ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)', color: item.smc_patterns.sweep.side === 'BULL_SSL' ? '#34d399' : '#fb7185', border: `1px solid ${item.smc_patterns.sweep.side === 'BULL_SSL' ? 'rgba(16,185,129,0.4)' : 'rgba(244,63,94,0.4)'}`, padding: '2px 6px', borderRadius: 5, fontWeight: 700 }}>
+                        {item.smc_patterns.sweep.label}
+                      </span>
+                    )}
+                    {item.smc_patterns.ifvg && (
+                      <span style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#fcd34d', border: '1px solid rgba(245, 158, 11, 0.42)', padding: '2px 6px', borderRadius: 5, fontWeight: 700 }}>
+                        {item.smc_patterns.ifvg.label}
+                      </span>
+                    )}
+                    {item.smc_patterns.fvg && (
+                      <span style={{ background: item.smc_patterns.fvg.side === 'BULL' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)', color: item.smc_patterns.fvg.side === 'BULL' ? '#6ee7b7' : '#fda4af', border: `1px solid ${item.smc_patterns.fvg.side === 'BULL' ? 'rgba(16,185,129,0.35)' : 'rgba(244,63,94,0.35)'}`, padding: '2px 6px', borderRadius: 5, fontWeight: 700 }}>
+                        {item.smc_patterns.fvg.label}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Sparkline(s): Intraday Session + VWAP + ORB and/or 30D Price + RS Line */}
                 {(chartMode === 'intraday' || chartMode === 'dual') && (
                   <IntradaySessionSparkline intradaySpark={item.intraday_sparkline} height={68} />
@@ -1190,7 +1350,7 @@ RVOL: ${item.vol_multiplier?.toFixed(2)}x | Call/Put: ${item.call_put_ratio?.toF
                 {/* Structural Key Levels Matrix (Premarket PMH/PML, 15m ORB, VWAP, POC, PDH, 30D Alpha) */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', fontSize: '0.68rem', fontFamily: 'monospace' }}>
                   <div style={{ background: 'rgba(6, 182, 212, 0.1)', padding: '6px 8px', borderRadius: 6, border: '1px solid rgba(6, 182, 212, 0.4)' }}>
-                    <div style={{ fontSize: '0.56rem', color: '#67e8f9', fontWeight: 800 }}>PMH / PML (04:00 ET)</div>
+                    <div style={{ fontSize: '0.56rem', color: '#67e8f9', fontWeight: 800 }}>ONH/PMH · ONL/PML (23/5)</div>
                     <div style={{ fontWeight: 800, color: '#06b6d4' }}>
                       ${(item.pmh || item.orb_pivot)?.toFixed(2)} / ${(item.pml || item.orb_low || item.orb_pivot)?.toFixed(2)}
                     </div>

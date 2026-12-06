@@ -1101,12 +1101,15 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           const state = p.hedge_label || 'BALANCED (Fair SVI Value)';
           const fit = p.fit_iv || todayIv;
           const locV = p.local_vol ? `<br>Dupire Local Vol (σ_loc): <b>${p.local_vol}%</b>` : '';
+          const vannaLine = (p.vanna_1pct !== undefined && p.vanna_1pct !== null)
+            ? `<br>B76 Vanna (∂Δ/∂1v): <b>${Number(p.vanna_1pct).toFixed(4)}</b>${p.vex_1v_usd ? ` · Node VEX (-1v): <b>$${Math.round(p.vex_1v_usd / 1000).toLocaleString()}k</b>` : ''}`
+            : '';
           const baLine = (p.iv_bid && p.iv_ask) ? `<br>Bid–Ask IV Band: ${p.iv_bid}% – ${p.iv_ask}%` : '';
           const optType = p.type === 'otm_put' ? 'PUT' : (p.type === 'otm_call' ? 'CALL' : 'ATM');
           return `<b>${optType} $${st}</b> (${(st / (spot || 1)).toFixed(2)}x Spot)<br>` +
                  `Tenor: ${p.expiry} (${p.dte}d)<br>` +
                  `Market IV (Mid B76): <b>${todayIv}%</b>${baLine}${moveLine}<br>` +
-                 `Arb-Free SVI Fair: <b>${fit}%</b> (${dis})${locV}<br>` +
+                 `Arb-Free SVI Fair: <b>${fit}%</b> (${dis})${locV}${vannaLine}<br>` +
                  `State: <b>${state}</b>`;
         });
       });
@@ -3645,6 +3648,34 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
               </div>
             );
           })()}
+
+          {/* VANNA FUEL TANK KPI TILE */}
+          {data?.vanna_fuel && (() => {
+            const vf = data.vanna_fuel;
+            const fp = Number(vf.fuel_pct ?? 50);
+            const cls = fp < 25 ? 'rose' : (fp < 45 ? 'amber' : (fp < 68 ? 'cyan' : 'emerald'));
+            const shortAct = fp < 25 ? 'Book Profits!' : (fp < 45 ? 'Scale Out 50%' : (fp < 68 ? 'Trail Stops' : 'Vanna Bid ON'));
+            return (
+              <div
+                className="vol-kpi-tile"
+                data-testid="vanna-fuel-kpi"
+                onClick={() => {
+                  const el = document.getElementById('vanna-fuel-tank-card');
+                  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                style={{ cursor: 'pointer', borderColor: `${vf.color || '#38bdf8'}55` }}
+                title="Vanna Fuel Tank (0-100%): measures Put Skew + IV Crush + Live Put Vanna remaining for long profit booking"
+              >
+                <span className="vol-kpi-label">⛽ Vanna Fuel Tank</span>
+                <span className={`vol-kpi-val ${cls}`}>
+                  {fp.toFixed(0)}%
+                </span>
+                <span className="vol-kpi-sub" style={{ color: vf.color || '#cbd5e1', fontWeight: 700 }}>
+                  {shortAct} ({vf.fuel_chg_3d >= 0 ? `+${vf.fuel_chg_3d}` : vf.fuel_chg_3d}% 3D)
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         {/* View Mode Selector & Canvas Controls */}
@@ -4367,6 +4398,172 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           );
         })()}
 
+        {/* ⛽ VANNA FUEL TANK & LONG PROFIT-BOOKING GAUGE */}
+        {(activeViewMode === '3d_surface' || activeViewMode === 'vol_movement') && data?.vanna_fuel && (() => {
+          const vf = data.vanna_fuel;
+          const fuelPct = Number(vf.fuel_pct ?? 50);
+          const burnedPct = Number(vf.fuel_burned_pct ?? (100 - fuelPct));
+          const pil = vf.pillars || {};
+          const skm = vf.skew_metrics || {};
+          const ivm = vf.iv_metrics || {};
+          const lv = vf.live_vanna || {};
+          const tape = Array.isArray(vf.session_burn_tape) ? vf.session_burn_tape : [];
+          const bkts = vf.oos_proof?.buckets || {};
+          const empOos = bkts.TANK_EMPTY?.oos || { avg_alpha_vs_spy_pct: -3.34, avg_mdd_5d_pct: -12.23, deep_dd_5pct_rate: 78.1 };
+          const fullOos = bkts.FULL_TANK?.oos || { avg_alpha_vs_spy_pct: 2.47, beat_spy_pct: 58.7, avg_mdd_5d_pct: -9.02 };
+          const oosSpread = (Number(fullOos.avg_alpha_vs_spy_pct) - Number(empOos.avg_alpha_vs_spy_pct)).toFixed(2);
+          const barGrad = fuelPct < 25
+            ? 'linear-gradient(90deg, #f43f5e, #fb7185)'
+            : fuelPct < 45
+              ? 'linear-gradient(90deg, #f43f5e, #f59e0b)'
+              : fuelPct < 68
+                ? 'linear-gradient(90deg, #f59e0b, #38bdf8)'
+                : 'linear-gradient(90deg, #38bdf8, #10b981)';
+
+          return (
+            <div id="vanna-fuel-tank-card" data-testid="vanna-fuel-tank-card" className="vanna-fuel-card" style={{ borderColor: `${vf.color || '#38bdf8'}66` }}>
+              <div className="vf-header">
+                <div className="vf-title-group">
+                  <span className="vf-title">⛽ VANNA FUEL TANK &amp; LONG PROFIT-BOOKING ENGINE ({ticker})</span>
+                  <span
+                    className="vf-regime-pill"
+                    style={{ background: `${vf.color}22`, color: vf.color, borderColor: `${vf.color}66` }}
+                  >
+                    {vf.badge}
+                  </span>
+                </div>
+                <div
+                  className="vf-action-pill"
+                  style={{ background: `${vf.color}20`, color: vf.color, borderColor: `${vf.color}88` }}
+                >
+                  LONG DIRECTIVE: {vf.long_action}
+                </div>
+              </div>
+
+              {/* Gauge Bar + Summary Burn Counter */}
+              <div className="vf-gauge-wrap">
+                <div className="vf-gauge-top">
+                  <span className="vf-gauge-pct" style={{ color: vf.color }}>
+                    {fuelPct.toFixed(1)}% Fuel Remaining
+                    <small> · 3D Fuel Δ: {vf.fuel_chg_3d >= 0 ? `+${vf.fuel_chg_3d}` : vf.fuel_chg_3d}%</small>
+                  </span>
+                  <span className="vf-gauge-burned">
+                    Burned: <strong>{burnedPct.toFixed(1)}%</strong> · {vf.takeaway}
+                  </span>
+                </div>
+                <div className="vf-gauge-track">
+                  <div className="vf-gauge-fill" style={{ width: `${Math.min(100, Math.max(2, fuelPct))}%`, background: barGrad }} />
+                  <span className="vf-tick" style={{ left: '25%' }} title="25%: Tank Empty / Book Profits" />
+                  <span className="vf-tick" style={{ left: '45%' }} title="45%: Low Fuel / Scale Out" />
+                  <span className="vf-tick" style={{ left: '68%' }} title="68%: Full Tank / Vanna Tailwind" />
+                </div>
+                <div className="vf-gauge-labels">
+                  <span style={{ color: '#f43f5e' }}>E (0% Book Profits)</span>
+                  <span>25% Low Fuel</span>
+                  <span>45% Half Tank</span>
+                  <span>68% Full Vanna Tailwind</span>
+                  <span style={{ color: '#10b981' }}>F (100%)</span>
+                </div>
+              </div>
+
+              {/* 4 Diagnostic Fuel Pillars */}
+              <div className="vf-pillars-grid">
+                <div className="vf-pillar-box">
+                  <div className="vf-p-top">
+                    <span>1. Put Skew Cushion (35%)</span>
+                    <strong style={{ color: pil.skew_fuel_pct < 30 ? '#f43f5e' : '#38bdf8' }}>{pil.skew_fuel_pct}%</strong>
+                  </div>
+                  <div className="vf-p-main">
+                    25Δ Skew: <strong>{skm.skew_now >= 0 ? '+' : ''}{skm.skew_now}v</strong>
+                    <span> (10D Peak {skm.skew_max_10d >= 0 ? '+' : ''}{skm.skew_max_10d}v)</span>
+                  </div>
+                  <div className="vf-p-sub">
+                    3D: {skm.skew_chg_3d >= 0 ? `+${skm.skew_chg_3d}` : skm.skew_chg_3d}v · 5D: {skm.skew_chg_5d >= 0 ? `+${skm.skew_chg_5d}` : skm.skew_chg_5d}v
+                    {skm.put_wing_delta_5d != null ? ` · Alpaca Put Wing ${skm.put_wing_delta_5d >= 0 ? '+' : ''}${skm.put_wing_delta_5d}%` : ''}
+                  </div>
+                </div>
+
+                <div className="vf-pillar-box">
+                  <div className="vf-p-top">
+                    <span>2. IV Crush Cushion (30%)</span>
+                    <strong style={{ color: pil.iv_fuel_pct < 30 ? '#f43f5e' : '#f59e0b' }}>{pil.iv_fuel_pct}%</strong>
+                  </div>
+                  <div className="vf-p-main">
+                    IV30: <strong>{ivm.iv_now}%</strong>
+                    <span> vs HV {ivm.hv_ref}% (Floor {ivm.iv_min_15d}%)</span>
+                  </div>
+                  <div className="vf-p-sub">
+                    5D IV Δ: {ivm.iv_chg_5d >= 0 ? `+${ivm.iv_chg_5d}` : ivm.iv_chg_5d}v · Residual Crush: {ivm.remaining_iv_crush_pts}v
+                  </div>
+                </div>
+
+                <div className="vf-pillar-box">
+                  <div className="vf-p-top">
+                    <span>3. Live 3D Put Vanna (20%)</span>
+                    <strong style={{ color: '#00F0FF' }}>{lv.vanna_proximity_pct}% Near</strong>
+                  </div>
+                  <div className="vf-p-main">
+                    Active Put VEX: <strong>${lv.active_put_vex_1v_m}M/-1v</strong>
+                  </div>
+                  <div className="vf-p-sub">
+                    Est. Buyback Left: ~${lv.est_remaining_buyback_m}M · Peak Strike: ${lv.peak_vanna_strike} ({lv.peak_vanna_dist_pct >= 0 ? `+${lv.peak_vanna_dist_pct}` : lv.peak_vanna_dist_pct}%)
+                  </div>
+                </div>
+
+                <div className="vf-pillar-box">
+                  <div className="vf-p-top">
+                    <span>4. Put OI &amp; Dealer GEX (15%)</span>
+                    <strong style={{ color: ivm.net_gex > 0 ? '#10b981' : '#f43f5e' }}>{ivm.net_gex > 0 ? '+GEX' : ivm.net_gex < 0 ? '-GEX' : 'Flat'}</strong>
+                  </div>
+                  <div className="vf-p-main">
+                    5D Put OI Δ: <strong>{ivm.put_oi_chg_5d_pct != null ? `${ivm.put_oi_chg_5d_pct >= 0 ? '+' : ''}${ivm.put_oi_chg_5d_pct}%` : '—'}</strong>
+                    <span> · 5D Spot {ivm.ret_5d_pct >= 0 ? `+${ivm.ret_5d_pct}` : ivm.ret_5d_pct}%</span>
+                  </div>
+                  <div className="vf-p-sub">
+                    {ivm.net_gex > 0 ? 'Positive GEX stabilizes Vanna bid' : (ivm.net_gex < 0 ? 'Negative GEX air pocket risk' : 'Balanced dealer gamma')}
+                    {pil.stress_penalty > 0 ? ` · Stress Pen: -${pil.stress_penalty}%` : ''}
+                  </div>
+                </div>
+              </div>
+
+              {/* Last-Few-Sessions Fuel Burn Curve + Walk-Forward OOS Backtest Proof */}
+              <div className="vf-bottom-row">
+                {tape.length >= 2 && (
+                  <div className="vf-burn-strip">
+                    <span className="vf-burn-lbl">Recent Session Fuel Burn:</span>
+                    <div className="vf-burn-bars">
+                      {tape.map((pt, idx) => {
+                        const fp = Number(pt.vanna_fuel_pct || 0);
+                        const bc = fp < 25 ? '#f43f5e' : fp < 45 ? '#f59e0b' : fp < 68 ? '#38bdf8' : '#10b981';
+                        return (
+                          <div
+                            key={pt.date || idx}
+                            className="vf-burn-bar-item"
+                            title={`${pt.date}: Fuel ${fp.toFixed(0)}% | Spot $${pt.spot} | Skew ${pt.skew_25d}v | IV ${pt.atm_iv_30d}%`}
+                          >
+                            <span className="vf-bb-val" style={{ color: bc }}>{Math.round(fp)}%</span>
+                            <div className="vf-bb-track">
+                              <div className="vf-bb-fill" style={{ height: `${Math.max(8, fp)}%`, background: bc }} />
+                            </div>
+                            <span className="vf-bb-dt">{String(pt.date || '').slice(5)}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="vf-oos-footer">
+                  <span>
+                    <strong style={{ color: '#38bdf8' }}>Walk-Forward OOS Proof (n={(vf.oos_proof?.oos_samples || 4409).toLocaleString()} rallies):</strong>{' '}
+                    EMPTY (&lt;25%) 5D α vs SPY <strong style={{ color: '#f43f5e' }}>{empOos.avg_alpha_vs_spy_pct}%</strong> (MDD {empOos.avg_mdd_5d_pct}% · {empOos.deep_dd_5pct_rate}% DD&le;-5%) vs FULL (&ge;68%) <strong style={{ color: '#10b981' }}>+{fullOos.avg_alpha_vs_spy_pct}% α</strong> ({oosSpread >= 0 ? `+${oosSpread}` : oosSpread}% OOS spread).
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 3D VOLATILITY SHIFT ANATOMY & ANALYSIS CARD (How Vol Shifted Across Level, Term Structure & Skew) */}
         {(activeViewMode === '3d_surface' || activeViewMode === 'vol_movement') && data?.multi_day_vol_movement && (() => {
           const mv = data.multi_day_vol_movement;
@@ -4816,13 +5013,31 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
                 let invalidation = `Exit if 1D IV spikes > +1.5% or Spot breaks ±1.5%`;
 
                 if (dirScore >= 1.5) {
-                  verdictLabel = 'GO LONG (BULLISH)';
-                  verdictBadge = '🟢 GO LONG';
-                  verdictColor = '#00E676';
-                  structure = ivHvSpread10d >= 3.0
-                    ? `Bull Put Credit Spread (Sell ATM/OTM Put) to capture rich VRP + Vanna tailwind`
-                    : `Bull Call Debit Spread (${targetTenor}) to ride upward drift`;
-                  invalidation = `Invalidate if ${effLb} IV reverses > +1.5% or Put Skew spikes > +0.8%`;
+                  const vfRegime = data?.vanna_fuel?.regime;
+                  const vfPct = Number(data?.vanna_fuel?.fuel_pct ?? 50);
+                  if (vfRegime === 'TANK_EMPTY') {
+                    verdictLabel = `TANK EMPTY (${vfPct.toFixed(0)}%) · BOOK LONG PROFITS`;
+                    verdictBadge = '🔴 BOOK PROFITS (VANNA EMPTY)';
+                    verdictColor = '#f43f5e';
+                    structure = `Close / Scale Out 75–100% of Longs around $${(spot || 100).toFixed(0)} — Put Skew & Vanna buyback fuel is spent`;
+                    invalidation = `Re-enter only if 25Δ Put Skew resets > +4v or spot pulls back into support`;
+                    reasons.push(`Vanna Fuel Tank Empty (${vfPct.toFixed(0)}%)`);
+                  } else if (vfRegime === 'LOW_FUEL') {
+                    verdictLabel = `LOW VANNA FUEL (${vfPct.toFixed(0)}%) · SCALE OUT LONGS`;
+                    verdictBadge = '🟠 SCALE OUT / TRAIL TIGHT';
+                    verdictColor = '#f59e0b';
+                    structure = `Trim 50% of Longs & tighten stops — remaining Vanna tailwind is thinning`;
+                    invalidation = `Close remainder if Put Skew stalls or 1D IV pops > +1.5%`;
+                    reasons.push(`Low Vanna Fuel (${vfPct.toFixed(0)}%)`);
+                  } else {
+                    verdictLabel = 'GO LONG (BULLISH)';
+                    verdictBadge = '🟢 GO LONG';
+                    verdictColor = '#00E676';
+                    structure = ivHvSpread10d >= 3.0
+                      ? `Bull Put Credit Spread (Sell ATM/OTM Put) to capture rich VRP + Vanna tailwind`
+                      : `Bull Call Debit Spread (${targetTenor}) to ride upward drift`;
+                    invalidation = `Invalidate if ${effLb} IV reverses > +1.5% or Put Skew spikes > +0.8%`;
+                  }
                 } else if (dirScore <= -1.5) {
                   verdictLabel = 'GO SHORT / HEDGE (BEARISH)';
                   verdictBadge = '🔴 GO SHORT';

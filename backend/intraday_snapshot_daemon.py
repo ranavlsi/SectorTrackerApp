@@ -23,17 +23,22 @@ DAILY_PARQUET = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
 INTRADAY_PARQUET = os.path.join(DATA_DIR, 'intraday_live.parquet')
 
 def is_market_open():
-    """Returns True if it's currently between 9:30 AM and 4:00 PM EST on a weekday."""
-    eastern = pytz.timezone('US/Eastern')
-    now = datetime.now(eastern)
-    
-    if now.weekday() >= 5: # Saturday or Sunday
-        return False
-        
-    market_open = now.replace(hour=9, minute=30, second=0, microsecond=0)
-    market_close = now.replace(hour=16, minute=0, second=0, microsecond=0)
-    
-    return market_open <= now <= market_close
+    """Returns True during any active 23/5 US equities session (Sun 21:00 ET -> Fri 20:00 ET, excl. 20:00-21:00 ET pause)."""
+    try:
+        try:
+            from backend import market_hours
+        except Exception:
+            import market_hours
+        return bool(market_hours.is_23x5_session_open())
+    except Exception:
+        eastern = pytz.timezone('US/Eastern')
+        now = datetime.now(eastern)
+        if now.hour >= 21:
+            next_day = (now + pd.Timedelta(days=1)).date()
+            return next_day.weekday() < 5
+        if now.hour >= 20 or now.weekday() >= 5:
+            return False
+        return True
 
 def get_master_ticker_list():
     """Reads the master list of 12,000 tickers from the daily lakehouse."""
@@ -104,8 +109,21 @@ def run_daemon():
     print("Daemon will pull market-wide snapshots every 60 seconds during open hours.")
     
     last_15m_run = 0
+    last_6h_calib_run = 0
     
     while True:
+        current_time = time.time()
+        # --- 6-Hour Scheduled >=100-Stock RRG Emerging Leader Self-Calibration ---
+        if current_time - last_6h_calib_run >= 21600:
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] Triggering 6-Hour >=100-Stock RRG Emerging Leader Calibration...")
+            try:
+                import subprocess
+                import sys as _sys
+                subprocess.Popen([_sys.executable, '/Users/amitkumar/Desktop/SectorTrackerApp/backend/rrg_emerging_calibrator.py'])
+            except Exception as e:
+                print(f"Error triggering RRG calibration: {e}")
+            last_6h_calib_run = current_time
+
         if is_market_open():
             t0 = time.time()
             df = fetch_market_snapshot(tickers)
@@ -121,7 +139,6 @@ def run_daemon():
                 # Handled by server.py intraday_radar_worker on a dedicated 15s live Alpaca cycle
                 # subprocess.Popen(['python3', '/Users/amitkumar/Desktop/SectorTrackerApp/backend/intraday_engine.py'])            
             # --- 15-Minute Engine Triggers ---
-            current_time = time.time()
             if current_time - last_15m_run >= 900:  # 900 seconds = 15 minutes
                 print(f"[{datetime.now().strftime('%H:%M:%S')}] Triggering 15-Minute Engines (Options, Darkpool, RRG)...")
                 try:

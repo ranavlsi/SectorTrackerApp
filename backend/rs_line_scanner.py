@@ -603,19 +603,7 @@ def run_rs_scanner():
     with open(OUTPUT_PATH, 'w') as f:
         json.dump(final_output, f, cls=NumpyEncoder)
         
-    # Send Telegram Alert
-    if len(candidates) > 0:
-        try:
-            from agents_engine import broadcast_telegram_alert
-            top_5 = candidates[:5]
-            msg = "🔥 *RS Line Scanner Alert* 🔥\n\n"
-            for i, c in enumerate(top_5):
-                msg += f"{i+1}. *{c['ticker']}* - RS Rating: {c['rs_rating']}\n"
-                msg += f"   Badge: {c['rs_badge']} | Pattern: {c['pattern_status']}\n\n"
-            
-            broadcast_telegram_alert("RS_SCANNER", msg)
-        except Exception as e:
-            print(f"Failed to send telegram alert: {e}")
+    # Telegram disabled per policy (only Intraday Radar, Morning Briefing, Premarket, Macro & Finance News)
         
     print(f"RS Line Scanner Complete! Saved {len(candidates)} candidates to {OUTPUT_PATH}.")
 

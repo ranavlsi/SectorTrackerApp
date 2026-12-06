@@ -1,0 +1,105 @@
+{
+  "generated_at": "2026-12-04T00:37:43.514546+00:00",
+  "elapsed_sec": 24.84,
+  "methodology": {
+    "pillars_tested": "Pillars A + B + D normalized to 100 (OHLCV point-in-time; options Pillar C omitted in historical parquet backtest)",
+    "universe_tickers": 100,
+    "step_days": 6,
+    "lookback_bars": 80,
+    "pivot_test_window_pct": [
+      -2.0,
+      1.5
+    ],
+    "date_range": [
+      "2022-02-22",
+      "2026-11-04"
+    ],
+    "win_definition": "10D high reaches Pivot + 1.25*ATR14 before close < invalidation (or +2% 10D without stop breach)",
+    "trap_definition": "Close < invalidation within 5 trading days of pivot test"
+  },
+  "total_events": 5299,
+  "by_regime": {
+    "ABSORPTION_SQUEEZE": {
+      "n": 375,
+      "win_rate_pct": 67.2,
+      "trap_rate_pct": 23.5,
+      "avg_ret_5d_pct": 3.85,
+      "avg_ret_10d_pct": 4.08,
+      "avg_ret_20d_pct": 4.35,
+      "avg_r_multiple": 0.61,
+      "profit_factor": 2.64
+    },
+    "NEUTRAL_CONSOLIDATION": {
+      "n": 3636,
+      "win_rate_pct": 53.8,
+      "trap_rate_pct": 33.4,
+      "avg_ret_5d_pct": 0.34,
+      "avg_ret_10d_pct": 0.91,
+      "avg_ret_20d_pct": 2.01,
+      "avg_r_multiple": 0.45,
+      "profit_factor": 1.85
+    },
+    "DISTRIBUTION_TRAP": {
+      "n": 1288,
+      "win_rate_pct": 42.6,
+      "trap_rate_pct": 36.3,
+      "avg_ret_5d_pct": 0.02,
+      "avg_ret_10d_pct": 0.3,
+      "avg_ret_20d_pct": 1.15,
+      "avg_r_multiple": 0.25,
+      "profit_factor": 1.49
+    }
+  },
+  "by_probability_tier": {
+    "HIGH (>=75%)": {
+      "n": 119,
+      "win_rate_pct": 71.4,
+      "trap_rate_pct": 24.4,
+      "avg_ret_5d_pct": 0.59,
+      "avg_ret_10d_pct": 1.5,
+      "avg_ret_20d_pct": 1.75,
+      "avg_r_multiple": 0.58,
+      "profit_factor": 2.51
+    },
+    "MED_HIGH (60-74.9%)": {
+      "n": 1495,
+      "win_rate_pct": 59.4,
+      "trap_rate_pct": 30.6,
+      "avg_ret_5d_pct": 1.33,
+      "avg_ret_10d_pct": 1.44,
+      "avg_ret_20d_pct": 2.31,
+      "avg_r_multiple": 0.5,
+      "profit_factor": 2.04
+    },
+    "NEUTRAL (45-59.9%)": {
+      "n": 2418,
+      "win_rate_pct": 51.7,
+      "trap_rate_pct": 33.9,
+      "avg_ret_5d_pct": 0.27,
+      "avg_ret_10d_pct": 1.06,
+      "avg_ret_20d_pct": 2.23,
+      "avg_r_multiple": 0.44,
+      "profit_factor": 1.82
+    },
+    "LOW (<45%)": {
+      "n": 1267,
+      "win_rate_pct": 42.1,
+      "trap_rate_pct": 36.5,
+      "avg_ret_5d_pct": -0.01,
+      "avg_ret_10d_pct": 0.26,
+      "avg_ret_20d_pct": 1.08,
+      "avg_r_multiple": 0.24,
+      "profit_factor": 1.47
+    }
+  },
+  "headline": {
+    "squeeze_win_rate_pct": 67.2,
+    "trap_win_rate_pct": 42.6,
+    "win_rate_edge_pct": 24.6,
+    "squeeze_avg_10d_pct": 4.08,
+    "trap_avg_10d_pct": 0.3,
+    "squeeze_profit_factor": 2.64,
+    "trap_rate_squeeze_pct": 23.5,
+    "trap_rate_distribution_pct": 36.3
+  }
+}

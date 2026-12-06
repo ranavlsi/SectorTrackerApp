@@ -34,6 +34,11 @@ except ImportError:
     from backend.market_cap_utils import fetch_and_cache_market_caps
 
 try:
+    import market_hours
+except ImportError:
+    from backend import market_hours
+
+try:
     from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.data.requests import StockSnapshotRequest, StockBarsRequest
     from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
@@ -160,10 +165,12 @@ def fire_alert(ticker, setup_name, msg, color="#10b981", council="🎯 INTRADAY 
     save_alert_cache(cache)
     payload = {
         "council": council,
+        "source": "intraday_radar",
+        "type": "INTRADAY_RADAR",
         "ticker": ticker,
         "setup": f"[{setup_name}] {msg}",
         "color": color,
-        "send_telegram": False
+        "send_telegram": True,
     }
     try:
         requests.post("http://127.0.0.1:5000/api/webhook_alert", json=payload, timeout=0.6)
@@ -251,19 +258,288 @@ def load_cross_engine_context():
 
 
 def get_session_phase_est():
-    """Returns ('PREMARKET' | 'REGULAR' | 'AFTERHOURS' | 'POST_CLOSE', label_str, now_est)."""
-    est = pytz.timezone('US/Eastern')
-    now_est = datetime.now(est)
-    if now_est.weekday() >= 5:
-        return 'POST_CLOSE', 'WEEKEND / LAST SESSION + PREMARKET REPLAY', now_est
-    mins = now_est.hour * 60 + now_est.minute
-    if 4 * 60 <= mins < 9 * 60 + 30:
-        return 'PREMARKET', f"🌅 LIVE PREMARKET SURVEILLANCE (04:00–09:30 ET • {now_est.strftime('%H:%M ET')})", now_est
-    elif 9 * 60 + 30 <= mins <= 16 * 60:
-        return 'REGULAR', f"🟢 LIVE REGULAR SESSION + PMH/PML TRACKING ({now_est.strftime('%H:%M ET')})", now_est
-    elif 16 * 60 < mins <= 20 * 60:
-        return 'AFTERHOURS', f"🌆 EXTENDED HOURS + SESSION PMH/PML ({now_est.strftime('%H:%M ET')})", now_est
-    return 'POST_CLOSE', f"🌙 OVERNIGHT / PREMARKET PREP ({now_est.strftime('%H:%M ET')})", now_est
+    """Returns ('OVERNIGHT' | 'PREMARKET' | 'REGULAR' | 'AFTERHOURS' | 'MAINTENANCE_PAUSE' | 'POST_CLOSE', label_str, now_est)."""
+    now_est = market_hours.now_et()
+    label = market_hours.session_label(now_est)
+    ts_str = now_est.strftime('%H:%M ET')
+    if label == 'OVERNIGHT':
+        return 'OVERNIGHT', f"🌙 LIVE 23/5 OVERNIGHT SESSION (21:00–04:00 ET • {ts_str})", now_est
+    if label == 'PREMARKET':
+        return 'PREMARKET', f"🌅 LIVE PREMARKET SURVEILLANCE (04:00–09:30 ET • {ts_str})", now_est
+    if label == 'REGULAR':
+        return 'REGULAR', f"🟢 LIVE REGULAR SESSION + 23/5 LEVELS ({ts_str})", now_est
+    if label == 'AFTERHOURS':
+        return 'AFTERHOURS', f"🌆 LIVE 23/5 AFTER-HOURS SESSION (16:00–20:00 ET • {ts_str})", now_est
+    if label == 'MAINTENANCE_PAUSE':
+        return 'MAINTENANCE_PAUSE', f"⏸️ DAILY 1H MAINTENANCE PAUSE (20:00–21:00 ET • {ts_str})", now_est
+    return 'POST_CLOSE', f"⏸️ WEEKEND / HOLIDAY CLOSE (REOPENS SUN 21:00 ET • {ts_str})", now_est
+
+
+def detect_intraday_smc_patterns(
+    bars_df: pd.DataFrame,
+    pmh: float = None,
+    pml: float = None,
+    orb_high: float = None,
+    orb_low: float = None,
+) -> dict:
+    """
+    Detect 5-minute Smart Money Concepts (SMC) intraday structures:
+      1. Multi-pool Liquidity Sweep & Reclaim (PML/ORB_LOW/5m Swing SSL or PMH/ORB_HIGH/5m Swing BSL)
+      2. Unmitigated Fair Value Gap (FVG) + Tapping vs Fresh status
+      3. Inverse Fair Value Gap (IFVG) after decisive close through opposing FVG
+      4. Sweep + FVG/IFVG Combo Confluence
+    """
+    empty = {
+        "sweep": None,
+        "fvg": None,
+        "ifvg": None,
+        "has_sweep": False,
+        "has_fvg": False,
+        "has_ifvg": False,
+        "is_smc_combo": False,
+        "combo_label": None,
+        "summary": "",
+    }
+    if bars_df is None or len(bars_df) < 5:
+        return empty
+
+    opens = pd.to_numeric(bars_df["Open"], errors="coerce").to_numpy(dtype=float)
+    highs = pd.to_numeric(bars_df["High"], errors="coerce").to_numpy(dtype=float)
+    lows = pd.to_numeric(bars_df["Low"], errors="coerce").to_numpy(dtype=float)
+    closes = pd.to_numeric(bars_df["Close"], errors="coerce").to_numpy(dtype=float)
+
+    n = len(closes)
+    curr_close = float(closes[-1])
+    if n < 5 or not math.isfinite(curr_close) or curr_close <= 0:
+        return empty
+
+    ranges = np.maximum(1e-6, highs - lows)
+    atr5 = float(np.nanmedian(ranges))
+    if not math.isfinite(atr5) or atr5 <= 0:
+        atr5 = curr_close * 0.002
+    atr5 = max(atr5, curr_close * 0.0012)
+    min_gap = max(curr_close * 0.0007, 0.20 * atr5)
+
+    # --- 1. Multi-Pool Liquidity Sweep (last 6 bars) ---
+    ssl_pools = []  # (priority, bar_min_idx, pool_name, level)
+    bsl_pools = []
+    if pml and math.isfinite(pml) and pml > 0:
+        ssl_pools.append((2, -1, "PML", float(pml)))
+    if orb_low and math.isfinite(orb_low) and orb_low > 0:
+        ssl_pools.append((2, -1, "ORB_LOW", float(orb_low)))
+    if pmh and math.isfinite(pmh) and pmh > 0:
+        bsl_pools.append((2, -1, "PMH", float(pmh)))
+    if orb_high and math.isfinite(orb_high) and orb_high > 0:
+        bsl_pools.append((2, -1, "ORB_HIGH", float(orb_high)))
+
+    if n >= 7:
+        for k_i in range(2, n - 3):
+            win_lo = lows[k_i - 2 : k_i + 3]
+            if lows[k_i] == float(np.min(win_lo)) and (lows[k_i] < lows[k_i - 1] or lows[k_i] < lows[k_i + 1]):
+                ssl_pools.append((1, k_i, "5M_SWING", float(lows[k_i])))
+            win_hi = highs[k_i - 2 : k_i + 3]
+            if highs[k_i] == float(np.max(win_hi)) and (highs[k_i] > highs[k_i - 1] or highs[k_i] > highs[k_i + 1]):
+                bsl_pools.append((1, k_i, "5M_SWING", float(highs[k_i])))
+
+    sweep_cands = []
+    scan_start = max(2, n - 6)
+    for i in range(scan_start, n):
+        clv_i = (closes[i] - lows[i]) / ranges[i]
+        for prio, ref_idx, p_name, lvl in ssl_pools:
+            if ref_idx >= 0 and (i - ref_idx) < 3:
+                continue
+            if lows[i] < lvl * 0.9995 and closes[i] > lvl * 1.0002 and clv_i >= 0.50 and curr_close >= lvl * 0.999:
+                sweep_cands.append((
+                    prio,
+                    -((n - 1) - i),
+                    {
+                        "detected": True,
+                        "side": "BULL_SSL",
+                        "pool": p_name,
+                        "level": round(lvl, 2),
+                        "extreme": round(float(lows[i]), 2),
+                        "bars_ago": int((n - 1) - i),
+                        "label": f"🪤 Bull SSL Sweep ${lvl:.2f} ({p_name})",
+                    },
+                ))
+        for prio, ref_idx, p_name, lvl in bsl_pools:
+            if ref_idx >= 0 and (i - ref_idx) < 3:
+                continue
+            if highs[i] > lvl * 1.0005 and closes[i] < lvl * 0.9998 and clv_i <= 0.50 and curr_close <= lvl * 1.001:
+                sweep_cands.append((
+                    prio,
+                    -((n - 1) - i),
+                    {
+                        "detected": True,
+                        "side": "BEAR_BSL",
+                        "pool": p_name,
+                        "level": round(lvl, 2),
+                        "extreme": round(float(highs[i]), 2),
+                        "bars_ago": int((n - 1) - i),
+                        "label": f"🪤 Bear BSL Sweep ${lvl:.2f} ({p_name})",
+                    },
+                ))
+
+    best_sweep = None
+    if sweep_cands:
+        sweep_cands.sort(key=lambda x: (x[0], x[1], 1 if x[2]["side"] == "BULL_SSL" else 0), reverse=True)
+        best_sweep = sweep_cands[0][2]
+
+    # --- 2 & 3. 3-Candle FVG & Inverse FVG (IFVG) ---
+    active_fvgs = []
+    active_ifvgs = []
+
+    for i in range(2, n):
+        # Bullish FVG: lows[i] > highs[i-2]
+        if lows[i] > highs[i - 2] and (lows[i] - highs[i - 2]) >= min_gap and closes[i - 1] > opens[i - 1]:
+            gap_lo = float(highs[i - 2])
+            gap_hi = float(lows[i])
+            mid = (gap_lo + gap_hi) / 2.0
+            gap_pct = round(((gap_hi - gap_lo) / max(0.01, gap_lo)) * 100.0, 2)
+            inv_idx = None
+            tapped_recent = False
+            for j in range(i + 1, n):
+                if closes[j] < gap_lo * 0.9998:
+                    inv_idx = j
+                    break
+                if j >= max(i + 1, n - 5) and lows[j] <= gap_hi * 1.0005:
+                    tapped_recent = True
+            if inv_idx is None:
+                bars_ago = (n - 1) - i
+                near_price = abs(mid - curr_close) / curr_close <= 0.015
+                if tapped_recent or bars_ago <= 14 or near_price:
+                    st = "TAPPING" if tapped_recent else "FRESH"
+                    prio = (2 if st == "TAPPING" else 1, -bars_ago, 1)
+                    active_fvgs.append((
+                        prio,
+                        {
+                            "detected": True,
+                            "side": "BULL",
+                            "status": st,
+                            "low": round(gap_lo, 2),
+                            "high": round(gap_hi, 2),
+                            "mid": round(mid, 2),
+                            "gap_pct": gap_pct,
+                            "bars_ago": int(bars_ago),
+                            "label": f"🟩 Bull FVG ${gap_lo:.2f}–${gap_hi:.2f} ({st})",
+                        },
+                    ))
+            else:
+                inv_ago = (n - 1) - inv_idx
+                if inv_ago <= 12 and curr_close <= gap_hi * 1.0015:
+                    retesting = any(highs[k] >= gap_lo * 0.9995 for k in range(inv_idx + 1, n))
+                    st = "RETESTING" if retesting else "CONFIRMED"
+                    prio = (2 if st == "RETESTING" else 1, -inv_ago, 0)
+                    active_ifvgs.append((
+                        prio,
+                        {
+                            "detected": True,
+                            "side": "BEAR",
+                            "status": st,
+                            "low": round(gap_lo, 2),
+                            "high": round(gap_hi, 2),
+                            "mid": round(mid, 2),
+                            "gap_pct": gap_pct,
+                            "bars_ago": int(inv_ago),
+                            "label": f"🔄 Bear IFVG ${gap_lo:.2f}–${gap_hi:.2f} ({st})",
+                        },
+                    ))
+
+        # Bearish FVG: highs[i] < lows[i-2]
+        if highs[i] < lows[i - 2] and (lows[i - 2] - highs[i]) >= min_gap and closes[i - 1] < opens[i - 1]:
+            gap_lo = float(highs[i])
+            gap_hi = float(lows[i - 2])
+            mid = (gap_lo + gap_hi) / 2.0
+            gap_pct = round(((gap_hi - gap_lo) / max(0.01, gap_lo)) * 100.0, 2)
+            inv_idx = None
+            tapped_recent = False
+            for j in range(i + 1, n):
+                if closes[j] > gap_hi * 1.0002:
+                    inv_idx = j
+                    break
+                if j >= max(i + 1, n - 5) and highs[j] >= gap_lo * 0.9995:
+                    tapped_recent = True
+            if inv_idx is None:
+                bars_ago = (n - 1) - i
+                near_price = abs(mid - curr_close) / curr_close <= 0.015
+                if tapped_recent or bars_ago <= 14 or near_price:
+                    st = "TAPPING" if tapped_recent else "FRESH"
+                    prio = (2 if st == "TAPPING" else 1, -bars_ago, 0)
+                    active_fvgs.append((
+                        prio,
+                        {
+                            "detected": True,
+                            "side": "BEAR",
+                            "status": st,
+                            "low": round(gap_lo, 2),
+                            "high": round(gap_hi, 2),
+                            "mid": round(mid, 2),
+                            "gap_pct": gap_pct,
+                            "bars_ago": int(bars_ago),
+                            "label": f"🟥 Bear FVG ${gap_lo:.2f}–${gap_hi:.2f} ({st})",
+                        },
+                    ))
+            else:
+                inv_ago = (n - 1) - inv_idx
+                if inv_ago <= 12 and curr_close >= gap_lo * 0.9985:
+                    retesting = any(lows[k] <= gap_hi * 1.0005 for k in range(inv_idx + 1, n))
+                    st = "RETESTING" if retesting else "CONFIRMED"
+                    prio = (2 if st == "RETESTING" else 1, -inv_ago, 1)
+                    active_ifvgs.append((
+                        prio,
+                        {
+                            "detected": True,
+                            "side": "BULL",
+                            "status": st,
+                            "low": round(gap_lo, 2),
+                            "high": round(gap_hi, 2),
+                            "mid": round(mid, 2),
+                            "gap_pct": gap_pct,
+                            "bars_ago": int(inv_ago),
+                            "label": f"🔄 Bull IFVG ${gap_lo:.2f}–${gap_hi:.2f} ({st})",
+                        },
+                    ))
+
+    best_fvg = max(active_fvgs, key=lambda x: x[0])[1] if active_fvgs else None
+    best_ifvg = max(active_ifvgs, key=lambda x: x[0])[1] if active_ifvgs else None
+
+    is_combo = False
+    combo_label = None
+    if best_sweep:
+        if best_sweep["side"] == "BULL_SSL":
+            if best_ifvg and best_ifvg["side"] == "BULL":
+                is_combo = True
+                combo_label = "👑 Bull Sweep + IFVG Flip"
+            elif best_fvg and best_fvg["side"] == "BULL":
+                is_combo = True
+                combo_label = "👑 Bull Sweep + FVG Tap" if best_fvg["status"] == "TAPPING" else "👑 Bull Sweep + FVG"
+        else:
+            if best_ifvg and best_ifvg["side"] == "BEAR":
+                is_combo = True
+                combo_label = "👑 Bear Sweep + IFVG Flip"
+            elif best_fvg and best_fvg["side"] == "BEAR":
+                is_combo = True
+                combo_label = "👑 Bear Sweep + FVG"
+
+    summary_parts = []
+    if best_sweep:
+        summary_parts.append(best_sweep["label"])
+    if best_fvg:
+        summary_parts.append(best_fvg["label"])
+    if best_ifvg:
+        summary_parts.append(best_ifvg["label"])
+
+    return {
+        "sweep": best_sweep,
+        "fvg": best_fvg,
+        "ifvg": best_ifvg,
+        "has_sweep": bool(best_sweep),
+        "has_fvg": bool(best_fvg),
+        "has_ifvg": bool(best_ifvg),
+        "is_smc_combo": is_combo,
+        "combo_label": combo_label,
+        "summary": " · ".join(summary_parts),
+    }
 
 
 def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
@@ -329,16 +605,19 @@ def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
 
     sip_map = {}
     iex_map = {}
-    if now_et.weekday() < 5 and now_et.hour >= 4:
-        if sip_end > start_today + timedelta(minutes=1):
-            sip_map = _fetch_bars_dict(alpaca_list, start_today, sip_end, DataFeed.SIP, chunk_size=200)
-        iex_start = max(start_today, now_et - timedelta(minutes=30))
+    sess_start_live = market_hours.session_start_et(now_et)
+    if market_hours.is_23x5_session_open(now_et):
+        # Look back 3 days before 21:00 ET session start so Friday's RTH close stays available for Sunday night overnight
+        sip_start = sess_start_live - timedelta(days=3)
+        if sip_end > sip_start + timedelta(minutes=1):
+            sip_map = _fetch_bars_dict(alpaca_list, sip_start, sip_end, DataFeed.SIP, chunk_size=150)
+        iex_start = max(sess_start_live, now_et - timedelta(minutes=30))
         iex_map = _fetch_bars_dict(alpaca_list, iex_start, None, DataFeed.IEX, chunk_size=200)
-        # Holiday fallback if neither feed returned today's bars
+        # Holiday fallback if neither feed returned bars
         if not sip_map and not iex_map:
             sip_map = _fetch_bars_dict(alpaca_list, now_et - timedelta(days=5), sip_end, DataFeed.SIP, chunk_size=50)
     else:
-        # Weekend or overnight (00:00–03:59 ET) replay from recent 5D SIP bars
+        # Weekend / Maintenance pause replay from recent 5D SIP bars
         sip_map = _fetch_bars_dict(alpaca_list, now_et - timedelta(days=5), sip_end, DataFeed.SIP, chunk_size=50)
 
     for a_sym, orig_sym in alpaca_to_sym.items():
@@ -368,42 +647,63 @@ def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
             if sub.empty:
                 continue
 
-            # Isolate the latest trading date present in the 5m feed
-            latest_date_str = sub.index[-1].strftime('%Y-%m-%d')
-            day_bars = sub[sub.index.strftime('%Y-%m-%d') == latest_date_str]
-            if day_bars.empty:
+            # Isolate the active (or latest completed) 23-hour trading session anchored at 21:00 ET
+            last_bar_dt = sub.index[-1].to_pydatetime()
+            if market_hours.is_23x5_session_open(now_et):
+                sess_start_ts = pd.Timestamp(market_hours.session_start_et(now_et))
+            else:
+                sess_start_ts = pd.Timestamp(market_hours.session_start_et(last_bar_dt))
+            sess_end_ts = sess_start_ts + pd.Timedelta(hours=23)
+            session_bars = sub[(sub.index >= sess_start_ts) & (sub.index <= sess_end_ts)]
+            if session_bars.empty:
+                sess_start_ts = pd.Timestamp(market_hours.session_start_et(last_bar_dt))
+                sess_end_ts = sess_start_ts + pd.Timedelta(hours=23)
+                session_bars = sub[(sub.index >= sess_start_ts) & (sub.index <= sess_end_ts)]
+            if session_bars.empty:
                 continue
 
-            # Prior day regular-session close for accurate premarket gap calculation
-            prior_bars = sub[sub.index.strftime('%Y-%m-%d') < latest_date_str]
+            latest_date_str = market_hours.active_trade_date_et(last_bar_dt).isoformat()
+
+            # Prior day regular-session close for accurate overnight/premarket gap calculation
+            prior_bars = sub[sub.index < sess_start_ts]
             prior_reg = prior_bars.between_time('09:30', '16:00') if not prior_bars.empty else pd.DataFrame()
             prev_reg_close = float(prior_reg['Close'].iloc[-1]) if not prior_reg.empty else (
                 float(prior_bars['Close'].iloc[-1]) if not prior_bars.empty else None
             )
 
-            # Premarket window: 04:00 to 09:29 ET
-            pm_bars = day_bars.between_time('04:00', '09:29')
-            # Regular session window: 09:30 to 16:00 ET
-            reg_bars = day_bars.between_time('09:30', '16:00')
-            # First 15m Opening Range: 09:30 to 09:44 ET
-            orb_bars = day_bars.between_time('09:30', '09:44')
+            hh = session_bars.index.hour
+            mm = session_bars.index.minute
+            mins_arr = hh * 60 + mm
 
-            pmh = float(pm_bars['High'].max()) if not pm_bars.empty else None
-            pml = float(pm_bars['Low'].min()) if not pm_bars.empty else None
-            pm_vol = int(pm_bars['Volume'].fillna(0).sum()) if not pm_bars.empty else 0
-            pm_last = float(pm_bars['Close'].iloc[-1]) if not pm_bars.empty else None
+            # Overnight window: 21:00–03:59 ET
+            on_bars = session_bars[(hh >= 21) | (hh < 4)]
+            # Premarket window: 04:00–09:29 ET
+            pm_bars = session_bars[(mins_arr >= 4 * 60) & (mins_arr < 9 * 60 + 30)]
+            # Combined pre-open bars (21:00–09:29 ET)
+            preopen_bars = session_bars[(hh >= 21) | (mins_arr < 9 * 60 + 30)]
+            # Regular session window: 09:30–16:00 ET
+            reg_bars = session_bars[(mins_arr >= 9 * 60 + 30) & (mins_arr <= 16 * 60)]
+            # First 15m Opening Range: 09:30–09:44 ET
+            orb_bars = session_bars[(mins_arr >= 9 * 60 + 30) & (mins_arr <= 9 * 60 + 44)]
 
-            # Active session bars from 04:00 ET onward (Premarket + Regular)
-            active_bars = day_bars.between_time('04:00', '16:00')
-            if active_bars.empty:
-                active_bars = day_bars
+            onh = float(on_bars['High'].max()) if not on_bars.empty else None
+            onl = float(on_bars['Low'].min()) if not on_bars.empty else None
+            on_vol = int(on_bars['Volume'].fillna(0).sum()) if not on_bars.empty else 0
+
+            pmh = float(pm_bars['High'].max()) if not pm_bars.empty else onh
+            pml = float(pm_bars['Low'].min()) if not pm_bars.empty else onl
+            pm_vol = int(preopen_bars['Volume'].fillna(0).sum()) if not preopen_bars.empty else 0
+            pm_last = float(preopen_bars['Close'].iloc[-1]) if not preopen_bars.empty else None
+
+            # Active session bars span the full 23/5 session (21:00–20:00 ET)
+            active_bars = session_bars
 
             live_price = float(active_bars['Close'].iloc[-1])
             session_high = float(active_bars['High'].max())
             session_low = float(active_bars['Low'].min())
             session_open = float(reg_bars['Open'].iloc[0]) if not reg_bars.empty else float(active_bars['Open'].iloc[0])
 
-            # Cumulative Anchored VWAP (anchored from 04:00 ET session start)
+            # Cumulative Anchored VWAP (anchored from 21:00 ET 23/5 session start)
             typ = (active_bars['High'] + active_bars['Low'] + active_bars['Close']) / 3.0
             vol_s = active_bars['Volume'].fillna(0).astype(float)
             cum_v = vol_s.cumsum()
@@ -416,10 +716,10 @@ def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
             reg_high = float(reg_bars['High'].max()) if not reg_bars.empty else None
             reg_low = float(reg_bars['Low'].min()) if not reg_bars.empty else None
 
-            # Downsample or pad active_bars (Premarket + Regular) to ~28 points for the sparkline
+            # Downsample or pad active_bars (23/5 session) to ~28 points for the sparkline
             raw_prices = active_bars['Close'].astype(float).round(2).tolist()
             raw_vwap = [round(float(x), 2) for x in vwap_series]
-            pm_bar_count = len(pm_bars)
+            pm_bar_count = len(preopen_bars)
 
             if len(raw_prices) > 30:
                 idxs = np.linspace(0, len(raw_prices) - 1, 28).astype(int)
@@ -431,6 +731,15 @@ def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
                 spark_vwap = raw_vwap
                 pm_split_idx = min(pm_bar_count, len(spark_prices))
 
+            smc_source = active_bars if len(active_bars) >= 6 else reg_bars
+            smc_5m = detect_intraday_smc_patterns(
+                smc_source,
+                pmh=pmh,
+                pml=pml,
+                orb_high=orb_high,
+                orb_low=orb_low,
+            )
+
             intra_map[orig_sym] = {
                 "date": latest_date_str,
                 "live_price": live_price,
@@ -440,6 +749,9 @@ def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
                 "session_low": session_low,
                 "reg_high": reg_high,
                 "reg_low": reg_low,
+                "onh": onh,
+                "onl": onl,
+                "on_vol": on_vol,
                 "pmh": pmh,
                 "pml": pml,
                 "pm_vol": pm_vol,
@@ -451,6 +763,7 @@ def fetch_live_premarket_and_intraday_map(tickers: list) -> dict:
                 "spark_prices": spark_prices,
                 "spark_vwap": spark_vwap,
                 "pm_split_idx": pm_split_idx,
+                "smc_5m": smc_5m,
             }
         except Exception:
             continue
@@ -698,11 +1011,16 @@ def get_hybrid_intraday_live_map(tickers: list, session_phase: str, force_bars: 
             if snap.get('daily_vwap') and not entry.get('live_vwap'):
                 entry['live_vwap'] = float(snap['daily_vwap'])
 
-            if session_phase == 'PREMARKET':
+            if session_phase in ('OVERNIGHT', 'PREMARKET'):
                 if entry.get('pmh') is not None:
                     entry['pmh'] = max(float(entry['pmh']), lp)
                 if entry.get('pml') is not None:
                     entry['pml'] = min(float(entry['pml']), lp)
+                if session_phase == 'OVERNIGHT':
+                    if entry.get('onh') is not None:
+                        entry['onh'] = max(float(entry['onh']), lp)
+                    if entry.get('onl') is not None:
+                        entry['onl'] = min(float(entry['onl']), lp)
 
             sp = entry.get('spark_prices') or []
             if sp:
@@ -915,11 +1233,12 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
         pm_status = f"📐 IN PM RANGE (${pml:.2f}–${pmh:.2f})"
         pm_state_code = "INSIDE_PM"
 
-    # 15m Opening Range High & Low (during PREMARKET, ORB is anchored to PMH / PML until 9:30–9:45 ET completes)
+    # 15m Opening Range High & Low (during OVERNIGHT/PREMARKET, ORB is anchored to ONH/PMH & ONL/PML until 9:30–9:45 ET completes)
+    is_pre_open = session_phase in ('OVERNIGHT', 'PREMARKET')
     if intra_live.get('orb_high') and intra_live.get('orb_low'):
         orb_high = round(float(intra_live['orb_high']), 2)
         orb_low = round(float(intra_live['orb_low']), 2)
-    elif session_phase == 'PREMARKET':
+    elif is_pre_open:
         orb_high = pmh
         orb_low = pml
     else:
@@ -929,7 +1248,7 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
     if curr_price > orb_high:
         orb_pivot = orb_high
     else:
-        orb_pivot = round(max(orb_high, pmh if session_phase == 'PREMARKET' else curr_price * 0.996), 2)
+        orb_pivot = round(max(orb_high, pmh if is_pre_open else curr_price * 0.996), 2)
 
     # Intraday / Premarket Anchored VWAP & Volume Profile POC (HVN Proxy)
     typical_price = round((curr_high + curr_low + curr_price) / 3.0, 2)
@@ -1024,12 +1343,52 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
 
     is_hod_thrust = (curr_price > pdh * 1.001 and day_change_pct >= 1.35 and clv >= 0.78)
     is_gamma_sweep = (has_real_opt_flow and call_put_ratio >= 1.70 and vol_multiplier >= 1.45) or (call_put_ratio >= 2.50 and vol_multiplier >= 1.95)
-    is_liquidity_sweep = (
+    smc_raw = intra_live.get('smc_5m') or {}
+    smc = {
+        "sweep": dict(smc_raw["sweep"]) if smc_raw.get("sweep") else None,
+        "fvg": dict(smc_raw["fvg"]) if smc_raw.get("fvg") else None,
+        "ifvg": dict(smc_raw["ifvg"]) if smc_raw.get("ifvg") else None,
+        "has_sweep": bool(smc_raw.get("has_sweep")),
+        "has_fvg": bool(smc_raw.get("has_fvg")),
+        "has_ifvg": bool(smc_raw.get("has_ifvg")),
+        "is_smc_combo": bool(smc_raw.get("is_smc_combo")),
+        "combo_label": smc_raw.get("combo_label"),
+        "summary": smc_raw.get("summary") or "",
+    }
+    is_daily_sweep = (
         ((curr_low < pdl * 0.9995 and curr_price > pdl * 1.001) or
          (reg_low is not None and reg_low < pml * 0.999 and curr_price > pml * 1.001))
         and (clv >= 0.62)
         and not is_hod_thrust
     )
+    if is_daily_sweep and not smc["sweep"]:
+        swept_pdl = curr_low < pdl * 0.9995 and curr_price > pdl * 1.001
+        lvl_s = pdl if swept_pdl else pml
+        pool_s = "PDL" if swept_pdl else "PML"
+        smc["sweep"] = {
+            "detected": True,
+            "side": "BULL_SSL",
+            "pool": pool_s,
+            "level": round(float(lvl_s), 2),
+            "extreme": round(float(curr_low if swept_pdl else reg_low), 2),
+            "bars_ago": 0,
+            "label": f"🪤 Bull SSL Sweep ${float(lvl_s):.2f} ({pool_s})",
+        }
+        smc["has_sweep"] = True
+        if smc["ifvg"] and smc["ifvg"].get("side") == "BULL":
+            smc["is_smc_combo"] = True
+            smc["combo_label"] = "👑 Bull Sweep + IFVG Flip"
+        elif smc["fvg"] and smc["fvg"].get("side") == "BULL":
+            smc["is_smc_combo"] = True
+            smc["combo_label"] = "👑 Bull Sweep + FVG"
+        parts_s = [p["label"] for p in (smc["sweep"], smc["fvg"], smc["ifvg"]) if p]
+        smc["summary"] = " · ".join(parts_s)
+
+    is_liquidity_sweep = bool(is_daily_sweep or smc.get("has_sweep"))
+    is_fvg_gap = bool(smc.get("has_fvg"))
+    is_ifvg_flip = bool(smc.get("has_ifvg"))
+    is_smc_combo = bool(smc.get("is_smc_combo"))
+
     is_orb_breakout = (
         (curr_price > orb_pivot * 1.0005)
         and (0.05 <= orb_dist_pct <= 1.80)
@@ -1050,18 +1409,27 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
     pivot_info = compute_near_pivot_status(curr_price, pmh, orb_pivot, pdh, pwh, curr_high)
 
     # Assign Primary Playbook Badge so each of the intraday playbooks represents its true microstructure archetype
-    if session_phase == 'PREMARKET' and is_pmh_breakout:
+    if is_pre_open and is_pmh_breakout:
         playbook_type = 'PMH_BREAKOUT'
-        playbook_label = '🌅 Premarket High (PMH) Breakout'
-    elif is_liquidity_sweep:
+        playbook_label = '🌙 Overnight High (ONH) Breakout' if session_phase == 'OVERNIGHT' else '🌅 Premarket High (PMH) Breakout'
+    elif is_smc_combo and smc.get("ifvg"):
+        playbook_type = 'IFVG_FLIP'
+        playbook_label = smc.get("combo_label") or '🔄 Sweep + Inverse FVG Flip'
+    elif is_liquidity_sweep and (is_daily_sweep or (smc.get("sweep") or {}).get("pool") in ("PML", "ORB_LOW", "PMH", "ORB_HIGH")):
         playbook_type = 'LIQUIDITY_SWEEP'
-        playbook_label = '🪤 PML / PDL Liquidity Sweep Reclaim'
+        playbook_label = (smc.get("sweep") or {}).get("label") or '🪤 PML / PDL Liquidity Sweep Reclaim'
+    elif is_ifvg_flip and ((smc.get("ifvg") or {}).get("status") == "RETESTING" or (smc.get("ifvg") or {}).get("bars_ago", 9) <= 4):
+        playbook_type = 'IFVG_FLIP'
+        playbook_label = (smc.get("ifvg") or {}).get("label") or '🔄 Inverse FVG Flip (IFVG)'
     elif is_gamma_sweep:
         playbook_type = 'GAMMA_SWEEP'
         playbook_label = '⚡ Options Gamma Call Sweep'
     elif is_hod_thrust:
         playbook_type = 'HOD_THRUST'
         playbook_label = '🚀 HOD / PDH Momentum Thrust'
+    elif is_fvg_gap and (smc.get("fvg") or {}).get("status") == "TAPPING" and (smc.get("fvg") or {}).get("side") == "BULL":
+        playbook_type = 'FVG_GAP'
+        playbook_label = (smc.get("fvg") or {}).get("label") or '🟩 Bull FVG Imbalance Tap'
     elif is_orb_breakout and (gap_pct < 0.45 or orb_dist_pct <= 0.65):
         playbook_type = 'ORB_IGNITION'
         playbook_label = '🔥 15m ORB Breakout Ignition'
@@ -1083,6 +1451,15 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
     elif is_pmh_breakout:
         playbook_type = 'PMH_BREAKOUT'
         playbook_label = '🌅 Premarket High (PMH) Breakout'
+    elif is_liquidity_sweep:
+        playbook_type = 'LIQUIDITY_SWEEP'
+        playbook_label = (smc.get("sweep") or {}).get("label") or '🪤 Liquidity Sweep Reclaim'
+    elif is_ifvg_flip:
+        playbook_type = 'IFVG_FLIP'
+        playbook_label = (smc.get("ifvg") or {}).get("label") or '🔄 Inverse FVG Flip (IFVG)'
+    elif is_fvg_gap:
+        playbook_type = 'FVG_GAP'
+        playbook_label = (smc.get("fvg") or {}).get("label") or '🟩 5m Fair Value Gap (FVG)'
     elif curr_price >= vwap and clv >= 0.52:
         playbook_type = 'VWAP_RECLAIM'
         playbook_label = '⚓ Anchored VWAP Bounce / Reclaim'
@@ -1096,11 +1473,31 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
         return None
 
     all_playbooks = [playbook_type]
-    if pivot_info['is_near_pivot'] and 'NEAR_PIVOT' not in all_playbooks:
-        all_playbooks.append('NEAR_PIVOT')
+    for pb_flag, pb_code in (
+        (is_pmh_breakout, 'PMH_BREAKOUT'),
+        (is_orb_breakout, 'ORB_IGNITION'),
+        (is_vwap_reclaim, 'VWAP_RECLAIM'),
+        (is_hod_thrust, 'HOD_THRUST'),
+        (is_gamma_sweep, 'GAMMA_SWEEP'),
+        (is_liquidity_sweep, 'LIQUIDITY_SWEEP'),
+        (is_fvg_gap, 'FVG_GAP'),
+        (is_ifvg_flip, 'IFVG_FLIP'),
+        (is_bull_flag_coil, 'BULL_FLAG_COIL'),
+        (pivot_info['is_near_pivot'], 'NEAR_PIVOT'),
+    ):
+        if pb_flag and pb_code not in all_playbooks:
+            all_playbooks.append(pb_code)
 
     # Multi-Engine Confluence
     confluence_engines = ["Intraday Radar"]
+    if is_smc_combo and smc.get("combo_label"):
+        confluence_engines.append(smc["combo_label"].replace("👑 ", ""))
+    if is_liquidity_sweep:
+        confluence_engines.append("Liquidity Sweep")
+    if is_ifvg_flip:
+        confluence_engines.append("IFVG Flip")
+    if is_fvg_gap:
+        confluence_engines.append("FVG Zone")
     if pivot_info['is_near_pivot']:
         confluence_engines.append(f"Near {pivot_info['nearest_pivot_name']} Pivot")
     if is_pmh_breakout:
@@ -1118,6 +1515,12 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
 
     # Composite Intraday Tape Score (0-100)
     pivot_boost = 5.0 if pivot_info['pivot_flash_tier'] == 'BREAKING_NOW' else (3.0 if pivot_info['pivot_flash_tier'] == 'IMMINENT_COIL' else 0.0)
+    smc_boost = (
+        6.0 if is_smc_combo else
+        3.5 if is_ifvg_flip else
+        2.5 if (is_liquidity_sweep or (is_fvg_gap and (smc.get("fvg") or {}).get("status") == "TAPPING")) else
+        1.0 if is_fvg_gap else 0.0
+    )
     tape_speed_score = round(min(99.4, (
         32.0 +
         min(22.0, vol_multiplier * 6.5) +
@@ -1126,12 +1529,13 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
         (8.0 if curr_price >= vwap else 0.0) +
         (4.0 if is_pmh_breakout else 0.0) +
         pivot_boost +
+        smc_boost +
         min(12.0, (len(confluence_engines) - 1) * 3.0)
     )), 1)
     setup_grade = "A+" if tape_speed_score >= 82.0 else ("A" if tape_speed_score >= 72.0 else "B+")
 
-    # Day-Trade / Premarket-to-Opening Execution Bracket Plan
-    pivot_ref = pmh if session_phase == 'PREMARKET' else orb_pivot
+    # Day-Trade / 23-Hour Execution Bracket Plan
+    pivot_ref = pmh if is_pre_open else orb_pivot
     entry_trigger = round(max(curr_price, pivot_ref if abs(pivot_ref - curr_price) / curr_price <= 0.015 else curr_price), 2)
     vwap_stop = round(min(vwap * 0.994, entry_trigger - 0.65 * atr14), 2)
     orb_stop = round(max(min(orb_low, pml) * 0.996, entry_trigger * 0.975), 2)
@@ -1199,6 +1603,7 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
         "playbook_type": playbook_type,
         "playbook_label": playbook_label,
         "all_playbooks": all_playbooks,
+        "smc_patterns": smc,
         "rs_rating": rs_rating,
         "is_blue_dot": is_blue_dot,
         "return_5d_pct": return_5d_pct,
@@ -1228,7 +1633,11 @@ def build_intraday_candidate(sym: str, df: pd.DataFrame, spy_c_30: np.ndarray, s
             "pml": pml,
             "pm_split_idx": pm_split_idx,
             "orb_high": orb_pivot,
-            "orb_low": orb_low
+            "orb_low": orb_low,
+            "fvg_zone": smc.get("fvg"),
+            "ifvg_zone": smc.get("ifvg"),
+            "sweep_level": (smc.get("sweep") or {}).get("level"),
+            "sweep_side": (smc.get("sweep") or {}).get("side"),
         },
         "sparkline_30d": {
             "close": c_30,
@@ -1346,23 +1755,41 @@ def run_intraday_scanner(force_bars: bool = False):
     candidates.sort(key=lambda x: (x['tape_speed_score'], x['confluence_count'], x['call_put_ratio']), reverse=True)
     results = candidates[:60]
 
-    # Fire live SSE / chat alerts during active sessions for top BREAKING_NOW / IMMINENT_COIL stocks
-    if session_phase in ('PREMARKET', 'REGULAR'):
+    # Fire live SSE + Telegram alerts during active 23/5 sessions for top BREAKING_NOW / IMMINENT_COIL & SMC Combos
+    if session_phase in ('OVERNIGHT', 'PREMARKET', 'REGULAR', 'AFTERHOURS'):
         flash_alerts = [
             x for x in results
             if x.get('pivot_flash_tier') in ('BREAKING_NOW', 'IMMINENT_COIL')
         ]
         tier_rank_map = {'BREAKING_NOW': 0, 'IMMINENT_COIL': 1}
         flash_alerts.sort(key=lambda x: (tier_rank_map.get(x['pivot_flash_tier'], 9), abs(x.get('nearest_pivot_dist_pct') or 99.0)))
+        alerted_tickers = set()
         for item in flash_alerts[:5]:
             tier = item['pivot_flash_tier']
             pname = item['nearest_pivot_name']
             alert_color = "#10b981" if tier == 'BREAKING_NOW' else "#f59e0b"
+            smc_note = (item.get('smc_patterns') or {}).get('summary') or ''
+            smc_part = f" | {smc_note}" if smc_note else ""
             msg = (
                 f"{item['pivot_flash_label']} @ ${item['current_price']:.2f} "
-                f"| Cap ${item['market_cap_b']}B • Vol {item['avg_vol_20_m']}M • Score {item['tape_speed_score']}"
+                f"| Cap ${item['market_cap_b']}B • Vol {item['avg_vol_20_m']}M • Score {item['tape_speed_score']}{smc_part}"
             )
             fire_alert(item['ticker'], f"NEAR_PIVOT_{tier}_{pname}", msg, color=alert_color)
+            alerted_tickers.add(item['ticker'])
+
+        smc_combos = [
+            x for x in results
+            if x.get('ticker') not in alerted_tickers
+            and (x.get('smc_patterns') or {}).get('is_smc_combo')
+            and float(x.get('tape_speed_score') or 0) >= 85.0
+        ]
+        for item in smc_combos[:2]:
+            smc = item.get('smc_patterns') or {}
+            msg = (
+                f"{smc.get('combo_label') or item['playbook_label']} @ ${item['current_price']:.2f} "
+                f"| {smc.get('summary', '')} | Score {item['tape_speed_score']}"
+            )
+            fire_alert(item['ticker'], "SMC_COMBO", msg, color="#f59e0b")
 
     near_pivots = [x for x in results if x.get('is_near_pivot')]
     min_cap_b = min((x.get('market_cap_b', 0.0) for x in results), default=0.0)
@@ -1384,6 +1811,9 @@ def run_intraday_scanner(force_bars: bool = False):
         "hod_thrusts": sum(1 for x in results if 'HOD_THRUST' in x.get('all_playbooks', [])),
         "gamma_sweeps": sum(1 for x in results if 'GAMMA_SWEEP' in x.get('all_playbooks', [])),
         "liquidity_sweeps": sum(1 for x in results if 'LIQUIDITY_SWEEP' in x.get('all_playbooks', [])),
+        "fvg_gaps": sum(1 for x in results if 'FVG_GAP' in x.get('all_playbooks', [])),
+        "ifvg_flips": sum(1 for x in results if 'IFVG_FLIP' in x.get('all_playbooks', [])),
+        "smc_combos": sum(1 for x in results if (x.get('smc_patterns') or {}).get('is_smc_combo')),
         "bull_flag_coils": sum(1 for x in results if 'BULL_FLAG_COIL' in x.get('all_playbooks', [])),
         "blue_dot_leaders": sum(1 for x in results if x.get('is_blue_dot')),
         "min_market_cap_b": round(min_cap_b, 1),
@@ -1405,6 +1835,7 @@ def run_intraday_scanner(force_bars: bool = False):
         },
         "session_phase": session_phase,
         "session_banner": session_banner,
+        "session_metadata": market_hours.session_metadata(),
         "total_scanned": len(qualified_syms),
         "summary_kpis": summary_kpis,
         "spotlight": results[0] if results else None,

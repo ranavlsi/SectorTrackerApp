@@ -15,6 +15,7 @@ Pure, self-contained quantitative analytics for the Institutional Options Termin
 """
 
 import os
+import json
 import math
 import time
 import threading
@@ -26,10 +27,14 @@ import pandas as pd
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 PARQUET_PATH = os.path.join(DATA_DIR, "daily_ohlcv.parquet")
+EVENT_VRP_PROOF_PATH = os.path.join(DATA_DIR, "options_event_vrp_proof.json")
 
 _EQUITY_CTX_LOCK = threading.Lock()
 _EQUITY_CTX_CACHE: dict[str, tuple[float, dict]] = {}
 _EQUITY_CTX_TTL = 300.0  # 5 minutes
+
+_PROOF_LOCK = threading.Lock()
+_PROOF_CACHE: tuple[float, Optional[dict]] = (0.0, None)
 
 # Known major index / sector / bond / commodity ETFs (never display "earnings" copy)
 ETF_TICKERS = {
@@ -131,7 +136,155 @@ EMPIRICAL_VRP_TABLE = {
             "options underpriced 59.9% of the time with 43.0% exceeding +-1 sigma."
         ),
     },
+    ("EVENT_KINK", True): {
+        "cohort_label": "Event Volatility Kink (Pre-Catalyst Front Spike)",
+        "sample_size": 1388,
+        "iv_overpriced_pct": 88.0,
+        "inside_1sigma_5d_pct": 87.1,
+        "inside_128sigma_5d_pct": 92.0,
+        "gex_median_5d_move_pct": 3.23,
+        "gex_mean_fwd_rv5_pct": 45.0,
+        "crush_rate_8pt_pct": 69.8,
+        "avg_fwd_iv_chg_5d": -42.5,
+        "summary_note": (
+            "Walk-forward OOS proof (n=1,388): Event Kink setups experienced an average -42.5% 5D IV crush "
+            "(69.8% suffered >=8 pt IV drop; 88.0% overpriced FwdRV5). Avoid naked long calls/puts into peak front IV."
+        ),
+    },
+    ("EVENT_KINK", False): {
+        "cohort_label": "Event Volatility Kink (Pre-Catalyst Front Spike)",
+        "sample_size": 1388,
+        "iv_overpriced_pct": 88.0,
+        "inside_1sigma_5d_pct": 87.1,
+        "inside_128sigma_5d_pct": 92.0,
+        "gex_median_5d_move_pct": 4.71,
+        "gex_mean_fwd_rv5_pct": 49.0,
+        "crush_rate_8pt_pct": 69.8,
+        "avg_fwd_iv_chg_5d": -42.5,
+        "summary_note": (
+            "Walk-forward OOS proof (n=1,388): Event Kink setups experienced an average -42.5% 5D IV crush "
+            "(69.8% suffered >=8 pt IV drop; 88.0% overpriced FwdRV5). Use defined-risk calendars/diagonals or wait post-crush."
+        ),
+    },
+    ("POST_CRUSH_BUY", True): {
+        "cohort_label": "Post-Crush Volatility Reset (<-10 pt 5D IV Drop)",
+        "sample_size": 2986,
+        "iv_overpriced_pct": 43.6,
+        "inside_1sigma_5d_pct": 47.2,
+        "inside_128sigma_5d_pct": 61.0,
+        "gex_median_5d_move_pct": 3.23,
+        "gex_mean_fwd_rv5_pct": 58.0,
+        "avg_fwd_iv_chg_5d": 15.2,
+        "summary_note": (
+            "Walk-forward OOS proof (n=2,986): Post-Crush setups rebounded +15.2% on average in 5D ATM IV "
+            "while realizing outside +-1 sigma 52.8% of the time — favorable clean debit reset."
+        ),
+    },
+    ("POST_CRUSH_BUY", False): {
+        "cohort_label": "Post-Crush Volatility Reset (<-10 pt 5D IV Drop)",
+        "sample_size": 2986,
+        "iv_overpriced_pct": 43.6,
+        "inside_1sigma_5d_pct": 47.2,
+        "inside_128sigma_5d_pct": 61.0,
+        "gex_median_5d_move_pct": 4.71,
+        "gex_mean_fwd_rv5_pct": 64.0,
+        "avg_fwd_iv_chg_5d": 15.2,
+        "summary_note": (
+            "Walk-forward OOS proof (n=2,986): Post-Crush resets rebounded +15.2% in 5D ATM IV "
+            "with 52.8% 5D move outside +-1 sigma — high-convexity post-event entry."
+        ),
+    },
 }
+
+
+def load_event_vrp_proof() -> dict:
+    """Load persisted Walk-Forward Event VRP OOS proof JSON (mtime-cached, safe fallback)."""
+    global _PROOF_CACHE
+    try:
+        mtime = os.path.getmtime(EVENT_VRP_PROOF_PATH) if os.path.exists(EVENT_VRP_PROOF_PATH) else 0.0
+    except Exception:
+        mtime = 0.0
+
+    with _PROOF_LOCK:
+        cached_mtime, cached_data = _PROOF_CACHE
+        if cached_data is not None and cached_mtime == mtime and mtime > 0:
+            return cached_data
+        if mtime > 0:
+            try:
+                with open(EVENT_VRP_PROOF_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and data.get("regimes"):
+                    _PROOF_CACHE = (mtime, data)
+                    return data
+            except Exception:
+                pass
+
+    return {
+        "source": "empirical_default",
+        "regimes": {
+            "EVENT_KINK": {
+                "oos": {"n": 1388, "iv_overpriced_pct": 88.0, "in_raw_1s_pct": 87.1, "crush_rate_8pt_pct": 69.8, "avg_fwd_iv_chg_5d": -42.5}
+            },
+            "CLEAN_RICH_SELL": {
+                "oos": {"n": 10448, "iv_overpriced_pct": 83.7, "in_raw_1s_pct": 80.5, "crush_rate_8pt_pct": 16.0, "avg_fwd_iv_chg_5d": -4.9}
+            },
+            "CLEAN_CHEAP_BUY": {
+                "oos": {"n": 12053, "iv_overpriced_pct": 40.5, "in_raw_1s_pct": 49.9, "crush_rate_8pt_pct": 2.9, "avg_fwd_iv_chg_5d": 10.3}
+            },
+            "POST_CRUSH_BUY": {
+                "oos": {"n": 2986, "iv_overpriced_pct": 43.6, "in_raw_1s_pct": 47.2, "crush_rate_8pt_pct": 2.6, "avg_fwd_iv_chg_5d": 15.2}
+            },
+        },
+    }
+
+
+def _get_empirical_calibration(vrp_regime: str, is_pos_gex: bool, event_vol_regime: Optional[str] = None) -> dict:
+    """Resolve empirical OOS calibration cohort, prioritizing Event Kink / Post-Crush proof when active."""
+    key_regime = event_vol_regime if event_vol_regime in ("EVENT_KINK", "POST_CRUSH_BUY") else vrp_regime
+    if (key_regime, is_pos_gex) in EMPIRICAL_VRP_TABLE:
+        base = dict(EMPIRICAL_VRP_TABLE[(key_regime, is_pos_gex)])
+    else:
+        base = dict(EMPIRICAL_VRP_TABLE.get((vrp_regime, is_pos_gex), EMPIRICAL_VRP_TABLE[("FAIR_VOL", is_pos_gex)]))
+
+    proof = load_event_vrp_proof()
+    regimes = proof.get("regimes", {})
+    proof_key = {
+        "EVENT_KINK": "EVENT_KINK",
+        "POST_CRUSH_BUY": "POST_CRUSH_BUY",
+        "RICH_VOL_SELL": "CLEAN_RICH_SELL",
+        "CHEAP_VOL_BUY": "CLEAN_CHEAP_BUY",
+        "FAIR_VOL": "FAIR_VOL",
+    }.get(key_regime)
+    oos = (regimes.get(proof_key) or {}).get("oos") if proof_key else None
+    if isinstance(oos, dict) and (oos.get("n") or 0) > 0:
+        base["oos_sample_size"] = oos.get("n")
+        if oos.get("iv_overpriced_pct") is not None:
+            base["oos_iv_overpriced_pct"] = oos.get("iv_overpriced_pct")
+        if oos.get("in_raw_1s_pct") is not None:
+            base["oos_inside_1sigma_5d_pct"] = oos.get("in_raw_1s_pct")
+        if oos.get("crush_rate_8pt_pct") is not None:
+            base["crush_rate_8pt_pct"] = oos.get("crush_rate_8pt_pct")
+        if oos.get("avg_fwd_iv_chg_5d") is not None:
+            base["avg_fwd_iv_chg_5d"] = oos.get("avg_fwd_iv_chg_5d")
+        if key_regime == "EVENT_KINK":
+            base["sample_size"] = oos.get("n", base["sample_size"])
+            base["iv_overpriced_pct"] = oos.get("iv_overpriced_pct", base["iv_overpriced_pct"])
+            base["inside_1sigma_5d_pct"] = oos.get("in_raw_1s_pct", base["inside_1sigma_5d_pct"])
+            base["summary_note"] = (
+                f"Walk-forward OOS proof (n={oos.get('n', 0):,}): Event Kink setups averaged "
+                f"{oos.get('avg_fwd_iv_chg_5d', -42.5):+.1f}% 5D IV crush ({oos.get('crush_rate_8pt_pct', 69.8):.1f}% >=8pt drop; "
+                f"{oos.get('iv_overpriced_pct', 88.0):.1f}% IV>RV5) — avoid naked debit chase into peak front IV."
+            )
+        elif key_regime == "POST_CRUSH_BUY":
+            base["sample_size"] = oos.get("n", base["sample_size"])
+            base["iv_overpriced_pct"] = oos.get("iv_overpriced_pct", base["iv_overpriced_pct"])
+            base["inside_1sigma_5d_pct"] = oos.get("in_raw_1s_pct", base["inside_1sigma_5d_pct"])
+            base["summary_note"] = (
+                f"Walk-forward OOS proof (n={oos.get('n', 0):,}): Post-Crush resets rebounded "
+                f"{oos.get('avg_fwd_iv_chg_5d', 15.2):+.1f}% in 5D ATM IV ({100.0 - float(oos.get('in_raw_1s_pct', 47.2)):.1f}% "
+                f"exceeded +-1 sigma) — favorable clean debit reset."
+            )
+    return base
 
 
 def sanitize_json(obj: Any) -> Any:
@@ -354,22 +507,303 @@ def compute_realized_vol_and_stage(ticker: str, spot_fallback: float = 0.0) -> d
     return result
 
 
+def decompose_event_vol_and_kink(
+    term_structure: Optional[list[dict]] = None,
+    atm_iv_pct: float = 30.0,
+    hv_20d: Optional[float] = None,
+    iv_history_pct: Optional[list[float]] = None,
+    iv_chg_5d: Optional[float] = None,
+    earnings_days: Optional[int] = None,
+    earnings_date: Optional[str] = None,
+    is_etf: bool = False,
+) -> dict:
+    """
+    Decompose total option implied volatility into:
+      1. Clean Diffusive Volatility (sigma_fwd extracted via forward variance or causal baseline),
+      2. Discrete Event Volatility / Term-Structure Kink (V_event = (sigma_1^2 - sigma_fwd^2) * T_1),
+      3. Implied 1-Day Event Jump (+-1 sigma and ATM straddle ~ sqrt(2/pi) * sigma_event),
+      4. Walk-Forward OOS Regime ('EVENT_KINK', 'POST_CRUSH_BUY', 'CLEAN_RICH_SELL',
+         'CLEAN_CHEAP_BUY', 'FAIR_VOL').
+    """
+    iv = max(5.0, float(atm_iv_pct or 30.0))
+    if iv <= 3.0:
+        iv *= 100.0
+    hv = float(hv_20d) if (hv_20d is not None and hv_20d > 0.0) else None
+    if hv is not None and hv <= 3.0:
+        hv *= 100.0
+
+    # Normalize 30D IV history to percentage units
+    hist_clean: list[float] = []
+    for x in (iv_history_pct or []):
+        try:
+            vx = float(x)
+        except Exception:
+            continue
+        if vx <= 0:
+            continue
+        if vx <= 3.0:
+            vx *= 100.0
+        hist_clean.append(vx)
+
+    if iv_chg_5d is None and len(hist_clean) >= 5:
+        iv_chg_5d = round(iv - hist_clean[-5], 1)
+    elif iv_chg_5d is not None and abs(float(iv_chg_5d)) < 1.5 and len(hist_clean) >= 2 and iv > 10.0:
+        # Respect caller-supplied percentage-point change when already scaled
+        iv_chg_5d = round(float(iv_chg_5d), 1)
+
+    # Strictly causal 20D prior IV median (excludes current session)
+    prior_ivs = hist_clean[:-1][-15:] if len(hist_clean) >= 6 else []
+    iv_med_20d = float(np.median(prior_ivs)) if len(prior_ivs) >= 5 else None
+    iv_ratio_med = round(iv / iv_med_20d, 3) if (iv_med_20d is not None and iv_med_20d >= 5.0) else 1.0
+
+    # 1. Forward-Variance Term-Structure Kink Extraction
+    valid_cycles = []
+    for c in (term_structure or []):
+        try:
+            dte = int(c.get("dte") or 0)
+            cyc_iv = float(c.get("atm_iv") or 0.0)
+        except Exception:
+            continue
+        if cyc_iv <= 3.0 and cyc_iv > 0:
+            cyc_iv *= 100.0
+        if dte >= 1 and cyc_iv > 1.0:
+            valid_cycles.append({
+                "expiry": str(c.get("expiry") or ""),
+                "dte": dte,
+                "atm_iv": round(cyc_iv, 1),
+            })
+    valid_cycles.sort(key=lambda x: x["dte"])
+
+    front_iv = valid_cycles[0]["atm_iv"] if valid_cycles else round(iv, 1)
+    back_iv = valid_cycles[-1]["atm_iv"] if valid_cycles else round(iv, 1)
+    term_slope_pts = round(back_iv - front_iv, 1)
+
+    peak_cycle = None
+    post_cycle = None
+    sigma_fwd_pct: Optional[float] = None
+    term_kink_pts = 0.0
+    event_variance_share_pct = 0.0
+    implied_event_move_1s_pct = 0.0
+    implied_event_straddle_pct = 0.0
+    term_kink_detected = False
+
+    # Exclude 0-3 DTE ultra-short bid-ask/gamma pin noise unless an earnings catalyst is <= 4 days away
+    min_kink_dte = 1 if (earnings_days is not None and 0 <= int(earnings_days) <= 4 and not is_etf) else 4
+    near_cycles = [c for c in valid_cycles if min_kink_dte <= c["dte"] <= 60]
+    if not near_cycles:
+        near_cycles = [c for c in valid_cycles if c["dte"] <= 60]
+    if valid_cycles and near_cycles:
+        peak_cycle = max(near_cycles, key=lambda c: c["atm_iv"])
+        post_candidates = [c for c in valid_cycles if c["dte"] > peak_cycle["dte"]]
+        if post_candidates:
+            spaced = [c for c in post_candidates if c["dte"] >= peak_cycle["dte"] + 7]
+            post_cycle = spaced[0] if spaced else post_candidates[0]
+
+            s1 = peak_cycle["atm_iv"] / 100.0
+            t1 = max(1.0, float(peak_cycle["dte"])) / 365.0
+            s2 = post_cycle["atm_iv"] / 100.0
+            t2 = max(t1 + 1.0 / 365.0, float(post_cycle["dte"]) / 365.0)
+
+            min_post_iv = min(c["atm_iv"] for c in post_candidates)
+            iv_drop = peak_cycle["atm_iv"] - post_cycle["atm_iv"]
+            min_drop = peak_cycle["atm_iv"] - min_post_iv
+
+            if iv_drop >= 3.5 or min_drop >= 4.0:
+                ref_cycle = post_cycle if iv_drop >= 3.5 else min(post_candidates, key=lambda c: c["atm_iv"])
+                s2 = ref_cycle["atm_iv"] / 100.0
+                t2 = max(t1 + 1.0 / 365.0, float(ref_cycle["dte"]) / 365.0)
+                post_cycle = ref_cycle
+
+                v1 = (s1 ** 2) * t1
+                v2 = (s2 ** 2) * t2
+                if v2 > v1 and t2 > t1:
+                    fwd_var_rate = (v2 - v1) / (t2 - t1)
+                    sigma_fwd = math.sqrt(max(0.0025, fwd_var_rate))
+                    sigma_fwd = max(0.50 * s2, min(sigma_fwd, s2))
+                else:
+                    # Total variance inverted across peak -> fall back to clean back-month / HV anchor
+                    hv_dec = (hv / 100.0) if (hv is not None and hv >= 5.0) else (s2 * 0.85)
+                    sigma_fwd = max(0.05, min(s2, max(hv_dec, s2 * 0.75)))
+
+                if s1 > sigma_fwd + 0.035:
+                    v_event = max(0.0, ((s1 ** 2) - (sigma_fwd ** 2)) * t1)
+                    if v_event > 0.0 and v1 > 0.0:
+                        implied_event_move_1s_pct = round(math.sqrt(v_event) * 100.0, 2)
+                        implied_event_straddle_pct = round(implied_event_move_1s_pct * 0.7979, 2)
+                        event_variance_share_pct = round(float(np.clip((v_event / v1) * 100.0, 0.0, 99.0)), 1)
+                        sigma_fwd_pct = round(sigma_fwd * 100.0, 1)
+                        term_kink_pts = round(max(0.0, peak_cycle["atm_iv"] - sigma_fwd_pct), 1)
+                        term_kink_detected = bool(term_kink_pts >= 4.0 and event_variance_share_pct >= 18.0)
+
+    # 2. Causal 30D IV-Ramp Detection + Earnings Window Check
+    hist_kink_detected = bool(
+        (iv_ratio_med >= 1.25 and iv_chg_5d is not None and float(iv_chg_5d) >= 5.0)
+        or (iv_ratio_med >= 1.35)
+    )
+    earnings_imminent = bool(earnings_days is not None and 0 <= int(earnings_days) <= 14 and not is_etf)
+    raw_vrp = round(iv - hv, 1) if hv is not None else None
+
+    # Guard against post-crush 1-3DTE wing noise masquerading as a pre-event kink
+    is_post_crush_drop = bool(iv_chg_5d is not None and float(iv_chg_5d) <= -8.0 and (raw_vrp is None or raw_vrp < 4.0) and not earnings_imminent)
+    if is_post_crush_drop and not hist_kink_detected:
+        term_kink_detected = False
+
+    event_kink_detected = bool(
+        (term_kink_detected and (raw_vrp is None or raw_vrp >= 0.0 or earnings_imminent))
+        or hist_kink_detected
+        or (earnings_imminent and ((raw_vrp is not None and raw_vrp >= 8.0) or term_kink_pts >= 2.5))
+    )
+
+    if term_kink_detected and sigma_fwd_pct is not None:
+        clean_diffusive_iv = round(max(5.0, min(iv, sigma_fwd_pct)), 1)
+        kink_source = "TERM_CURVE_KINK"
+    elif hist_kink_detected and iv_med_20d is not None:
+        anchor = max(iv_med_20d, (hv * 0.90) if hv is not None else iv_med_20d)
+        clean_diffusive_iv = round(max(5.0, min(iv, anchor)), 1)
+        kink_source = "EARNINGS_WINDOW" if earnings_imminent else "IV_RAMP_KINK"
+    elif earnings_imminent and (raw_vrp is not None and raw_vrp >= 8.0):
+        baseline_iv = hv + 3.0 if hv is not None else (iv * 0.85)
+        if sigma_fwd_pct is not None:
+            baseline_iv = min(baseline_iv, sigma_fwd_pct)
+        clean_diffusive_iv = round(max(5.0, min(iv, baseline_iv)), 1)
+        kink_source = "EARNINGS_WINDOW"
+    else:
+        clean_diffusive_iv = round(iv, 1)
+        kink_source = "NONE"
+
+    if not event_kink_detected:
+        event_kink_pts = 0.0
+        event_variance_share_pct = 0.0
+        implied_event_move_1s_pct = 0.0
+        implied_event_straddle_pct = 0.0
+    else:
+        event_kink_pts = round(max(term_kink_pts, max(0.0, iv - clean_diffusive_iv)), 1)
+        if implied_event_move_1s_pct == 0.0 and event_kink_pts > 0.0:
+            t_horizon = (max(1, int(peak_cycle["dte"])) if peak_cycle else 14) / 365.0
+            v_ev_est = max(0.0, ((iv / 100.0) ** 2 - (clean_diffusive_iv / 100.0) ** 2) * t_horizon)
+            if v_ev_est > 0.0:
+                implied_event_move_1s_pct = round(math.sqrt(v_ev_est) * 100.0, 2)
+                implied_event_straddle_pct = round(implied_event_move_1s_pct * 0.7979, 2)
+                tot_v = ((iv / 100.0) ** 2) * t_horizon
+                if tot_v > 0:
+                    event_variance_share_pct = round(float(np.clip((v_ev_est / tot_v) * 100.0, 0.0, 99.0)), 1)
+
+    clean_vrp = round(clean_diffusive_iv - hv, 1) if hv is not None else None
+
+    # 3. Walk-Forward OOS Regime Classification
+    if event_kink_detected and (
+        term_kink_detected
+        or (raw_vrp is not None and raw_vrp >= 8.0)
+        or (earnings_imminent and event_kink_pts >= 3.0)
+    ):
+        event_vol_regime = "EVENT_KINK"
+        event_vol_badge = f"⚡ EVENT KINK (+{event_kink_pts:.1f}pt)"
+        event_vol_color = "#f43f5e"
+    elif (not event_kink_detected) and (iv_chg_5d is not None and float(iv_chg_5d) <= -10.0) and (raw_vrp is None or raw_vrp < 6.0):
+        event_vol_regime = "POST_CRUSH_BUY"
+        event_vol_badge = "🔄 POST-CRUSH RESET"
+        event_vol_color = "#38bdf8"
+    elif (not event_kink_detected) and (clean_vrp is not None and clean_vrp >= 8.0):
+        event_vol_regime = "CLEAN_RICH_SELL"
+        event_vol_badge = "💰 CLEAN RICH VRP"
+        event_vol_color = "#f59e0b"
+    elif (not event_kink_detected) and (clean_vrp is not None and clean_vrp <= -4.0):
+        event_vol_regime = "CLEAN_CHEAP_BUY"
+        event_vol_badge = "🎯 CLEAN CHEAP VRP"
+        event_vol_color = "#10b981"
+    else:
+        event_vol_regime = "FAIR_VOL"
+        event_vol_badge = "⚖️ FAIR VOL"
+        event_vol_color = "#94a3b8"
+
+    proof = load_event_vrp_proof()
+    regimes_proof = proof.get("regimes", {})
+    proof_entry = (regimes_proof.get(event_vol_regime) or {}).get("oos", {})
+
+    if event_vol_regime == "EVENT_KINK":
+        avg_crush = proof_entry.get("avg_fwd_iv_chg_5d", -42.5)
+        crush_rate = proof_entry.get("crush_rate_8pt_pct", 69.8)
+        earn_txt = f" (Earnings in {earnings_days}d)" if (earnings_days is not None and 0 <= earnings_days <= 14) else ""
+        event_vol_warning = (
+            f"Event Volatility Kink (+{event_kink_pts:.1f} vol pts{earn_txt}, implied 1D jump ±{implied_event_move_1s_pct:.1f}% / straddle ±{implied_event_straddle_pct:.1f}%): "
+            f"OOS backtest shows {avg_crush:+.1f}% avg 5D IV crush ({crush_rate:.1f}% crush rate). Avoid buying naked options into peak front IV."
+        )
+    elif event_vol_regime == "POST_CRUSH_BUY":
+        avg_reb = proof_entry.get("avg_fwd_iv_chg_5d", 15.2)
+        event_vol_warning = (
+            f"Post-Event IV Reset ({float(iv_chg_5d):+.1f} pts 5D IV drop): OOS backtest shows {avg_reb:+.1f}% avg 5D IV rebound — "
+            f"favor clean long-gamma debit spreads or directional verticals."
+        )
+    else:
+        event_vol_warning = None
+
+    return {
+        "atm_iv_pct": round(iv, 1),
+        "hv_20d": round(hv, 1) if hv is not None else None,
+        "clean_diffusive_iv": clean_diffusive_iv,
+        "event_kink_pts": event_kink_pts,
+        "event_variance_share_pct": event_variance_share_pct,
+        "implied_event_move_1s_pct": implied_event_move_1s_pct,
+        "implied_event_straddle_pct": implied_event_straddle_pct,
+        "raw_vrp_spread": raw_vrp,
+        "clean_vrp_spread": clean_vrp,
+        "event_kink_detected": event_kink_detected,
+        "term_kink_detected": term_kink_detected,
+        "hist_kink_detected": hist_kink_detected,
+        "kink_source": kink_source,
+        "event_vol_regime": event_vol_regime,
+        "event_vol_badge": event_vol_badge,
+        "event_vol_color": event_vol_color,
+        "event_vol_warning": event_vol_warning,
+        "peak_expiry": peak_cycle.get("expiry") if peak_cycle else None,
+        "peak_dte": peak_cycle.get("dte") if peak_cycle else None,
+        "peak_iv": peak_cycle.get("atm_iv") if peak_cycle else None,
+        "post_event_expiry": post_cycle.get("expiry") if post_cycle else None,
+        "post_event_dte": post_cycle.get("dte") if post_cycle else None,
+        "post_event_iv": post_cycle.get("atm_iv") if post_cycle else None,
+        "term_slope_pts": term_slope_pts,
+        "iv_med_20d": round(iv_med_20d, 1) if iv_med_20d is not None else None,
+        "iv_ratio_med": iv_ratio_med,
+        "iv_chg_5d": round(float(iv_chg_5d), 1) if iv_chg_5d is not None else None,
+        "earnings_days": int(earnings_days) if earnings_days is not None else None,
+        "earnings_date": earnings_date,
+        "oos_calibration": proof_entry,
+    }
+
+
 def compute_vrp_metrics(
     atm_iv_pct: float,
     hv_20d: Optional[float],
     hv_30d: Optional[float],
     net_gex_millions: float,
+    event_vol_info: Optional[dict] = None,
 ) -> dict:
-    """Compute Volatility Risk Premium (IV30 - HV20) and match empirical calibration."""
+    """Compute Raw & Event-Stripped Clean VRP (IV30 - HV20) and match empirical calibration."""
     iv = float(atm_iv_pct or 0.0)
     is_pos_gex = float(net_gex_millions or 0.0) >= 0.0
+    evi = event_vol_info or {}
+    event_regime = evi.get("event_vol_regime")
 
     if hv_20d is None or hv_20d <= 0.0:
-        cal = dict(EMPIRICAL_VRP_TABLE[("FAIR_VOL", is_pos_gex)])
+        cal = _get_empirical_calibration("FAIR_VOL", is_pos_gex, event_vol_regime=event_regime)
         return {
             "hv_20d": hv_20d,
             "hv_30d": hv_30d,
             "vrp_spread": None,
+            "raw_vrp_spread": None,
+            "clean_iv_pct": evi.get("clean_diffusive_iv", round(iv, 1)),
+            "clean_vrp_spread": None,
+            "event_kink_pts": evi.get("event_kink_pts", 0.0),
+            "event_variance_share_pct": evi.get("event_variance_share_pct", 0.0),
+            "implied_event_move_1s_pct": evi.get("implied_event_move_1s_pct", 0.0),
+            "implied_event_straddle_pct": evi.get("implied_event_straddle_pct", 0.0),
+            "event_kink_detected": bool(evi.get("event_kink_detected", False)),
+            "event_vol_regime": event_regime or "FAIR_VOL",
+            "event_vol_badge": evi.get("event_vol_badge", "⚖️ FAIR VOL"),
+            "event_vol_color": evi.get("event_vol_color", "#94a3b8"),
+            "event_vol_warning": evi.get("event_vol_warning"),
+            "earnings_days": evi.get("earnings_days"),
+            "earnings_date": evi.get("earnings_date"),
             "vrp_ratio": None,
             "vrp_regime": "FAIR_VOL",
             "vrp_label": "Fair IV (Baseline)",
@@ -377,27 +811,69 @@ def compute_vrp_metrics(
             "empirical_calibration": cal,
         }
 
-    vrp_spread = round(iv - float(hv_20d), 1)
+    raw_vrp = round(iv - float(hv_20d), 1)
     vrp_ratio = round(iv / max(float(hv_20d), 0.1), 2)
+    clean_iv_pct = round(float(evi.get("clean_diffusive_iv") if evi.get("clean_diffusive_iv") is not None else iv), 1)
+    clean_vrp = round(float(evi.get("clean_vrp_spread") if evi.get("clean_vrp_spread") is not None else (clean_iv_pct - float(hv_20d))), 1)
+    kink_pts = round(float(evi.get("event_kink_pts") or 0.0), 1)
+    kink_detected = bool(evi.get("event_kink_detected", False))
+    imp_jump = float(evi.get("implied_event_move_1s_pct") or 0.0)
 
-    if vrp_spread >= 8.0:
+    # Judge underlying diffusive VRP using clean_vrp (prevents event kink from masquerading as diffusive rich VRP)
+    effective_vrp = clean_vrp if kink_detected else raw_vrp
+    if effective_vrp >= 8.0:
         vrp_regime = "RICH_VOL_SELL"
-        vrp_label = f"Rich IV (+{vrp_spread:.1f} pts vs HV20 · Credit Edge)"
         vrp_color = "#10b981"
-    elif vrp_spread <= -4.0:
+    elif effective_vrp <= -4.0:
         vrp_regime = "CHEAP_VOL_BUY"
-        vrp_label = f"Cheap IV ({vrp_spread:.1f} pts vs HV20 · Debit Edge)"
         vrp_color = "#38bdf8"
     else:
         vrp_regime = "FAIR_VOL"
-        vrp_label = f"Fair IV ({vrp_spread:+.1f} pts vs HV20 · Neutral)"
         vrp_color = "#fbbf24"
 
-    cal = dict(EMPIRICAL_VRP_TABLE[(vrp_regime, is_pos_gex)])
+    if not event_regime:
+        if vrp_regime == "RICH_VOL_SELL":
+            event_regime = "CLEAN_RICH_SELL"
+        elif vrp_regime == "CHEAP_VOL_BUY":
+            event_regime = "CLEAN_CHEAP_BUY"
+        else:
+            event_regime = "FAIR_VOL"
+
+    if event_regime == "EVENT_KINK":
+        vrp_label = (
+            f"Event Kink (+{kink_pts:.1f}pt): Raw VRP {raw_vrp:+.1f} vs Clean VRP {clean_vrp:+.1f} "
+            f"(~±{imp_jump:.1f}% Event Jump)"
+        )
+        vrp_color = "#f43f5e"
+    elif event_regime == "POST_CRUSH_BUY":
+        vrp_label = f"Post-Crush Reset ({raw_vrp:+.1f} pts vs HV20 · OOS IV Rebound Edge)"
+        vrp_color = "#38bdf8"
+    elif vrp_regime == "RICH_VOL_SELL":
+        vrp_label = f"Clean Rich VRP (+{clean_vrp:.1f} pts vs HV20 · Credit Edge)"
+    elif vrp_regime == "CHEAP_VOL_BUY":
+        vrp_label = f"Clean Cheap VRP ({clean_vrp:.1f} pts vs HV20 · Debit Edge)"
+    else:
+        vrp_label = f"Fair VRP ({clean_vrp:+.1f} pts vs HV20 · Neutral)"
+
+    cal = _get_empirical_calibration(vrp_regime, is_pos_gex, event_vol_regime=event_regime)
     return {
         "hv_20d": round(float(hv_20d), 1),
         "hv_30d": round(float(hv_30d), 1) if hv_30d is not None else None,
-        "vrp_spread": vrp_spread,
+        "vrp_spread": raw_vrp,
+        "raw_vrp_spread": raw_vrp,
+        "clean_iv_pct": clean_iv_pct,
+        "clean_vrp_spread": clean_vrp,
+        "event_kink_pts": kink_pts,
+        "event_variance_share_pct": float(evi.get("event_variance_share_pct") or 0.0),
+        "implied_event_move_1s_pct": imp_jump,
+        "implied_event_straddle_pct": float(evi.get("implied_event_straddle_pct") or 0.0),
+        "event_kink_detected": kink_detected,
+        "event_vol_regime": event_regime,
+        "event_vol_badge": evi.get("event_vol_badge") or event_regime.replace("_", " "),
+        "event_vol_color": evi.get("event_vol_color") or vrp_color,
+        "event_vol_warning": evi.get("event_vol_warning"),
+        "earnings_days": evi.get("earnings_days"),
+        "earnings_date": evi.get("earnings_date"),
         "vrp_ratio": vrp_ratio,
         "vrp_regime": vrp_regime,
         "vrp_label": vrp_label,
@@ -596,9 +1072,10 @@ def build_institutional_ai_playbook(
     strike_distribution: Optional[list[dict]] = None,
     gamma_trend: Optional[dict] = None,
     flow_impact_data: Optional[dict] = None,
+    event_vol_info: Optional[dict] = None,
 ) -> dict:
     """
-    Build a conflict-aware, VRP-gated, Stage-aligned institutional options playbook
+    Build a conflict-aware, Event-Kink & VRP-gated, Stage-aligned institutional options playbook
     with listed strikes, structural R:R, Black-Scholes POP/POT, and 5-pillar conviction (25-92).
     """
     sym = (ticker or "").upper().strip()
@@ -618,8 +1095,19 @@ def build_institutional_ai_playbook(
     trend_bias = equity_context.get("trend_bias", "NEUTRAL")
     vrp_regime = vrp_metrics.get("vrp_regime", "FAIR_VOL")
     vrp_spread = vrp_metrics.get("vrp_spread")
+    raw_vrp_spread = vrp_metrics.get("raw_vrp_spread", vrp_spread)
+    clean_vrp_spread = vrp_metrics.get("clean_vrp_spread", vrp_spread)
     hv_20d = vrp_metrics.get("hv_20d")
     emp_cal = vrp_metrics.get("empirical_calibration", {})
+
+    evi = event_vol_info or {}
+    event_vol_regime = evi.get("event_vol_regime") or vrp_metrics.get("event_vol_regime") or "FAIR_VOL"
+    event_kink_pts = float(evi.get("event_kink_pts") if evi.get("event_kink_pts") is not None else (vrp_metrics.get("event_kink_pts") or 0.0))
+    implied_event_move_1s_pct = float(evi.get("implied_event_move_1s_pct") if evi.get("implied_event_move_1s_pct") is not None else (vrp_metrics.get("implied_event_move_1s_pct") or 0.0))
+    event_kink_detected = bool(evi.get("event_kink_detected", vrp_metrics.get("event_kink_detected", event_vol_regime == "EVENT_KINK")))
+    event_vol_warning = evi.get("event_vol_warning") or vrp_metrics.get("event_vol_warning")
+    earnings_days = evi.get("earnings_days") if evi.get("earnings_days") is not None else vrp_metrics.get("earnings_days")
+    em_event = spot * (implied_event_move_1s_pct / 100.0) if implied_event_move_1s_pct > 0 else 0.0
 
     # 1. Directional Evidence Evaluation (Flow vs GEX vs Stage vs Skew)
     bull_flow = (call_vol_pct >= 58.0) or (net_delta_flow > 0 and pcr_vol <= 0.85) or (net_call_accum_5d > 0 and call_vol_pct >= 52.0)
@@ -630,8 +1118,13 @@ def build_institutional_ai_playbook(
     is_short_gamma = ngex_m < 0.0
     above_zero_gamma = spot >= zg
 
-    # Check divergences / conflicts
+    # Check divergences / conflicts (Event Kink is treated as a first-class vega conflict!)
     conflicts = []
+    if event_vol_regime == "EVENT_KINK":
+        conflicts.append(
+            event_vol_warning
+            or f"Event Volatility Kink (+{event_kink_pts:.1f} pts / ~±{implied_event_move_1s_pct:.1f}% implied jump): avoid naked long options into -42.5% OOS 5D IV crush"
+        )
     if is_short_gamma and cascade_score >= 55 and flow_dir == "BULLISH":
         conflicts.append(
             f"Call-heavy flow ({call_vol_pct:.0f}% C, {_fmt_price(abs(net_delta_flow)/1e9)}B net Δ) conflicts with negative dealer gamma ({_fmt_gex_m(ngex_m, 1)} Net GEX)"
@@ -669,8 +1162,12 @@ def build_institutional_ai_playbook(
     imb_edge = abs(float(call_vol_pct) - 50.0) / 50.0  # 0..1
     p2_flow = int(min(25, round(8 + imb_edge * 14 + (3 if vol_ratio >= 1.5 else (1 if vol_ratio >= 1.1 else 0)))))
 
-    # Pillar 3: VRP Edge (0-20)
-    if vrp_regime == "RICH_VOL_SELL":
+    # Pillar 3: Clean VRP & Event-Vol Edge (0-20)
+    if event_vol_regime == "EVENT_KINK":
+        p3_vrp = 9
+    elif event_vol_regime == "POST_CRUSH_BUY":
+        p3_vrp = 18
+    elif vrp_regime == "RICH_VOL_SELL":
         p3_vrp = 18 if (not is_short_gamma or pin_score >= 55) else 13
     elif vrp_regime == "CHEAP_VOL_BUY":
         p3_vrp = 18 if (flow_dir != "NEUTRAL" or is_short_gamma) else 13
@@ -727,7 +1224,73 @@ def build_institutional_ai_playbook(
     play_direction = "NEUTRAL"
     horizon_days = 10
 
-    if is_bear_cascade and vrp_regime != "RICH_VOL_SELL":
+    if event_vol_regime == "EVENT_KINK":
+        # Event-Volatility Kink Gating: never buy naive naked calls/puts into -42.5% OOS 5D IV crush!
+        wing_move = max(em5 * 1.15, em_event * 1.15, atr14 * 1.6)
+        if flow_dir == "BULLISH" or (flow_dir == "NEUTRAL" and trend_bias == "BULLISH"):
+            play_direction = "BULLISH"
+            k_short = snap_to_listed_strike(min(cw, spot + max(em5 * 0.85, em_event * 0.9)), strike_distribution, "up")
+            if k_short <= spot:
+                k_short = _round_to_exchange_increment(spot * 1.04, "up")
+            k_long = snap_to_listed_strike(spot, strike_distribution, "nearest")
+            stop_px = round(min(pw, spot - wing_move), 2)
+            target_px = round(max(k_short, spot + wing_move), 2)
+            action = "EVENT-KINK BULL DIAGONAL / CALENDAR"
+            action_badge = "⚡ EVENT KINK · BULL DIAGONAL"
+            headline = (
+                f"Event Kink (+{event_kink_pts:.1f}pt / ±{implied_event_move_1s_pct:.1f}% Move) — Sell Front Peak IV / Own Back-Month Calls"
+            )
+            strategy = "Event-Aware Bull Call Diagonal / Calendar Spread"
+            contract_spec = (
+                f"Sell Event-Week {_fmt_strike(k_short)} Call / Buy Post-Event (28–45 DTE) {_fmt_strike(k_long)} Call"
+            )
+            holding = "Through Event Window + Post-Crush Roll (3–10 Trading Days)"
+            horizon_days = 7
+        elif is_bear_cascade or flow_dir == "BEARISH" or trend_bias == "BEARISH":
+            play_direction = "BEARISH"
+            k_short = snap_to_listed_strike(max(pw, spot - max(em5 * 0.85, em_event * 0.9)), strike_distribution, "down")
+            if k_short >= spot:
+                k_short = _round_to_exchange_increment(spot * 0.96, "down")
+            k_long = snap_to_listed_strike(spot, strike_distribution, "nearest")
+            stop_px = round(max(cw, spot + wing_move), 2)
+            target_px = round(min(k_short, spot - wing_move), 2)
+            action = "EVENT-KINK BEAR DIAGONAL / CALENDAR"
+            action_badge = "⚡ EVENT KINK · BEAR DIAGONAL"
+            headline = (
+                f"Event Kink (+{event_kink_pts:.1f}pt / ±{implied_event_move_1s_pct:.1f}% Move) — Sell Front Peak IV / Own Back-Month Puts"
+            )
+            strategy = "Event-Aware Bear Put Diagonal / Calendar Spread"
+            contract_spec = (
+                f"Sell Event-Week {_fmt_strike(k_short)} Put / Buy Post-Event (28–45 DTE) {_fmt_strike(k_long)} Put"
+            )
+            holding = "Through Event Window + Post-Crush Roll (3–10 Trading Days)"
+            horizon_days = 7
+        else:
+            play_direction = "NEUTRAL"
+            is_credit_condor = True
+            k_put_short = snap_to_listed_strike(min(pw, spot - max(em5, em_event * 1.05)), strike_distribution, "down")
+            k_call_short = snap_to_listed_strike(max(cw, spot + max(em5, em_event * 1.05)), strike_distribution, "up")
+            if k_put_short >= spot:
+                k_put_short = _round_to_exchange_increment(spot * 0.93, "down")
+            if k_call_short <= spot:
+                k_call_short = _round_to_exchange_increment(spot * 1.07, "up")
+            stop_px = round(spot - max(abs(spot - k_put_short), wing_move), 2)
+            target_px = round(spot + max(abs(k_call_short - spot), wing_move), 2)
+            lower_be = k_put_short - max(0.5, spot * 0.015)
+            upper_be = k_call_short + max(0.5, spot * 0.015)
+            action = "EVENT-KINK DEFINED CONDOR / WAIT CRUSH"
+            action_badge = "⚡ EVENT KINK · DEFINED CONDOR"
+            headline = (
+                f"Event Kink (+{event_kink_pts:.1f}pt / ±{implied_event_move_1s_pct:.1f}% Jump) — Bracket {_fmt_strike(k_put_short)}–{_fmt_strike(k_call_short)} or Wait Post-Crush"
+            )
+            strategy = "Event-Width Iron Condor or Double Calendar (Sell Event Peak)"
+            contract_spec = (
+                f"Sell {_fmt_strike(k_put_short)} Put & {_fmt_strike(k_call_short)} Call Spreads (Sized > ±{implied_event_move_1s_pct:.1f}% Jump)"
+            )
+            holding = "Event Resolution / Post-Crush Capture (2–7 Trading Days)"
+            horizon_days = 7
+
+    elif is_bear_cascade and vrp_regime != "RICH_VOL_SELL":
         # Bearish Negative-Gamma Debit Vertical
         play_direction = "BEARISH"
         k_long = snap_to_listed_strike(spot, strike_distribution, "nearest")
@@ -893,11 +1456,25 @@ def build_institutional_ai_playbook(
         if above_zero_gamma
         else f"Spot ({_fmt_price(spot)}) trades below Zero Gamma ({_fmt_price(zg)}); sustained reclaim above {_fmt_price(zg)} invalidates bearish momentum."
     )
-    vrp_note = (
-        f"VRP is {vrp_spread:+.1f} pts ({iv:.1f}% IV30 vs {hv_20d:.1f}% HV20 -> {vrp_regime.replace('_', ' ')})"
-        if vrp_spread is not None and hv_20d is not None
-        else f"30D ATM IV is {iv:.1f}% ({iv_rank_30d:.1f}% IV Rank)"
-    )
+    if event_vol_regime == "EVENT_KINK":
+        vrp_note = (
+            f"Event Kink +{event_kink_pts:.1f} pts (~±{implied_event_move_1s_pct:.1f}% implied jump): "
+            f"Raw VRP {raw_vrp_spread:+.1f} vs Clean VRP {clean_vrp_spread:+.1f} (IV {iv:.1f}% vs HV20 {hv_20d:.1f}%)"
+            if raw_vrp_spread is not None and hv_20d is not None and clean_vrp_spread is not None
+            else f"Event Kink +{event_kink_pts:.1f} pts (~±{implied_event_move_1s_pct:.1f}% implied jump) at {iv:.1f}% ATM IV"
+        )
+    elif event_vol_regime == "POST_CRUSH_BUY":
+        vrp_note = (
+            f"Post-Crush Volatility Reset (Raw VRP {raw_vrp_spread:+.1f} pts, {iv:.1f}% IV30 vs {hv_20d:.1f}% HV20) — OOS +15.2% 5D IV rebound tailwind"
+            if raw_vrp_spread is not None and hv_20d is not None
+            else f"Post-Crush Volatility Reset at {iv:.1f}% ATM IV ({iv_rank_30d:.1f}% IV Rank)"
+        )
+    else:
+        vrp_note = (
+            f"Clean VRP is {clean_vrp_spread:+.1f} pts ({iv:.1f}% IV30 vs {hv_20d:.1f}% HV20 -> {vrp_regime.replace('_', ' ')})"
+            if clean_vrp_spread is not None and hv_20d is not None
+            else f"30D ATM IV is {iv:.1f}% ({iv_rank_30d:.1f}% IV Rank)"
+        )
     flow_note = (
         f"{call_vol_pct:.0f}% Call volume ({vol_ratio:.2f}x 20D pace, PCR Vol {pcr_vol:.2f}, 5D net call Δ {int(net_call_accum_5d):+,})"
     )
@@ -920,8 +1497,8 @@ def build_institutional_ai_playbook(
             "detail": zg_relation,
         },
         {
-            "phase": "Phase 3: VRP Pricing Check",
-            "detail": f"{vrp_note} — structure matches empirical edge ({emp_cal.get('iv_overpriced_pct', 56.5):.1f}% IV>RV cohort).",
+            "phase": "Phase 3: VRP & Event Kink Check",
+            "detail": f"{vrp_note} — OOS benchmark ({emp_cal.get('iv_overpriced_pct', 56.5):.1f}% IV>RV5).",
         },
         {
             "phase": "Phase 4: Defined-Risk Strike Entry",
@@ -954,6 +1531,14 @@ def build_institutional_ai_playbook(
         "prob_of_profit_pct": bs_probs["prob_of_profit_pct"],
         "prob_of_touch_pct": bs_probs["prob_of_touch_pct"],
         "vrp_regime": vrp_regime,
+        "raw_vrp_spread": raw_vrp_spread,
+        "clean_vrp_spread": clean_vrp_spread,
+        "event_vol_regime": event_vol_regime,
+        "event_kink_detected": event_kink_detected,
+        "event_kink_pts": round(event_kink_pts, 1),
+        "implied_event_move_1s_pct": round(implied_event_move_1s_pct, 2),
+        "event_vol_warning": event_vol_warning,
+        "earnings_days": earnings_days,
         "stage_alignment": stage_code,
         "stage_label": stage_label,
         "trend_bias": trend_bias,

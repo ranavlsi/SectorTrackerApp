@@ -1,19 +1,22 @@
 import yfinance as yf
 import json
 import os
+import re
 import math
 import datetime
+import urllib.request
 import pandas as pd
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# Expanded 28-Ticker Institutional AI, Tech & Market Leader Universe for pre-caching
-TICKERS = [
+# Fallback institutional universe ONLY used if live earnings calendar discovery is unreachable
+FALLBACK_TICKERS = [
     "NVDA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA",
     "AMD", "AVGO", "TSM", "PLTR", "ARM", "QCOM", "NFLX", "ORCL",
     "HOOD", "CRWD", "PANW", "ANET", "APP", "DELL", "LLY",
     "GE", "CAT", "JPM", "GS", "COIN", "COST"
 ]
+TICKERS = FALLBACK_TICKERS
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_DIR = os.path.join(BASE_DIR, '..', 'public')
@@ -47,6 +50,206 @@ def _load_json_safe(filename):
 
 import threading
 _YF_LOCK = threading.Lock()
+
+
+def _parse_market_cap(raw_cap):
+    if raw_cap is None:
+        return 0.0
+    if isinstance(raw_cap, (int, float)):
+        return float(raw_cap) if math.isfinite(raw_cap) else 0.0
+    s = str(raw_cap).replace('$', '').replace(',', '').strip().upper()
+    if not s:
+        return 0.0
+    mult = 1.0
+    if s.endswith('T'):
+        mult, s = 1e12, s[:-1]
+    elif s.endswith('B'):
+        mult, s = 1e9, s[:-1]
+    elif s.endswith('M'):
+        mult, s = 1e6, s[:-1]
+    try:
+        val = float(s) * mult
+        return val if math.isfinite(val) else 0.0
+    except Exception:
+        return 0.0
+
+
+def _normalize_timing(raw_time):
+    s = str(raw_time or '').strip().lower()
+    if 'pre' in s or 'bmo' in s:
+        return 'BMO'
+    if 'after' in s or 'amc' in s or 'post' in s:
+        return 'AMC'
+    return 'TBD'
+
+
+def _fetch_nasdaq_day(date_str):
+    url = f"https://api.nasdaq.com/api/calendar/earnings?date={date_str}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+            "Accept": "application/json, text/plain, */*",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        rows = (payload.get("data") or {}).get("rows") or []
+        return date_str, rows
+    except Exception:
+        return date_str, []
+
+
+def fetch_nasdaq_upcoming_earnings(horizon_days=21):
+    """Fetch upcoming US equity earnings from Nasdaq's public calendar over the next `horizon_days`."""
+    today = datetime.date.today()
+    weekdays = []
+    for off in range(0, max(1, int(horizon_days)) + 1):
+        d = today + datetime.timedelta(days=off)
+        if d.weekday() < 5:
+            weekdays.append(d.isoformat())
+
+    upcoming = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(_fetch_nasdaq_day, ds) for ds in weekdays]
+        results = [f.result() for f in futures]
+
+    # Sort chronologically so earliest upcoming date wins if a ticker repeats
+    results.sort(key=lambda x: x[0])
+    for ds, rows in results:
+        d_obj = datetime.date.fromisoformat(ds)
+        dte = (d_obj - today).days
+        for row in rows:
+            sym = str(row.get("symbol") or "").strip().upper()
+            if not re.match(r"^[A-Z]{1,5}$", sym):
+                continue
+            if sym in upcoming:
+                continue
+            mcap = _parse_market_cap(row.get("marketCap"))
+            upcoming[sym] = {
+                "ticker": sym,
+                "company_name": str(row.get("name") or sym).strip(),
+                "earnings_date": ds,
+                "days_to_earnings": dte,
+                "earnings_timing": _normalize_timing(row.get("time")),
+                "market_cap": mcap,
+                "market_cap_b": round(mcap / 1e9, 2) if mcap > 0 else 0.0,
+                "eps_forecast": str(row.get("epsForecast") or "").strip(),
+            }
+    return upcoming
+
+
+def collect_scanner_universe_map():
+    """Collect active scanner hits per ticker from existing quantitative scanner caches."""
+    hits = {}
+
+    def _add(sym, tag):
+        if not sym:
+            return
+        s = str(sym).strip().upper()
+        if re.match(r"^[A-Z]{1,5}$", s):
+            hits.setdefault(s, [])
+            if tag not in hits[s]:
+                hits[s].append(tag)
+
+    scanner_specs = [
+        ('rs_scanner_results.json', ['results', 'all_stocks', 'stocks'], 'RS 82+'),
+        ('options_screener.json', ['data', 'stocks'], 'Options Vol'),
+        ('swing_trading_setups.json', ['setups', 'all_setups', 'top_focus_setups'], '1-3W Swing'),
+        ('squeeze_results.json', ['all_squeezes', 'ttm_keltner_squeeze', 'setups'], 'Squeeze'),
+        ('clean_uptrend_results.json', ['stocks', 'results'], 'Clean Uptrend'),
+        ('best_acting_stocks.json', ['stocks', 'results'], 'Best Acting'),
+        ('deepvue_results.json', ['leaders', 'active_vcp'], 'DeepVue'),
+        ('emerging_leaders.json', ['candidates', 'leaders', 'stocks'], 'Emerging'),
+        ('screener_monitor.json', ['radar_stocks', 'stocks'], 'Monitor'),
+        ('screener_results.json', ['relative_strength', 'chop_incubation_leaders'], 'Expert RS'),
+        ('first_ma_pullback_results.json', ['results', 'stocks'], '1st Retest'),
+        ('seasonality_results.json', ['top_picks', 'seasonal_breakout_leaders'], 'Seasonality'),
+        ('realsimple_results.json', ['stocks'], 'RealSimple'),
+        ('weekly_playbook.json', ['focus_list', 'about_to_fly'], 'Weekly Playbook'),
+        ('ai_playbook.json', ['focus_list', 'all_setups'], 'AI Playbook'),
+    ]
+    for fname, keys, tag in scanner_specs:
+        raw = _load_json_safe(fname)
+        items = []
+        if isinstance(raw, list):
+            items = raw
+        elif isinstance(raw, dict):
+            for k in keys:
+                if raw.get(k):
+                    items = raw[k]
+                    break
+        for it in (items or []):
+            if not isinstance(it, dict):
+                continue
+            if fname == 'rs_scanner_results.json':
+                if (it.get('rs_rating') or 0) < 82 and not it.get('is_blue_dot'):
+                    continue
+            _add(it.get('ticker') or it.get('symbol'), tag)
+    return hits
+
+
+def discover_upcoming_earnings_universe(horizon_days=21, max_tickers=36, min_market_cap=2_000_000_000):
+    """
+    Build the dynamic upcoming-earnings radar universe:
+    Prioritizes stocks reporting within `horizon_days` that appear in platform scanners + top institutional market caps.
+    """
+    nasdaq_map = fetch_nasdaq_upcoming_earnings(horizon_days=horizon_days)
+    scanner_map = collect_scanner_universe_map()
+
+    if not nasdaq_map:
+        return [
+            {
+                "ticker": sym,
+                "earnings_date": None,
+                "days_to_earnings": None,
+                "earnings_timing": None,
+                "market_cap_b": 0.0,
+                "discovery_source": "FALLBACK",
+                "scanner_hits": scanner_map.get(sym, []),
+            }
+            for sym in FALLBACK_TICKERS[:max_tickers]
+        ]
+
+    candidates = []
+    for sym, info in nasdaq_map.items():
+        dte = info.get("days_to_earnings", 99)
+        if dte is None or dte < 0:
+            continue
+        mcap = info.get("market_cap", 0.0)
+        sc_hits = scanner_map.get(sym, [])
+        if sc_hits and mcap > 0 and mcap < 1_200_000_000:
+            continue
+        if not sc_hits and mcap < min_market_cap:
+            continue
+
+        imminent_bonus = max(0.0, 22.0 - float(dte)) * 1.8
+        scanner_bonus = len(sc_hits) * 28.0
+        cap_score = math.log10(max(mcap, 1e9)) * 8.0
+        rank_score = imminent_bonus + scanner_bonus + cap_score
+        candidates.append((rank_score, dte, -mcap, {
+            **info,
+            "discovery_source": "CALENDAR+SCANNER" if sc_hits else "EARNINGS_CALENDAR",
+            "scanner_hits": sc_hits,
+        }))
+
+    candidates.sort(key=lambda x: (-x[0], x[1], x[2]))
+    selected = [c[3] for c in candidates[:max_tickers]]
+    if not selected:
+        return [
+            {
+                "ticker": sym,
+                "earnings_date": None,
+                "days_to_earnings": None,
+                "earnings_timing": None,
+                "market_cap_b": 0.0,
+                "discovery_source": "FALLBACK",
+                "scanner_hits": scanner_map.get(sym, []),
+            }
+            for sym in FALLBACK_TICKERS[:max_tickers]
+        ]
+    return selected
 
 
 def load_shared_context(extra_tickers=None):
@@ -88,7 +291,7 @@ def load_shared_context(extra_tickers=None):
 
     # 2. Load RS Line & MarketSurge Scanner
     rs_data = _load_json_safe('rs_scanner_results.json')
-    for item in rs_data.get('all_stocks', []) or rs_data.get('stocks', []) or []:
+    for item in rs_data.get('results', []) or rs_data.get('all_stocks', []) or rs_data.get('stocks', []) or []:
         t = item.get('ticker')
         if t:
             ctx["rs_map"][t.upper()] = item
@@ -102,7 +305,11 @@ def load_shared_context(extra_tickers=None):
 
     # 4. Load Seasonality Screener
     seas_data = _load_json_safe('seasonality_results.json')
-    for item in seas_data.get('stocks', []) if isinstance(seas_data, dict) else (seas_data if isinstance(seas_data, list) else []):
+    seas_items = (
+        (seas_data.get('all_candidates', []) or seas_data.get('top_picks', []) or seas_data.get('stocks', []))
+        if isinstance(seas_data, dict) else (seas_data if isinstance(seas_data, list) else [])
+    )
+    for item in seas_items:
         t = item.get('ticker')
         if t:
             ctx["seas_map"][t.upper()] = item
@@ -120,13 +327,13 @@ def load_shared_context(extra_tickers=None):
         if item.get('ticker'):
             ctx["vdu_set"].add(item['ticker'].upper())
 
-    sqz_data = _load_json_safe('compression_squeeze_scanner.json')
-    for item in sqz_data.get('setups', []) or sqz_data.get('stocks', []) or []:
+    sqz_data = _load_json_safe('squeeze_results.json') or _load_json_safe('compression_squeeze_scanner.json')
+    for item in sqz_data.get('all_squeezes', []) or sqz_data.get('ttm_keltner_squeeze', []) or sqz_data.get('setups', []) or sqz_data.get('stocks', []) or []:
         if item.get('ticker'):
             ctx["squeeze_set"].add(item['ticker'].upper())
 
-    ret_data = _load_json_safe('first_ma_retest_scanner.json')
-    for item in ret_data.get('setups', []) or ret_data.get('stocks', []) or []:
+    ret_data = _load_json_safe('first_ma_pullback_results.json') or _load_json_safe('first_ma_retest_scanner.json')
+    for item in ret_data.get('results', []) or ret_data.get('setups', []) or ret_data.get('stocks', []) or []:
         if item.get('ticker'):
             ctx["retest_set"].add(item['ticker'].upper())
 
@@ -136,11 +343,11 @@ def load_shared_context(extra_tickers=None):
             ctx["pp_set"].add(item['ticker'].upper())
 
     em_data = _load_json_safe('emerging_leaders.json')
-    for item in (em_data.get('leaders', []) or em_data.get('stocks', []) if isinstance(em_data, dict) else (em_data if isinstance(em_data, list) else [])):
+    for item in (em_data.get('candidates', []) or em_data.get('leaders', []) or em_data.get('stocks', []) if isinstance(em_data, dict) else (em_data if isinstance(em_data, list) else [])):
         if isinstance(item, dict) and item.get('ticker'):
             ctx["emerging_set"].add(item['ticker'].upper())
 
-    st2_data = _load_json_safe('minervini_stage2.json')
+    st2_data = _load_json_safe('minervini_stage2.json') or _load_json_safe('best_acting_stocks.json')
     for item in (st2_data.get('stocks', []) if isinstance(st2_data, dict) else (st2_data if isinstance(st2_data, list) else [])):
         if isinstance(item, dict) and item.get('ticker'):
             ctx["stage2_set"].add(item['ticker'].upper())
@@ -1175,7 +1382,7 @@ def synthesize_ai_earnings_intelligence(
     }
 
 
-def analyze_single_ticker(symbol, shared_context=None):
+def analyze_single_ticker(symbol, shared_context=None, calendar_override=None):
     """
     Main orchestration function for on-demand & cached ticker analysis.
     """
@@ -1208,16 +1415,28 @@ def analyze_single_ticker(symbol, shared_context=None):
 
         earnings_date_str = "Unknown"
         earnings_timing = "AMC"
-        try:
-            calendar = yf_ticker.calendar
-            if calendar and 'Earnings Date' in calendar and len(calendar['Earnings Date']) > 0:
-                ed_val = calendar['Earnings Date'][0]
-                if hasattr(ed_val, 'strftime'):
-                    earnings_date_str = ed_val.strftime('%Y-%m-%d')
-                else:
-                    earnings_date_str = str(ed_val)[:10]
-        except Exception:
-            pass
+        days_to_earnings = None
+        if calendar_override and calendar_override.get("earnings_date"):
+            earnings_date_str = str(calendar_override["earnings_date"])[:10]
+            earnings_timing = calendar_override.get("earnings_timing") or "AMC"
+            days_to_earnings = calendar_override.get("days_to_earnings")
+        else:
+            try:
+                calendar = yf_ticker.calendar
+                if calendar and 'Earnings Date' in calendar and len(calendar['Earnings Date']) > 0:
+                    ed_val = calendar['Earnings Date'][0]
+                    if hasattr(ed_val, 'strftime'):
+                        earnings_date_str = ed_val.strftime('%Y-%m-%d')
+                    else:
+                        earnings_date_str = str(ed_val)[:10]
+            except Exception:
+                pass
+            if earnings_date_str != "Unknown":
+                try:
+                    ed_dt = datetime.date.fromisoformat(earnings_date_str[:10])
+                    days_to_earnings = (ed_dt - datetime.date.today()).days
+                except Exception:
+                    days_to_earnings = None
 
         # 2. Options Data
         options_data = get_options_analytics(ticker_symbol, current_price, yf_ticker=yf_ticker)
@@ -1288,13 +1507,23 @@ def analyze_single_ticker(symbol, shared_context=None):
             seasonality=seasonality, pre_30d=pre_30d, vol_intel=vol_intel, rs_conf=rs_conf, six_domain=six_domain
         )
 
+        ov_meta = calendar_override or {}
+        market_cap_b = ov_meta.get("market_cap_b") or round(clean_val(info.get('marketCap', 0)) / 1e9, 2)
+        discovery_source = ov_meta.get("discovery_source") or "MANUAL_SEARCH"
+        scanner_hits = ov_meta.get("scanner_hits") or []
+
         return {
             "ticker": ticker_symbol,
-            "company_name": info.get('shortName', ticker_symbol),
+            "company_name": info.get('shortName') or ov_meta.get("company_name") or ticker_symbol,
             "sector": info.get('sector', 'Technology'),
             "current_price": round(current_price, 2),
             "next_earnings_date": earnings_date_str,
+            "days_to_earnings": days_to_earnings,
             "earnings_timing": earnings_timing,
+            "market_cap_b": market_cap_b,
+            "discovery_source": discovery_source,
+            "scanner_hits": scanner_hits,
+            "generated_at": datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
             "ai_intelligence": ai_intel,
             "pre_earnings_30d": pre_30d,
             "volatility_crush_intel": vol_intel,
@@ -1321,22 +1550,25 @@ def analyze_single_ticker(symbol, shared_context=None):
         }
 
 
-def fetch_earnings_data():
+def fetch_earnings_data(horizon_days=21, max_tickers=36):
     """
     Pre-computes and caches the upgraded AI Earnings Intelligence 3.0 dataset
-    concurrently across our 28-ticker institutional leader universe.
+    across dynamically discovered upcoming earnings reporters (Nasdaq calendar + active scanners).
     """
     import time
     t0 = time.time()
-    print(f"Executing Institutional AI Earnings Intelligence Engine 3.0 on {len(TICKERS)} tickers...")
+    discovered = discover_upcoming_earnings_universe(horizon_days=horizon_days, max_tickers=max_tickers)
+    target_syms = [item["ticker"] for item in discovered]
+    cal_by_sym = {item["ticker"]: item for item in discovered}
+    print(f"Executing Institutional AI Earnings Intelligence Engine 3.0 on {len(target_syms)} upcoming reporters (next {horizon_days}d)...")
 
-    shared_ctx = load_shared_context()
+    shared_ctx = load_shared_context(extra_tickers=target_syms)
     results_map = {}
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    with ThreadPoolExecutor(max_workers=8) as executor:
         future_to_sym = {
-            executor.submit(analyze_single_ticker, sym, shared_ctx): sym
-            for sym in TICKERS
+            executor.submit(analyze_single_ticker, sym, shared_ctx, cal_by_sym.get(sym)): sym
+            for sym in target_syms
         }
         for future in as_completed(future_to_sym):
             sym = future_to_sym[future]
@@ -1344,13 +1576,18 @@ def fetch_earnings_data():
                 res = future.result()
                 if res and not res.get("error"):
                     results_map[sym] = res
-                    print(f"  ✓ {sym}: PEDP {res['ai_intelligence']['pedp_score']} ({res['ai_intelligence']['setup_tier']}) | 30D {res['pre_earnings_30d']['return_30d_pct']:+.1f}% | RS {res['rs_and_confluence']['rs_rating']}")
+                    dte_tag = f"T-{res['days_to_earnings']}d" if res.get('days_to_earnings') is not None else "TBD"
+                    print(f"  ✓ {sym} ({dte_tag}): PEDP {res['ai_intelligence']['pedp_score']} ({res['ai_intelligence']['setup_tier']}) | 30D {res['pre_earnings_30d']['return_30d_pct']:+.1f}% | RS {res['rs_and_confluence']['rs_rating']}")
             except Exception as e:
                 print(f"  ✗ {sym} error: {e}")
 
-    # Preserve TICKERS ordering or sort by PEDP score descending
-    results = [results_map[s] for s in TICKERS if s in results_map]
-    results.sort(key=lambda x: x.get('ai_intelligence', {}).get('pedp_score', 0), reverse=True)
+    results = [results_map[s] for s in target_syms if s in results_map]
+    results.sort(
+        key=lambda x: (
+            -(x.get('ai_intelligence', {}).get('pedp_score', 0)),
+            x.get('days_to_earnings') if x.get('days_to_earnings') is not None else 999,
+        )
+    )
 
     output_path = os.path.join(PUBLIC_DIR, 'earnings_data.json')
     with open(output_path, 'w') as f:
@@ -1358,6 +1595,7 @@ def fetch_earnings_data():
 
     elapsed = round(time.time() - t0, 2)
     print(f"Successfully generated AI Earnings Intelligence 3.0 dataset: {len(results)} records in {elapsed}s -> {output_path}")
+    return results
 
 
 if __name__ == "__main__":

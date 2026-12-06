@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { ScatterChart, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea, Legend, Cell, ComposedChart, Line, Bar, Area, LabelList } from 'recharts'
-import { TrendingUp, TrendingDown, AlertCircle, RefreshCw, ChevronDown, ChevronUp, ChevronRight, ChevronLeft, FileText, Activity, Filter, X, BarChart2, ActivitySquare, Compass, Search, Loader, Crosshair, Radio, HeartPulse, Maximize, Minimize, Send, Bot, User, Sun, BookOpen, Zap, Link, Star, List, CheckCircle2, Info, ShieldAlert, ShieldCheck, Target, Landmark, Waves, Flame, Rocket, Layers } from 'lucide-react'
+import { TrendingUp, TrendingDown, AlertCircle, RefreshCw, ChevronDown, ChevronUp, ChevronRight, ChevronLeft, FileText, Activity, Filter, X, BarChart2, ActivitySquare, Compass, Search, Loader, Crosshair, Radio, HeartPulse, Maximize, Minimize, Send, Bot, User, Sun, BookOpen, Zap, Link, Star, List, CheckCircle2, Info, ShieldAlert, ShieldCheck, Target, Landmark, Waves, Flame, Rocket, Layers, Trophy } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import CustomTradingChart from './CustomTradingChart'
 import UnifiedPlotlyChart from './UnifiedPlotlyChart'
@@ -30,10 +30,12 @@ import ElliottWaveScreener from './ElliottWaveScreener';
 import GannScreener from './GannScreener';
 import StageCanslimScreener from './StageCanslimScreener';
 import RrgMoneyFlowDashboard from './RrgMoneyFlowDashboard';
+import RrgSmaDashboard from './RrgSmaDashboard';
 import SqueezeRadarDashboard from './SqueezeRadarDashboard';
 import IntradayRadarDashboard from './IntradayRadarDashboard';
 import CleanUptrendDashboard from './CleanUptrendDashboard';
 import ExpertScreenersHub from './ExpertScreenersHub';
+import DailyTop3Report from './DailyTop3Report';
 const COLORS = [
   "#4facfe", "#00f2fe", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899",
   "#14b8a6", "#f97316", "#06b6d4", "#84cc16", "#a855f7", "#eab308", "#f43f5e",
@@ -366,6 +368,7 @@ function App() {
   // Intraday State
   const [intradayData, setIntradayData] = useState(null)
   const [intradayLoading, setIntradayLoading] = useState(false)
+  const [deepChartHandoff, setDeepChartHandoff] = useState(null)
   
   // Market Health State
   const [marketHealth, setMarketHealth] = useState(null)
@@ -403,11 +406,17 @@ function App() {
   const [dnaData, setDnaData] = useState(null)
   const [loadingDna, setLoadingDna] = useState(false)
   
-  const fetchDNA = async (ticker) => {
+  const fetchDNA = async (ticker, years = 10, force = false) => {
     setLoadingDna(true);
     setDnaData(null);
     try {
-      const res = await fetch(`/api/dna?ticker=${encodeURIComponent(ticker)}&_t=${Date.now()}`);
+      const qs = new URLSearchParams({
+        ticker: String(ticker || ''),
+        years: String(years || 10),
+        _t: String(Date.now()),
+      });
+      if (force) qs.set('force', '1');
+      const res = await fetch(`/api/dna?${qs.toString()}`);
       const data = await res.json();
       setDnaData(data);
     } catch (e) {
@@ -832,6 +841,7 @@ function App() {
   const emergingLeadersList = useMemo(() => {
     if (!data || !data.rrg) return [];
     
+    const monthly = data.rrg.monthly || [];
     const weekly = data.rrg.weekly || [];
     const daily = data.rrg.daily || [];
 
@@ -840,31 +850,42 @@ function App() {
     weekly.forEach(wSector => {
       if (!wSector.trail || wSector.trail.length === 0) return;
       const wCur = wSector.trail[wSector.trail.length - 1];
+      const wPrev5 = wSector.trail[Math.max(0, wSector.trail.length - 6)];
 
       const dSector = daily.find(s => s.ticker === wSector.ticker);
       if (!dSector || !dSector.trail || dSector.trail.length < 2) return;
       const dCur = dSector.trail[dSector.trail.length - 1];
-      const dPrev = dSector.trail[dSector.trail.length - 2];
+      const mSector = monthly.find(s => s.ticker === wSector.ticker);
+      const mCur = mSector?.trail?.[mSector.trail.length - 1];
 
-      // Logic: Weekly is Improving / Early Rotation (wX < 105 and wY > 95)
-      // OR Daily is hooking up strongly into leadership (dY > 100 and dY > dPrev)
-      if ((wCur.x < 105 && wCur.y > 95) || (dCur.y > 100 && dCur.y > dPrev.y)) {
-        if (wSector.top_stocks) {
-          wSector.top_stocks.forEach(stock => {
-            if (isDecliningStage(stock.stage)) return;
-            // We only want FRESH emerging leaders, not mature/extended Stage 2 stocks like FTNT
-            if (stock.dist_200sma && stock.dist_200sma > 20) return;
-            emergingStocksMap.set(stock.ticker, {
-              ...stock,
-              sectorName: wSector.name,
-              sectorTicker: wSector.ticker
-            });
+      const wQuad = wCur.x < 100 && wCur.y >= 100 ? 'Improving' : (wCur.x >= 100 && wCur.y >= 100 ? 'Leading' : 'Other');
+      const dLead = dCur.x >= 100 && dCur.y >= 100;
+      const mNonLead = !mCur || !(mCur.x >= 100 && mCur.y >= 100);
+      const fallbackQualified = mNonLead && (wQuad === 'Improving' || wQuad === 'Leading') && dLead && (wCur.y > wPrev5.y || wCur.x > wPrev5.x);
+
+      const sectorQualified = wSector.mtf_emerging
+        ? Boolean(wSector.mtf_emerging.emerging_qualified)
+        : fallbackQualified;
+
+      if (sectorQualified && wSector.top_stocks) {
+        wSector.top_stocks.forEach(stock => {
+          if (isDecliningStage(stock.stage)) return;
+          if (stock.above_50sma === false) return;
+          const d200 = Number(stock.dist_200sma ?? 0);
+          if (d200 < 0 || d200 > 30) return;
+          if (Number(stock.rs_spy_1mo ?? 0) < 0) return;
+          if (stock.range_pos_20d !== undefined && Number(stock.range_pos_20d) < 0.50) return;
+          emergingStocksMap.set(stock.ticker, {
+            ...stock,
+            sectorName: wSector.name,
+            sectorTicker: wSector.ticker,
+            sectorScore: wSector.mtf_emerging?.emerging_score || 0
           });
-        }
+        });
       }
     });
 
-    return Array.from(emergingStocksMap.values()).sort((a, b) => b.rs_spy_1mo - a.rs_spy_1mo).slice(0, 15);
+    return Array.from(emergingStocksMap.values()).sort((a, b) => (b.rs_spy_1mo || 0) - (a.rs_spy_1mo || 0)).slice(0, 15);
   }, [data]);
 
   if (!data || !data.rrg) {
@@ -925,8 +946,10 @@ function App() {
       if ((mQuad === 'Leading' || mQuad === 'Improving') && (wQuad === 'Leading') && (dQuad === 'Weakening' || dQuad === 'Lagging')) {
         playbooks.pullbackBuys.push(sectorObj);
       }
-      // Emerging Leader: Monthly Beaten Down, Weekly turning, Daily Up
-      else if ((mQuad === 'Lagging' || mQuad === 'Improving') && (wQuad === 'Improving' || wQuad === 'Leading') && (dQuad === 'Leading')) {
+      // Calibrated Emerging Leader: backend OOS-validated MTF gate (fallback requires M non-Leading, W Imp/Lead, D Leading)
+      else if (mSector.mtf_emerging
+        ? Boolean(mSector.mtf_emerging.emerging_qualified)
+        : ((mQuad === 'Lagging' || mQuad === 'Improving') && (wQuad === 'Improving' || wQuad === 'Leading') && dQuad === 'Leading')) {
         playbooks.emergingLeaders.push(sectorObj);
       }
       // Exhaustion Warning: Monthly Leading, but lower timeframes breaking down
@@ -1168,7 +1191,31 @@ function App() {
         </div>
         
         <div className="sidebar-menu">
+          <button
+            className={activeTab === 'daily_top3' ? 'tab-active' : ''}
+            onClick={() => setActiveTab('daily_top3')}
+            style={{
+              background: activeTab === 'daily_top3' ? undefined : 'rgba(251, 191, 36, 0.08)',
+              borderLeft: activeTab === 'daily_top3' ? undefined : '3px solid #fbbf24',
+              color: activeTab === 'daily_top3' ? undefined : '#fde68a',
+              fontWeight: 800
+            }}
+          >
+            <Trophy size={18} color="#fbbf24" /> Daily Top 3 🏆
+          </button>
           <button className={activeTab === 'dashboard' ? 'tab-active' : ''} onClick={() => setActiveTab('dashboard')}><Activity size={18} /> RRG Dashboard</button>
+          <button
+            className={activeTab === 'rrg_sma' ? 'tab-active' : ''}
+            onClick={() => setActiveTab('rrg_sma')}
+            style={{
+              background: activeTab === 'rrg_sma' ? undefined : 'rgba(16, 185, 129, 0.08)',
+              borderLeft: activeTab === 'rrg_sma' ? undefined : '3px solid #10b981',
+              color: activeTab === 'rrg_sma' ? undefined : '#34d399',
+              fontWeight: 700
+            }}
+          >
+            <ActivitySquare size={18} color="#10b981" /> RRG_SMA (BRG)
+          </button>
           <button className={activeTab === 'chart' ? 'tab-active' : ''} onClick={() => {
             setActiveTab('chart');
             if (!expertTickerData && !isSearching) {
@@ -1243,7 +1290,7 @@ function App() {
       {/* Main Content Area */}
       <div
         className="main-content"
-        style={activeTab === 'chart' ? { padding: '0.65rem 0.9rem', width: '100%' } : undefined}
+        style={(activeTab === 'chart' || activeTab === 'options_screener') ? { padding: '0.65rem 0.9rem', width: '100%' } : undefined}
       >
         {/* Top Navbar */}
         <div
@@ -1251,8 +1298,8 @@ function App() {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            marginBottom: activeTab === 'chart' ? '0.6rem' : '2rem',
-            paddingBottom: activeTab === 'chart' ? '0.5rem' : '1rem',
+            marginBottom: (activeTab === 'chart' || activeTab === 'options_screener') ? '0.6rem' : '2rem',
+            paddingBottom: (activeTab === 'chart' || activeTab === 'options_screener') ? '0.5rem' : '1rem',
             borderBottom: '1px solid #1e293b',
           }}
         >
@@ -1548,7 +1595,19 @@ function App() {
       )}
 
       {activeTab === 'wyckoff' && (
-        <WyckoffScreener />
+        <WyckoffScreener
+          onInspectDeepChart={(sym, opts = {}) => {
+            setDeepChartHandoff({
+              ticker: sym,
+              preset: opts.preset || '1H_1M',
+              anchorDate: opts.anchorDate || '',
+              anchorLabel: opts.anchorLabel || 'JAC / SOS',
+              ts: Date.now(),
+            });
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+        />
       )}
 
       {activeTab === 'elliott_wave' && (
@@ -1690,6 +1749,17 @@ function App() {
         />
       )}
 
+      {/* Daily Top 3 Conviction Report */}
+      {activeTab === 'daily_top3' && (
+        <DailyTop3Report
+          onInspectDeepChart={(sym) => {
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+          onInspectWyckoff={() => setActiveTab('wyckoff')}
+        />
+      )}
+
       {/* Weekly Playbook Tab */}
       {activeTab === 'playbook' && (
         weeklyPlaybook ? (
@@ -1739,6 +1809,11 @@ function App() {
           multiTimeframeFocusList={multiTimeframeFocusList}
           emergingLeadersList={emergingLeadersList}
         />
+      )}
+
+      {/* RRG_SMA / Breadth Rotation Graph Tab */}
+      {activeTab === 'rrg_sma' && (
+        <RrgSmaDashboard onTickerClick={fetchTickerData} />
       )}
 
       {/* Sector Components Modal */}
@@ -1798,7 +1873,9 @@ function App() {
           onSelectTicker={(sym) => fetchTickerData(sym)}
           dnaData={dnaData}
           loadingDna={loadingDna}
-          onFetchDna={(sym) => fetchDNA(sym)}
+          onFetchDna={(sym, yrs = 10, force = false) => fetchDNA(sym, yrs, force)}
+          deepChartHandoff={deepChartHandoff}
+          onClearDeepChartHandoff={() => setDeepChartHandoff(null)}
         />
       )}
 

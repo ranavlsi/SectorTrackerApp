@@ -7,13 +7,14 @@ import {
 } from 'lucide-react';
 import './WyckoffScreener.css';
 
-export default function WyckoffScreener() {
+export default function WyckoffScreener({ onInspectDeepChart } = {}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
 
   const [selectedFilter, setSelectedFilter] = useState('all');
+  const [phaseESubFilter, setPhaseESubFilter] = useState('ALL');
   const [directionFilter, setDirectionFilter] = useState('ALL'); // 'ALL' | 'BULLISH' | 'BEARISH'
   const [tableSearch, setTableSearch] = useState('');
   const [searchTicker, setSearchTicker] = useState('');
@@ -43,7 +44,13 @@ export default function WyckoffScreener() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedFilter, directionFilter, tableSearch, sortBy, viewMode]);
+  }, [selectedFilter, phaseESubFilter, directionFilter, tableSearch, sortBy, viewMode]);
+
+  useEffect(() => {
+    if (selectedFilter !== 'phase_e' && phaseESubFilter !== 'ALL') {
+      setPhaseESubFilter('ALL');
+    }
+  }, [selectedFilter, phaseESubFilter]);
 
   // Fetch summary on load
   const loadSummary = async (force = false) => {
@@ -126,6 +133,20 @@ export default function WyckoffScreener() {
     };
   }, [allStocks]);
 
+  const phaseECounts = useMemo(() => {
+    const peStocks = allStocks.filter((s) => matchesFilter(s, 'phase_e'));
+    return {
+      ALL: peStocks.length,
+      STEPPING_STONE: peStocks.filter((s) => s.phase_e_playbook?.playbook_key === 'STEPPING_STONE').length,
+      AVWAP_HVN_PULLBACK: peStocks.filter((s) => s.phase_e_playbook?.playbook_key === 'AVWAP_HVN_PULLBACK').length,
+      PILOT_SIZE: peStocks.filter((s) => s.phase_e_playbook?.playbook_key === 'PILOT_SIZE').length,
+      HEALTHY_EARLY_MARKUP: peStocks.filter((s) => s.phase_e_playbook?.playbook_key === 'HEALTHY_EARLY_MARKUP').length,
+      CLIMAX_DO_NOT_CHASE: peStocks.filter((s) => s.phase_e_playbook?.playbook_key === 'CLIMAX_DO_NOT_CHASE').length,
+      REJECTION_CANDLE: peStocks.filter((s) => s.phase_e_playbook?.last_candle_rejection?.is_rejection === true).length,
+      CLEAN_BAR: peStocks.filter((s) => s.phase_e_playbook?.last_candle_rejection?.is_rejection === false).length,
+    };
+  }, [allStocks]);
+
   // Dual Spotlights: #1 Accumulation Alpha & #1 Distribution Warning
   const { topAccumulation, topDistribution } = useMemo(() => {
     const bull = allStocks
@@ -143,6 +164,16 @@ export default function WyckoffScreener() {
 
     if (selectedFilter !== 'all') {
       list = list.filter((s) => matchesFilter(s, selectedFilter));
+    }
+
+    if (selectedFilter === 'phase_e' && phaseESubFilter !== 'ALL') {
+      if (phaseESubFilter === 'REJECTION_CANDLE') {
+        list = list.filter((s) => s.phase_e_playbook?.last_candle_rejection?.is_rejection === true);
+      } else if (phaseESubFilter === 'CLEAN_BAR') {
+        list = list.filter((s) => s.phase_e_playbook?.last_candle_rejection?.is_rejection === false);
+      } else {
+        list = list.filter((s) => s.phase_e_playbook?.playbook_key === phaseESubFilter);
+      }
     }
 
     if (directionFilter !== 'ALL') {
@@ -178,7 +209,7 @@ export default function WyckoffScreener() {
     });
 
     return list;
-  }, [allStocks, selectedFilter, directionFilter, tableSearch, sortBy]);
+  }, [allStocks, selectedFilter, phaseESubFilter, directionFilter, tableSearch, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStocks.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -411,6 +442,31 @@ Entry: $${ps.entry?.toFixed(2)} | Stop: $${ps.stop_loss?.toFixed(2)} | T1: $${ps
           ))}
         </div>
 
+        {selectedFilter === 'phase_e' && (
+          <div className="phase-e-subbar" data-testid="phase-e-subfilter-bar">
+            <span className="phase-e-subbar-label">PHASE E PLAYBOOK:</span>
+            {[
+              { id: 'ALL', label: `All Phase E (${phaseECounts.ALL})` },
+              { id: 'STEPPING_STONE', label: `🧱 Stepping Stone (${phaseECounts.STEPPING_STONE})` },
+              { id: 'AVWAP_HVN_PULLBACK', label: `⚓ AVWAP/HVN Reset (${phaseECounts.AVWAP_HVN_PULLBACK})` },
+              { id: 'PILOT_SIZE', label: `🪶 25–33% Pilot (${phaseECounts.PILOT_SIZE})` },
+              { id: 'HEALTHY_EARLY_MARKUP', label: `⚡ Early Markup (${phaseECounts.HEALTHY_EARLY_MARKUP})` },
+              { id: 'CLIMAX_DO_NOT_CHASE', label: `⚠️ Climax Risk (${phaseECounts.CLIMAX_DO_NOT_CHASE})` },
+              { id: 'REJECTION_CANDLE', label: `🚫 Rejection Candle (${phaseECounts.REJECTION_CANDLE})` },
+              { id: 'CLEAN_BAR', label: `✅ Clean Last Bar (${phaseECounts.CLEAN_BAR})` },
+            ].map((sp) => (
+              <button
+                key={sp.id}
+                type="button"
+                className={`phase-e-subpill ${sp.id.toLowerCase()} ${phaseESubFilter === sp.id ? 'active' : ''}`}
+                onClick={() => setPhaseESubFilter(sp.id)}
+              >
+                {sp.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="wyckoff-subcontrols">
           {/* Direction Filter */}
           <div className="wyckoff-dir-toggle">
@@ -558,6 +614,62 @@ Entry: $${ps.entry?.toFixed(2)} | Stop: $${ps.stop_loss?.toFixed(2)} | T1: $${ps
                     {s.risk_reward ? `${s.risk_reward}:1 R/R` : '2.2:1 R/R'}
                   </span>
                 </div>
+
+                {/* Phase E Overextended Playbook Strip */}
+                {stock.phase_e_playbook && (() => {
+                  const pe = stock.phase_e_playbook;
+                  const isClimax = pe.playbook_key === 'CLIMAX_DO_NOT_CHASE';
+                  const isPilot = pe.playbook_key === 'PILOT_SIZE';
+                  const isAvwap = pe.playbook_key === 'AVWAP_HVN_PULLBACK';
+                  const tone = isClimax ? '#f43f5e' : isPilot ? '#fbbf24' : isAvwap ? '#38bdf8' : '#10b981';
+                  return (
+                    <div className="phase-e-card-strip" style={{ borderColor: `${tone}44` }}>
+                      <div className="pe-card-top">
+                        <span style={{ color: tone, fontWeight: 800, fontSize: '0.72rem' }}>{pe.playbook_label}</span>
+                        <span style={{ color: '#cbd5e1', fontSize: '0.67rem', fontFamily: 'monospace' }}>
+                          20S +{pe.ext_20_atr}ATR · 50S +{pe.ext_50_atr}ATR
+                        </span>
+                      </div>
+                      <div className="pe-card-bot">
+                        <span style={{ color: '#94a3b8', fontSize: '0.67rem' }}>
+                          {pe.sizing_label} · 8E Trail <strong style={{ color: '#22d3ee' }}>${pe.trail_ema8?.toFixed(2)}</strong>
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                          {pe.last_candle_rejection && (() => {
+                            const lcr = pe.last_candle_rejection;
+                            const rCls = lcr.is_rejection ? 'rej' : lcr.is_bullish_rejection ? 'bull' : 'clean';
+                            const rTxt = lcr.is_rejection
+                              ? `🚫 REJECTION (UW ${Math.round(lcr.upper_wick_pct || 0)}% · CLV ${Math.round(lcr.clv_pct || 0)}%)`
+                              : lcr.is_bullish_rejection
+                              ? `🛡️ DEMAND WICK (LW ${Math.round(lcr.lower_wick_pct || 0)}%)`
+                              : `✅ CLEAN BAR (CLV ${Math.round(lcr.clv_pct || 0)}%)`;
+                            return (
+                              <span data-testid="card-rejection-badge" className={`pe-rej-pill ${rCls}`} title={lcr.detail}>
+                                {rTxt}
+                              </span>
+                            );
+                          })()}
+                          {onInspectDeepChart && (
+                            <button
+                              type="button"
+                              className="pe-card-avwap-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onInspectDeepChart(stock.ticker, {
+                                  preset: '1H_1M',
+                                  anchorDate: pe.jac_date,
+                                  anchorLabel: 'JAC / SOS',
+                                });
+                              }}
+                            >
+                              ⚓ 1H AVWAP
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Creek-to-Ice Equilibrium Channel Gauge */}
                 <div className="wyckoff-channel-box">
@@ -921,6 +1033,117 @@ Entry: $${ps.entry?.toFixed(2)} | Stop: $${ps.stop_loss?.toFixed(2)} | T1: $${ps
                     </div>
                   )}
 
+                  {/* Dedicated Phase E Overextended Playbook & Risk Reset Panel */}
+                  {activeStock.setup_result?.phase_e_playbook && (() => {
+                    const pe = activeStock.setup_result.phase_e_playbook;
+                    const isClimax = pe.playbook_key === 'CLIMAX_DO_NOT_CHASE';
+                    const isPilot = pe.playbook_key === 'PILOT_SIZE';
+                    const isAvwap = pe.playbook_key === 'AVWAP_HVN_PULLBACK';
+                    const peColor = isClimax ? '#f43f5e' : isPilot ? '#fbbf24' : isAvwap ? '#38bdf8' : '#10b981';
+                    return (
+                      <div className="phase-e-playbook-panel" data-testid="phase-e-playbook-panel" style={{ borderColor: `${peColor}55` }}>
+                        <div className="pe-panel-header">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                            <span className="pe-panel-badge" style={{ background: `${peColor}22`, color: peColor, border: `1px solid ${peColor}66` }}>
+                              {pe.playbook_label}
+                            </span>
+                            <span style={{ fontSize: '0.78rem', color: '#e2e8f0', fontWeight: 700 }}>
+                              Sizing: <strong style={{ color: peColor }}>{pe.sizing_label}</strong>
+                            </span>
+                            <span style={{ fontSize: '0.74rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                              Action: {pe.entry_action}
+                            </span>
+                          </div>
+                          {onInspectDeepChart && (
+                            <button
+                              type="button"
+                              className="pe-deepchart-btn"
+                              data-testid="btn-inspect-jac-avwap"
+                              onClick={() => {
+                                const sym = activeStock.ticker;
+                                setActiveStock(null);
+                                onInspectDeepChart(sym, {
+                                  preset: '1H_1M',
+                                  anchorDate: pe.jac_date,
+                                  anchorLabel: 'JAC / SOS',
+                                });
+                              }}
+                            >
+                              ⚡ Inspect 1H / 15m JAC-AVWAP in Deep Charting
+                            </button>
+                          )}
+                        </div>
+
+                        {pe.last_candle_rejection && (() => {
+                          const lcr = pe.last_candle_rejection;
+                          const bCls = lcr.is_rejection ? 'rej' : lcr.is_bullish_rejection ? 'bull' : 'clean';
+                          return (
+                            <div data-testid="pe-last-candle-check" className={`pe-last-candle-banner ${bCls}`}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <strong>LAST CANDLE: {lcr.badge}</strong>
+                                <span style={{ color: '#e2e8f0', fontWeight: 700 }}>{lcr.pattern}</span>
+                              </div>
+                              <div style={{ fontFamily: 'monospace', fontSize: '0.7rem', color: '#cbd5e1' }}>
+                                UW {lcr.upper_wick_pct}% · LW {lcr.lower_wick_pct}% · CLV {lcr.clv_pct}% · RVOL {lcr.rvol}x
+                                {lcr.is_rejection ? ` — Reclaim > $${lcr.rejection_high?.toFixed(2)} required` : ''}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        <div className="pe-metrics-grid">
+                          <div className="pe-metric-cell">
+                            <span className="pe-lbl">SMA STRETCH (ATR)</span>
+                            <strong>+{pe.ext_20_atr} ATR (20S {pe.ext_20_pct >= 0 ? `+${pe.ext_20_pct}` : pe.ext_20_pct}%)</strong>
+                            <small>+{pe.ext_50_atr} ATR vs 50S ({pe.ext_50_pct >= 0 ? `+${pe.ext_50_pct}` : pe.ext_50_pct}%)</small>
+                          </div>
+                          <div className="pe-metric-cell">
+                            <span className="pe-lbl">JAC-AVWAP / HVN RESET</span>
+                            <strong style={{ color: '#fbbf24' }}>${pe.jac_avwap?.toFixed(2)} (since {pe.jac_date})</strong>
+                            <small>Post-JAC HVN: ${pe.post_jac_hvn?.toFixed(2)} ({pe.dist_jac_avwap_pct >= 0 ? `+${pe.dist_jac_avwap_pct}` : pe.dist_jac_avwap_pct}% above)</small>
+                          </div>
+                          <div className="pe-metric-cell">
+                            <span className="pe-lbl">FAST TRAIL (8E / 10E)</span>
+                            <strong style={{ color: '#22d3ee' }}>8E ${pe.trail_ema8?.toFixed(2)} · 10E ${pe.trail_ema10?.toFixed(2)}</strong>
+                            <small>
+                              {pe.has_stepping_stone
+                                ? `Stepping Stone: $${pe.mini_range_low?.toFixed(2)}–$${pe.mini_range_high?.toFixed(2)} (${pe.mini_range_atr} ATR)`
+                                : pe.addon_trigger}
+                            </small>
+                          </div>
+                          <div className="pe-metric-cell">
+                            <span className="pe-lbl">PARABOLIC TRIM (+3.5 ATR)</span>
+                            <strong style={{ color: '#c084fc' }}>${pe.parabolic_trim_price?.toFixed(2)} (Trim 25–50%)</strong>
+                            <small>
+                              Effort vs Result:{' '}
+                              <span style={{ color: isClimax ? '#f43f5e' : '#34d399', fontWeight: 700 }}>
+                                {pe.effort_result_status.replace(/_/g, ' ')}
+                              </span>
+                            </small>
+                          </div>
+                        </div>
+
+                        <div className="pe-evr-grid">
+                          <div><span>Volume:</span> <strong>{pe.effort_result_table?.volume}</strong></div>
+                          <div><span>Spread:</span> <strong>{pe.effort_result_table?.spread}</strong></div>
+                          <div><span>Pullbacks:</span> <strong>{pe.effort_result_table?.pullbacks}</strong></div>
+                        </div>
+
+                        <div className="pe-checklist-grid">
+                          {(pe.checklist || []).map((ck) => (
+                            <div key={ck.id} className={`pe-check-item ${ck.passed ? 'pass' : 'warn'}`}>
+                              <span>{ck.passed ? '✅' : '⚠️'}</span>
+                              <div>
+                                <strong>{ck.label}</strong>
+                                <small>{ck.detail}</small>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Candlestick & Volume Chart Card */}
                   <div className="chart-container-card">
                     <div className="chart-header-row">
@@ -1190,6 +1413,7 @@ function WyckoffSvgChart({
   const [showSma, setShowSma] = useState(true);
   const [showMarkers, setShowMarkers] = useState(true);
   const [showPlan, setShowPlan] = useState(false);
+  const [showPhaseE, setShowPhaseE] = useState(true);
 
   const containerRef = useRef(null);
   const [width, setWidth] = useState(900);
@@ -1277,6 +1501,7 @@ function WyckoffSvgChart({
   const creek = chartData.creek;
   const ice = chartData.ice;
   const mid = chartData.mid;
+  const phaseEOverlay = chartData.phase_e_overlay || null;
 
   const height = 385;
   const priceHeight = 280;
@@ -1316,6 +1541,18 @@ function WyckoffSvgChart({
 
   const sma20Pts = candles.map((c, i) => `${(padLeft + i * step + step / 2).toFixed(1)},${getY(c.sma20).toFixed(1)}`).join(' ');
   const sma50Pts = candles.map((c, i) => `${(padLeft + i * step + step / 2).toFixed(1)},${getY(c.sma50).toFixed(1)}`).join(' ');
+  const ema8Pts = candles
+    .map((c, i) => (c.ema8 != null ? `${(padLeft + i * step + step / 2).toFixed(1)},${getY(c.ema8).toFixed(1)}` : null))
+    .filter(Boolean)
+    .join(' ');
+  const jacAvwapPts = candles
+    .map((c, i) => (c.jac_avwap != null ? `${(padLeft + i * step + step / 2).toFixed(1)},${getY(c.jac_avwap).toFixed(1)}` : null))
+    .filter(Boolean)
+    .join(' ');
+  const miniStartIdx =
+    phaseEOverlay?.has_stepping_stone && phaseEOverlay?.mini_range_start_date
+      ? Math.max(0, candles.findIndex((c) => c.date >= phaseEOverlay.mini_range_start_date))
+      : -1;
 
   return (
     <div ref={containerRef} style={{ width: '100%', height: '100%', position: 'relative' }}>
@@ -1353,6 +1590,11 @@ function WyckoffSvgChart({
           <button type="button" className={`vol-toggle-btn ${showPlan ? 'active' : ''}`} onClick={() => setShowPlan((p) => !p)}>
             Trade Plan
           </button>
+          {phaseEOverlay && (
+            <button type="button" className={`vol-toggle-btn ${showPhaseE ? 'active' : ''}`} onClick={() => setShowPhaseE((p) => !p)}>
+              ⚓ JAC AVWAP / 8E
+            </button>
+          )}
         </div>
       </div>
 
@@ -1399,6 +1641,53 @@ function WyckoffSvgChart({
           <>
             <polyline fill="none" stroke="#38bdf8" strokeWidth="1.2" opacity="0.65" points={sma20Pts} />
             <polyline fill="none" stroke="#a855f7" strokeWidth="1.3" strokeDasharray="3,2" opacity="0.65" points={sma50Pts} />
+          </>
+        )}
+
+        {/* Phase E Overlays: JAC-Anchored VWAP, 8 EMA Fast Trail, Post-JAC HVN & Stepping Stone Box */}
+        {showPhaseE && phaseEOverlay && (
+          <>
+            {jacAvwapPts && (
+              <polyline fill="none" stroke="#fbbf24" strokeWidth="1.8" opacity="0.92" points={jacAvwapPts} />
+            )}
+            {phaseEOverlay.jac_avwap && (
+              <text x={padLeft + drawWidth + 6} y={getY(phaseEOverlay.jac_avwap) + 3} fill="#fbbf24" fontSize="9.5" fontWeight="700">
+                AVWAP ${phaseEOverlay.jac_avwap.toFixed(2)}
+              </text>
+            )}
+            {ema8Pts && (
+              <polyline fill="none" stroke="#22d3ee" strokeWidth="1.25" strokeDasharray="2,2" opacity="0.88" points={ema8Pts} />
+            )}
+            {phaseEOverlay.post_jac_hvn && (
+              <>
+                <line
+                  x1={padLeft}
+                  y1={getY(phaseEOverlay.post_jac_hvn)}
+                  x2={padLeft + drawWidth}
+                  y2={getY(phaseEOverlay.post_jac_hvn)}
+                  stroke="#c084fc"
+                  strokeWidth="1.1"
+                  strokeDasharray="2,4"
+                  opacity="0.7"
+                />
+                <text x={padLeft + drawWidth + 6} y={getY(phaseEOverlay.post_jac_hvn) - 3} fill="#c084fc" fontSize="9" fontWeight="700">
+                  HVN ${phaseEOverlay.post_jac_hvn.toFixed(2)}
+                </text>
+              </>
+            )}
+            {phaseEOverlay.has_stepping_stone && miniStartIdx >= 0 && (
+              <rect
+                x={padLeft + miniStartIdx * step}
+                y={getY(phaseEOverlay.mini_range_high)}
+                width={Math.max(step * 3, (candles.length - miniStartIdx) * step)}
+                height={Math.max(4, getY(phaseEOverlay.mini_range_low) - getY(phaseEOverlay.mini_range_high))}
+                fill="rgba(16, 185, 129, 0.12)"
+                stroke="#10b981"
+                strokeWidth="1"
+                strokeDasharray="3,2"
+                rx="3"
+              />
+            )}
           </>
         )}
 

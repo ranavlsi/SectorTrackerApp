@@ -420,8 +420,27 @@ export default function RrgMoneyFlowDashboard({
   const [stockPickSearch, setStockPickSearch] = useState('');
   const [pullbackScannerMap, setPullbackScannerMap] = useState({});
   const [emergingScannerMap, setEmergingScannerMap] = useState({});
+  const [emergingCalibration, setEmergingCalibration] = useState(null);
+  const [flaggedTickers, setFlaggedTickers] = useState({});
+  const [showCalibLimitations, setShowCalibLimitations] = useState(false);
 
-  // Fetch live institutional options telemetry + cross-scanner pullback/emerging metadata
+  const handleFlagEmerging = async (e, { ticker, sectorTicker = '', bucket = 'EMERGING', reason = 'False positive on MTF RRG Emerging Leader' }) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    const sym = String(ticker || '').toUpperCase();
+    if (!sym) return;
+    setFlaggedTickers(prev => ({ ...prev, [sym]: true }));
+    try {
+      await fetch('/api/rrg_emerging_feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticker: sym, sector_ticker: sectorTicker, bucket, reason })
+      });
+    } catch {
+      // keep optimistic local state so user isn't disrupted
+    }
+  };
+
+  // Fetch live institutional options telemetry + cross-scanner pullback/emerging metadata + OOS calibration
   useEffect(() => {
     let mounted = true;
     fetch('/api/options_screener/summary')
@@ -458,6 +477,21 @@ export default function RrgMoneyFlowDashboard({
           if (item && item.ticker) eMap[item.ticker] = item;
         });
         setEmergingScannerMap(eMap);
+      })
+      .catch(() => {});
+
+    fetch('/api/rrg_emerging_calibration')
+      .then(res => (res.ok ? res.json() : fetch('/rrg_emerging_calibration.json').then(r => (r.ok ? r.json() : null))))
+      .then(json => {
+        if (!mounted || !json) return;
+        setEmergingCalibration(json);
+        if (Array.isArray(json.user_feedback)) {
+          const fl = {};
+          json.user_feedback.forEach(f => {
+            if (f && f.ticker) fl[String(f.ticker).toUpperCase()] = true;
+          });
+          setFlaggedTickers(prev => ({ ...fl, ...prev }));
+        }
       })
       .catch(() => {});
 
@@ -549,6 +583,9 @@ export default function RrgMoneyFlowDashboard({
         opt: optionsMap[st.ticker] || null
       }));
 
+      const mtfEm = sec.mtf_emerging || (dailyMap.get(sec.ticker)?.mtf_emerging) || null;
+      const fallbackEm = (mQuad === 'Lagging' || mQuad === 'Improving') && (wQuad === 'Improving' || wQuad === 'Leading') && dQuad === 'Leading';
+
       return {
         ...sec,
         color,
@@ -573,6 +610,18 @@ export default function RrgMoneyFlowDashboard({
         wQuad,
         dQuad,
         iQuad,
+        mDx: mtfEm?.m_dx ?? 0,
+        mDy: mtfEm?.m_dy ?? 0,
+        wDx: mtfEm?.w_dx ?? 0,
+        wDy: mtfEm?.w_dy ?? 0,
+        dDx: mtfEm?.d_dx ?? dx,
+        dDy: mtfEm?.d_dy ?? dy,
+        etfAbove50Sma: mtfEm?.etf_above_50sma ?? null,
+        etfRs1mo: mtfEm?.etf_rs_1mo ?? 0,
+        emergingQualified: mtfEm ? Boolean(mtfEm.emerging_qualified) : fallbackEm,
+        emergingScore: Number(mtfEm?.emerging_score ?? (fallbackEm ? 60 : 0)),
+        emergingReasons: mtfEm?.emerging_reasons || [],
+        emergingDisqualifiers: mtfEm?.emerging_disqualifiers || [],
         vector,
         opt,
         callVolPct: opt?.call_vol_pct ?? 50,
@@ -729,7 +778,7 @@ export default function RrgMoneyFlowDashboard({
       };
       if ((mQuad === 'Leading' || mQuad === 'Improving') && wQuad === 'Leading' && (dQuad === 'Weakening' || dQuad === 'Lagging')) {
         pullbackBuys.push(item);
-      } else if ((mQuad === 'Lagging' || mQuad === 'Improving') && (wQuad === 'Improving' || wQuad === 'Leading') && dQuad === 'Leading') {
+      } else if (sec.emergingQualified && !flaggedTickers[sec.ticker]) {
         emergingLeaders.push(item);
       } else if (mQuad === 'Leading' && (wQuad === 'Weakening' || wQuad === 'Lagging') && dQuad === 'Lagging') {
         exhaustionWarnings.push(item);
@@ -738,8 +787,10 @@ export default function RrgMoneyFlowDashboard({
       }
     });
 
+    emergingLeaders.sort((a, b) => (b.emergingScore || 0) - (a.emergingScore || 0));
+
     return { pullbackBuys, emergingLeaders, exhaustionWarnings, fullThrottle };
-  }, [telemetryList]);
+  }, [telemetryList, flaggedTickers]);
 
   // Synthesize Institutional Top Stock Picks across all 27 RRG Sectors + Multi-Timeframe + Pullback/Emerging Scanners
   const rrgStockPicks = useMemo(() => {
@@ -809,7 +860,15 @@ export default function RrgMoneyFlowDashboard({
           pbInfo: pb,
           emInfo: em,
           inMtfFocus: mtfFocusSet.has(st.ticker),
-          inEmergingFocus: emergingFocusSet.has(st.ticker)
+          inEmergingFocus: emergingFocusSet.has(st.ticker),
+          sectorEmergingQualified: Boolean(sec.emergingQualified),
+          sectorEmergingScore: Number(sec.emergingScore || 0),
+          above50Sma: st.above_50sma !== undefined ? Boolean(st.above_50sma) : null,
+          rsSpy3mo: st.rs_spy_3mo !== undefined ? Number(st.rs_spy_3mo) : null,
+          rsSector1mo: st.rs_sector_1mo !== undefined ? Number(st.rs_sector_1mo) : null,
+          rangePos20d: st.range_pos_20d !== undefined ? Number(st.range_pos_20d) : null,
+          udVol20d: st.ud_vol_20d !== undefined ? Number(st.ud_vol_20d) : null,
+          isFlagged: Boolean(flaggedTickers[st.ticker])
         };
 
         const existing = stockPoolMap.get(st.ticker);
@@ -861,36 +920,52 @@ export default function RrgMoneyFlowDashboard({
       .sort((a, b) => b.pickScore - a.pickScore)
       .slice(0, 16);
 
-    // 2. EMERGING LEADERS (Early Stage 2 Breakouts & Improving/Hook-Up Sector Turnarounds, Unextended <= 20% vs 200-SMA)
+    // 2. CALIBRATED EMERGING LEADERS (OOS-Verified MTF Sector Turnaround + Above 50-SMA + RS > 0 + Accumulation)
+    const stCfg = emergingCalibration?.deployed_params?.mtf_stock_pick || {};
+    const minDist200 = Number(stCfg.min_dist_200sma ?? 0);
+    const maxDist200 = Number(stCfg.max_dist_200sma ?? 25);
+    const minRs1m = Number(stCfg.min_rs_spy_1mo ?? 0);
+    const minRs3m = Number(stCfg.min_rs_spy_3mo ?? 0);
+    const minRangePos = Number(stCfg.min_range_pos_20d ?? 0.50);
+    const minUdVol = Number(stCfg.min_ud_vol_ratio ?? 1.05);
+
     const emergingPicks = allStocks
       .filter(s => {
         if (!matchesSearch(s)) return false;
+        if (s.isFlagged) return false;
         if (isDecliningStage(s.stage)) return false;
-        // Must not be overextended above 200-SMA
-        if (s.dist_200sma > 20 || s.dist_200sma < -6) return false;
-        const isEarlyOrStage2 = s.stage.includes('Early Stage 2') || s.stage.includes('Stage 2') || s.stage.includes('Stage 1');
-        const isEmergingSector =
-          s.inEmergingFocus ||
-          s.curQuad === 'Improving' ||
-          s.wQuad === 'Improving' ||
-          (s.dy > 0.5 && (s.mQuad === 'Lagging' || s.mQuad === 'Improving' || s.wQuad === 'Lagging')) ||
-          Boolean(s.emInfo);
-        return isEarlyOrStage2 && isEmergingSector && (s.rs_spy_1mo > -1 || s.perf > 0 || Boolean(s.emInfo));
+        const isStage2Or1 = s.stage.includes('Early Stage 2') || s.stage.includes('Stage 2') || s.stage.includes('Stage 1');
+        if (!isStage2Or1) return false;
+        if (s.above50Sma === false) return false;
+
+        const maxAllowedDist = s.emInfo?.calibration_verified ? Math.max(maxDist200, 35) : maxDist200;
+        if (s.dist_200sma < minDist200 || s.dist_200sma > maxAllowedDist) return false;
+
+        // Strictly no 1-day bounce bypass for lagging-RS stocks
+        if (s.rs_spy_1mo < minRs1m) return false;
+        if (s.rsSpy3mo !== null && s.rsSpy3mo < minRs3m) return false;
+        if (s.rangePos20d !== null && s.rangePos20d < minRangePos) return false;
+        if (s.udVol20d !== null && s.udVol20d < minUdVol) return false;
+
+        const hasCalibratedScanner = Boolean(s.emInfo && (s.emInfo.calibration_verified || Number(s.emInfo.score || 0) >= 50));
+        const hasQualifiedSector = Boolean(s.sectorEmergingQualified) || s.inEmergingFocus;
+        return hasQualifiedSector || hasCalibratedScanner;
       })
       .map(s => {
-        const earlyStageBonus = s.stage.includes('Early Stage 2') ? 16 : s.stage.includes('Stage 2') ? 8 : 3;
+        const earlyStageBonus = s.stage.includes('Early Stage 2') ? 16 : s.stage.includes('Stage 2') ? 10 : 3;
         const scannerBonus = s.emInfo ? 18 : 0;
-        const hookBonus = s.dy > 0 ? Math.min(12, s.dy * 2) : 0;
-        const sweetSpotBonus = (s.dist_200sma >= 0 && s.dist_200sma <= 12) ? 10 : 4;
-        const score = earlyStageBonus + scannerBonus + hookBonus + sweetSpotBonus + (s.rs_spy_1mo * 1.4) + (s.callPct >= 55 ? 5 : 0);
+        const secScoreBonus = s.sectorEmergingQualified ? Math.min(18, (s.sectorEmergingScore || 60) * 0.22) : 0;
+        const accumBonus = (s.udVol20d !== null && s.udVol20d >= 1.15 ? 8 : 0) + (s.rangePos20d !== null && s.rangePos20d >= 0.70 ? 6 : 0);
+        const sweetSpotBonus = (s.dist_200sma >= 0 && s.dist_200sma <= 18) ? 10 : 4;
+        const score = earlyStageBonus + scannerBonus + secScoreBonus + accumBonus + sweetSpotBonus + (s.rs_spy_1mo * 1.4) + (s.callPct >= 55 ? 5 : 0);
 
-        let setupThesis = `Fresh Rotation (${s.sectorTicker} ΔMom ${s.dy >= 0 ? '+' : ''}${s.dy.toFixed(1)}) • +${s.dist_200sma.toFixed(1)}% vs 200MA`;
+        let setupThesis = `Calibrated MTF Sector (${s.sectorTicker} ${s.mtfTag}) • 1M RS +${s.rs_spy_1mo.toFixed(1)}%`;
         if (s.emInfo) {
-          setupThesis = `Scanner Verified: ${s.emInfo.tier_label || 'Emerging Ignition'} (Pivot $${s.emInfo.entry_pivot || s.emInfo.price})`;
+          setupThesis = `OOS-Calibrated Scanner (${s.emInfo.score}/100): ${s.emInfo.tier_label || 'Emerging'} • Pivot $${s.emInfo.entry_pivot || s.emInfo.price}`;
         } else if (s.stage.includes('Early Stage 2')) {
-          setupThesis = `Early Stage 2 Breakout • Unextended (+${s.dist_200sma.toFixed(1)}% vs 200MA)`;
-        } else if (s.curQuad === 'Improving' && s.dy > 0) {
-          setupThesis = `NW Improving Hook-Up (${s.sectorTicker}) • Early Institutional Inflow`;
+          setupThesis = `Early Stage 2 Breakout (${s.sectorTicker} MTF Emerging) • +${s.dist_200sma.toFixed(1)}% vs 200MA`;
+        } else if (s.sectorEmergingQualified) {
+          setupThesis = `Calibrated MTF Turnaround (${s.sectorTicker}) • >50SMA + Accum ${s.udVol20d ? s.udVol20d.toFixed(2) + 'x' : ''}`;
         }
         return { ...s, pickScore: score, setupThesis, badgeColor: '#3b82f6' };
       })
@@ -979,7 +1054,7 @@ export default function RrgMoneyFlowDashboard({
       meanReversionPicks,
       extendedTrimPicks
     };
-  }, [telemetryList, multiTimeframeFocusList, emergingLeadersList, optionsMap, pullbackScannerMap, emergingScannerMap, stockPickSearch]);
+  }, [telemetryList, multiTimeframeFocusList, emergingLeadersList, optionsMap, pullbackScannerMap, emergingScannerMap, stockPickSearch, emergingCalibration, flaggedTickers]);
 
   // Selected sector for the Right-Hand Under-the-Hood Inspector
   const inspectedSector = useMemo(() => {
@@ -2472,12 +2547,69 @@ export default function RrgMoneyFlowDashboard({
           6. MULTI-TIMEFRAME ALIGNMENT PLAYBOOK & FOCUS STOCK GRIDS
       ===================================================================== */}
       <div className="glass-card" style={{ padding: '18px 20px' }}>
-        <h2 style={{ margin: '0 0 6px 0', fontSize: '1.15rem', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Compass color="#a855f7" size={20} /> Cross-Timeframe Institutional Trade Playbook (Monthly × Weekly × Daily)
-        </h2>
-        <p style={{ color: '#94a3b8', fontSize: '0.82rem', margin: '0 0 14px 0' }}>
-          Synthesizes Monthly structural trend, Weekly swing posture, and Daily short-term velocity to isolate high-probability sector setups.
-        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', marginBottom: '12px' }}>
+          <div>
+            <h2 style={{ margin: '0 0 6px 0', fontSize: '1.15rem', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Compass color="#a855f7" size={20} /> Cross-Timeframe Institutional Trade Playbook (Monthly × Weekly × Daily)
+            </h2>
+            <p style={{ color: '#94a3b8', fontSize: '0.82rem', margin: 0 }}>
+              Synthesizes Monthly structural trend, Weekly swing posture, and Daily short-term velocity to isolate high-probability sector setups.
+            </p>
+          </div>
+
+          {emergingCalibration && (
+            <div style={{
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: `1px solid ${emergingCalibration.deploy_gate_passed ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)'}`,
+              borderRadius: '8px',
+              padding: '7px 11px',
+              fontSize: '0.72rem',
+              maxWidth: '580px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontFamily: 'monospace' }}>
+                <span style={{ color: emergingCalibration.deploy_gate_passed ? '#10b981' : '#f59e0b', fontWeight: 800 }}>
+                  OOS GATE {emergingCalibration.deploy_gate_passed ? 'PASSED' : 'HOLD'} ({emergingCalibration.unique_stocks_tested || 0} Stocks)
+                </span>
+                {emergingCalibration.mtf_stock_oos?.calibrated && (
+                  <span style={{ color: '#cbd5e1' }}>
+                    MTF WR: <strong>{emergingCalibration.mtf_stock_oos.baseline?.win_rate_20d}% → {emergingCalibration.mtf_stock_oos.calibrated.win_rate_20d}%</strong>
+                    {' · '}α: <strong style={{ color: '#10b981' }}>{emergingCalibration.mtf_stock_oos.baseline?.avg_alpha_20d}% → +{emergingCalibration.mtf_stock_oos.calibrated.avg_alpha_20d}%</strong>
+                  </span>
+                )}
+                {emergingCalibration.emerging_engine_oos?.calibrated && (
+                  <span style={{ color: '#cbd5e1' }}>
+                    · Eng PF: <strong>{emergingCalibration.emerging_engine_oos.baseline?.profit_factor} → {emergingCalibration.emerging_engine_oos.calibrated.profit_factor}</strong>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCalibLimitations(v => !v)}
+                  style={{
+                    cursor: 'pointer',
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    border: '1px solid rgba(56, 189, 248, 0.3)',
+                    color: '#38bdf8',
+                    borderRadius: '5px',
+                    padding: '1px 7px',
+                    fontSize: '0.68rem',
+                    fontWeight: 700
+                  }}
+                >
+                  {showCalibLimitations ? 'Hide' : 'Audit'} Limitations ({(emergingCalibration.discovered_limitations || []).length})
+                </button>
+              </div>
+              {showCalibLimitations && Array.isArray(emergingCalibration.discovered_limitations) && (
+                <ul style={{ margin: '6px 0 0 14px', padding: 0, color: '#cbd5e1', fontSize: '0.69rem', lineHeight: 1.4 }}>
+                  {emergingCalibration.discovered_limitations.map((lim, idx) => (
+                    <li key={idx} style={{ marginBottom: '3px' }}>
+                      <strong style={{ color: '#f59e0b' }}>{lim.id}</strong>: {lim.description} <em style={{ color: '#10b981' }}>→ {lim.remediation}</em>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
           {/* Pullback Buys */}
@@ -2498,13 +2630,32 @@ export default function RrgMoneyFlowDashboard({
           {/* Emerging Leaders */}
           <div className="stat-card" style={{ padding: '14px' }}>
             <h3 style={{ color: '#3b82f6', display: 'flex', alignItems: 'center', gap: '8px', margin: '0 0 6px 0', fontSize: '0.92rem' }}>
-              <TrendingUp size={17} /> Emerging Turnarounds (W/D Leading)
+              <TrendingUp size={17} /> Emerging Turnarounds (OOS Calibrated)
             </h3>
-            <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: '0 0 10px 0' }}>Beaten-down macro sectors igniting on Daily & Weekly.</p>
+            <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: '0 0 10px 0' }}>EMA-smoothed M/W rotation turning into Daily Leading with rising slope.</p>
             {multiTimeframePlaybooks.emergingLeaders.length === 0 ? <p style={{ color: '#64748b', fontSize: '0.8rem' }}>No active setups.</p> : multiTimeframePlaybooks.emergingLeaders.map((s, i) => (
               <div key={i} onClick={() => setModalData(s)} style={{ cursor: 'pointer', marginBottom: '10px', fontSize: '0.82rem', paddingBottom: '8px', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
-                <strong style={{ color: '#f8fafc' }}>{s.name} ({s.ticker})</strong>
-                <span style={{ color: '#94a3b8', display: 'block', fontSize: '0.7rem', fontFamily: 'monospace', marginTop: '2px' }}>{s.status}</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <strong style={{ color: '#f8fafc' }}>{s.name} ({s.ticker}) <span style={{ color: '#38bdf8', fontSize: '0.7rem', fontFamily: 'monospace' }}>{s.emergingScore?.toFixed(0)}</span></strong>
+                  <button
+                    type="button"
+                    onClick={(e) => handleFlagEmerging(e, { ticker: s.ticker, sectorTicker: s.ticker, bucket: 'MTF_SECTOR', reason: 'False positive MTF Emerging Sector turnaround' })}
+                    title="Flag false positive for next >=100-stock calibration cycle"
+                    style={{
+                      cursor: 'pointer',
+                      background: flaggedTickers[s.ticker] ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.12)',
+                      border: `1px solid ${flaggedTickers[s.ticker] ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.35)'}`,
+                      color: flaggedTickers[s.ticker] ? '#10b981' : '#f87171',
+                      borderRadius: '4px',
+                      padding: '1px 5px',
+                      fontSize: '0.64rem',
+                      fontWeight: 700
+                    }}
+                  >
+                    {flaggedTickers[s.ticker] ? 'Flagged ✓' : '✗ Flag'}
+                  </button>
+                </div>
+                <span style={{ color: '#94a3b8', display: 'block', fontSize: '0.7rem', fontFamily: 'monospace', marginTop: '2px' }}>{s.status} • W ΔY {s.wDy >= 0 ? '+' : ''}{(s.wDy || 0).toFixed(1)}</span>
                 <span style={{ color: s.confluence?.color, display: 'block', fontSize: '0.7rem', fontWeight: 700, marginTop: '2px' }}>{s.confluence?.shortBadge}</span>
               </div>
             ))}
@@ -2638,8 +2789,8 @@ export default function RrgMoneyFlowDashboard({
             },
             {
               key: 'EMERGING',
-              title: '🌱 Emerging Leaders (Early Rotation & Stage 2 Ignition)',
-              subtitle: 'Fresh Stage 1 → Early Stage 2 turnarounds in Improving / NW Hook-Up sectors (unextended <= 20% above 200-SMA).',
+              title: '🌱 Emerging Leaders (OOS-Calibrated Stage 2 & MTF Rotation)',
+              subtitle: 'Stage 2 stocks (>50-SMA, positive 1M/3M RS, >=50% range close, accumulation >=1.05x) in calibrated MTF Emerging sectors (or Sector-Tailwind scanner).',
               accent: '#3b82f6',
               border: 'rgba(59, 130, 246, 0.32)',
               bg: 'rgba(59, 130, 246, 0.05)',
@@ -2841,14 +2992,35 @@ export default function RrgMoneyFlowDashboard({
                                   </span>
                                 </div>
 
-                                <span style={{
-                                  fontFamily: 'monospace',
-                                  fontSize: '0.78rem',
-                                  fontWeight: 800,
-                                  color: st.perf >= 0 ? '#10b981' : '#f87171'
-                                }}>
-                                  {st.perf >= 0 ? '+' : ''}{st.perf.toFixed(2)}%
-                                </span>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <span style={{
+                                    fontFamily: 'monospace',
+                                    fontSize: '0.78rem',
+                                    fontWeight: 800,
+                                    color: st.perf >= 0 ? '#10b981' : '#f87171'
+                                  }}>
+                                    {st.perf >= 0 ? '+' : ''}{st.perf.toFixed(2)}%
+                                  </span>
+                                  {section.key === 'EMERGING' && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleFlagEmerging(e, { ticker: st.ticker, sectorTicker: st.sectorTicker, bucket: 'EMERGING_PICK', reason: `False positive Emerging Pick (${st.setupThesis})` })}
+                                      title="Flag false positive for >=100-stock feedback loop"
+                                      style={{
+                                        cursor: 'pointer',
+                                        background: flaggedTickers[st.ticker] ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.12)',
+                                        border: `1px solid ${flaggedTickers[st.ticker] ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.35)'}`,
+                                        color: flaggedTickers[st.ticker] ? '#10b981' : '#f87171',
+                                        borderRadius: '4px',
+                                        padding: '1px 5px',
+                                        fontSize: '0.62rem',
+                                        fontWeight: 700
+                                      }}
+                                    >
+                                      {flaggedTickers[st.ticker] ? '✓' : '✗ Flag'}
+                                    </button>
+                                  )}
+                                </div>
                               </div>
 
                               {/* Row 2: Setup Thesis / Pullback / Ignition Reason */}

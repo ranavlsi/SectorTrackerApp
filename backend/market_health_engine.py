@@ -43,8 +43,192 @@ def _fetch_single_macro(sym: str, period: str = "2y") -> pd.Series:
         print(f"Ticker.history fallback failed for {sym}: {exc}")
     return pd.Series(dtype=float)
 import warnings
+import re
+import tempfile
+import urllib.request
 import cot_reports as cot
 from datetime import datetime, timezone, timedelta
+
+NAAIM_OVERRIDE_PATH = '/Users/amitkumar/Desktop/SectorTrackerApp/data/naaim_override.json'
+
+
+def _load_naaim_override():
+    if not os.path.exists(NAAIM_OVERRIDE_PATH):
+        return []
+    entries = []
+    try:
+        with open(NAAIM_OVERRIDE_PATH, 'r') as f:
+            data = json.load(f)
+        src = str(data.get('source') or 'MANUAL_LIVE')
+        raw_items = list(data.get('history') or [])
+        if data.get('exposure') is not None and data.get('date'):
+            raw_items.append({'date': data.get('date'), 'exposure': data.get('exposure')})
+        seen = {}
+        for item in raw_items:
+            try:
+                val = float(item.get('exposure'))
+                dt_str = str(item.get('date') or '').strip()[:10]
+                dt = pd.to_datetime(dt_str)
+                if math.isfinite(val) and -200 <= val <= 200:
+                    seen[dt.strftime('%Y-%m-%d')] = {
+                        'exposure': round(val, 2),
+                        'date': dt.strftime('%Y-%m-%d'),
+                        'dt': dt.normalize(),
+                        'source': src,
+                    }
+            except Exception:
+                continue
+        entries = sorted(seen.values(), key=lambda x: x['dt'])
+    except Exception:
+        return []
+    return entries
+
+
+def _load_cot_positioning(macro_index):
+    """Fetch CFTC Legacy + Traders in Financial Futures (TFF) E-mini S&P 500 positioning."""
+    zero_s = pd.Series(0.0, index=macro_index)
+    nan_s = pd.Series(np.nan, index=macro_index)
+    out = {
+        'comm_net': zero_s.copy(),
+        'spec_net': zero_s.copy(),
+        'am_net': nan_s.copy(),
+        'am_pct': nan_s.copy(),
+        'lev_net': nan_s.copy(),
+        'lev_pct': nan_s.copy(),
+        'as_of': None,
+    }
+    current_year = datetime.now().year
+    orig_cwd = os.getcwd()
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.chdir(tmpdir)
+            try:
+                # 1. Legacy Futures (Commercials vs Non-Commercial Speculators)
+                try:
+                    df1 = cot.cot_year(current_year, cot_report_type='legacy_fut', store_txt=False)
+                    df2 = cot.cot_year(current_year - 1, cot_report_type='legacy_fut', store_txt=False)
+                except TypeError:
+                    df1 = cot.cot_year(current_year, cot_report_type='legacy_fut')
+                    df2 = cot.cot_year(current_year - 1, cot_report_type='legacy_fut')
+                leg_df = pd.concat([df1, df2], ignore_index=True)
+                sp_leg = leg_df[leg_df['Market and Exchange Names'] == 'E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE'].copy()
+                if not sp_leg.empty:
+                    sp_leg['Date'] = pd.to_datetime(sp_leg['As of Date in Form YYYY-MM-DD'])
+                    sp_leg = sp_leg.sort_values('Date').drop_duplicates('Date').set_index('Date')
+                    sp_leg['Net_Commercials'] = sp_leg['Commercial Positions-Long (All)'] - sp_leg['Commercial Positions-Short (All)']
+                    sp_leg['Net_Speculators'] = sp_leg['Noncommercial Positions-Long (All)'] - sp_leg['Noncommercial Positions-Short (All)']
+                    out['comm_net'] = sp_leg['Net_Commercials'].reindex(macro_index, method='ffill').fillna(0.0)
+                    out['spec_net'] = sp_leg['Net_Speculators'].reindex(macro_index, method='ffill').fillna(0.0)
+                    out['as_of'] = sp_leg.index[-1].strftime('%Y-%m-%d')
+
+                # 2. TFF Futures (Asset Managers & Leveraged Funds Net % of Open Interest)
+                try:
+                    tff1 = cot.cot_year(current_year, cot_report_type='traders_in_financial_futures_fut', store_txt=False)
+                    tff2 = cot.cot_year(current_year - 1, cot_report_type='traders_in_financial_futures_fut', store_txt=False)
+                except TypeError:
+                    tff1 = cot.cot_year(current_year, cot_report_type='traders_in_financial_futures_fut')
+                    tff2 = cot.cot_year(current_year - 1, cot_report_type='traders_in_financial_futures_fut')
+                tff_df = pd.concat([tff1, tff2], ignore_index=True)
+                sp_tff = tff_df[tff_df['Market_and_Exchange_Names'] == 'E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE'].copy()
+                if not sp_tff.empty:
+                    sp_tff['Date'] = pd.to_datetime(sp_tff['Report_Date_as_YYYY-MM-DD'])
+                    sp_tff = sp_tff.sort_values('Date').drop_duplicates('Date').set_index('Date')
+                    oi = pd.to_numeric(sp_tff['Open_Interest_All'], errors='coerce').replace(0, np.nan)
+                    am_net = pd.to_numeric(sp_tff['Asset_Mgr_Positions_Long_All'], errors='coerce') - pd.to_numeric(sp_tff['Asset_Mgr_Positions_Short_All'], errors='coerce')
+                    lev_net = pd.to_numeric(sp_tff['Lev_Money_Positions_Long_All'], errors='coerce') - pd.to_numeric(sp_tff['Lev_Money_Positions_Short_All'], errors='coerce')
+                    am_pct = (am_net / oi) * 100.0
+                    lev_pct = (lev_net / oi) * 100.0
+                    out['am_net'] = am_net.reindex(macro_index, method='ffill')
+                    out['am_pct'] = am_pct.reindex(macro_index, method='ffill')
+                    out['lev_net'] = lev_net.reindex(macro_index, method='ffill')
+                    out['lev_pct'] = lev_pct.reindex(macro_index, method='ffill')
+                    tff_as_of = sp_tff.index[-1].strftime('%Y-%m-%d')
+                    if not out['as_of'] or tff_as_of > out['as_of']:
+                        out['as_of'] = tff_as_of
+            finally:
+                os.chdir(orig_cwd)
+    except Exception as exc:
+        logger.warning(f"COT positioning fetch failed: {exc}")
+    return out
+
+
+def _load_naaim_positioning(macro_index, trade_date_dt):
+    """Fetch public NAAIM Exposure table (respecting 3-month public delay) and merge any live manual override."""
+    nan_s = pd.Series(np.nan, index=macro_index)
+    rows = []
+    try:
+        req = urllib.request.Request(
+            'https://index.naaim.org/embeddable/table',
+            headers={'User-Agent': 'Mozilla/5.0'},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            html = resp.read().decode('utf-8', errors='ignore')
+        for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', html, re.S):
+            cells = [
+                re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', c)).strip()
+                for c in re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>', tr, re.S)
+            ]
+            if len(cells) >= 7 and re.match(r'^\d{1,2}/\d{1,2}/\d{4}$', cells[0]):
+                try:
+                    rows.append({
+                        'dt': pd.to_datetime(cells[0], format='%m/%d/%Y').normalize(),
+                        'exposure': float(cells[1]),
+                        'bearish': float(cells[2]),
+                        'bullish': float(cells[6]),
+                        'source': 'PUBLIC_NAAIM',
+                    })
+                except ValueError:
+                    continue
+    except Exception as exc:
+        logger.warning(f"NAAIM table fetch failed: {exc}")
+
+    override_entries = _load_naaim_override()
+    if override_entries:
+        ov_dates = {e['dt'] for e in override_entries}
+        rows = [r for r in rows if r['dt'] not in ov_dates]
+        for ov in override_entries:
+            rows.append({
+                'dt': ov['dt'],
+                'exposure': ov['exposure'],
+                'bearish': None,
+                'bullish': None,
+                'source': ov.get('source', 'MANUAL_LIVE'),
+            })
+
+    if not rows:
+        return nan_s, {
+            'naaim_val': None,
+            'naaim_date': None,
+            'naaim_age_days': None,
+            'naaim_wow_delta': None,
+            'naaim_is_delayed': True,
+            'naaim_live_active': False,
+            'naaim_source': 'UNAVAILABLE',
+            'naaim_bearish': None,
+            'naaim_bullish': None,
+        }
+
+    ndf = pd.DataFrame(rows).drop_duplicates('dt').sort_values('dt').set_index('dt')
+    # Forward-fill each weekly NAAIM reading up to 14 days only so stale gaps are never masked as fresh
+    naaim_aligned = ndf['exposure'].reindex(macro_index, method='ffill', limit=10)
+    latest_dt = ndf.index[-1]
+    latest_row = ndf.iloc[-1]
+    wow_delta = round(float(ndf['exposure'].iloc[-1] - ndf['exposure'].iloc[-2]), 2) if len(ndf) >= 2 else None
+    age_days = max(0, int((trade_date_dt.normalize() - latest_dt).days))
+    is_delayed = bool(age_days > 21)
+
+    meta = {
+        'naaim_val': round(float(latest_row['exposure']), 2),
+        'naaim_date': latest_dt.strftime('%Y-%m-%d'),
+        'naaim_age_days': age_days,
+        'naaim_wow_delta': wow_delta,
+        'naaim_is_delayed': is_delayed,
+        'naaim_live_active': not is_delayed,
+        'naaim_source': str(latest_row.get('source') or 'PUBLIC_NAAIM'),
+        'naaim_bearish': round(float(latest_row['bearish']), 1) if pd.notna(latest_row.get('bearish')) else None,
+        'naaim_bullish': round(float(latest_row['bullish']), 1) if pd.notna(latest_row.get('bullish')) else None,
+    }
+    return naaim_aligned, meta
 
 warnings.filterwarnings('ignore')
 logger = logging.getLogger(__name__)
@@ -206,20 +390,15 @@ def generate_market_health_json():
     breadth_inversion = new_lows > new_highs
     titanic_syndrome = recent_high_7d & breadth_inversion
     
-    # --- COT Data ---
-    try:
-        current_year = datetime.now().year
-        df1 = cot.cot_year(current_year, cot_report_type='legacy_fut')
-        df2 = cot.cot_year(current_year - 1, cot_report_type='legacy_fut')
-        cot_df = pd.concat([df1, df2])
-        sp_cot = cot_df[cot_df['Market and Exchange Names'] == 'E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE'].copy()
-        sp_cot['Date'] = pd.to_datetime(sp_cot['As of Date in Form YYYY-MM-DD'])
-        sp_cot.set_index('Date', inplace=True)
-        sp_cot['Net_Commercials'] = sp_cot['Commercial Positions-Long (All)'] - sp_cot['Commercial Positions-Short (All)']
-        sp_cot = sp_cot.sort_index()
-        cot_aligned = sp_cot['Net_Commercials'].reindex(macro_df.index, method='ffill')
-    except Exception as e:
-        cot_aligned = pd.Series(0, index=macro_df.index)
+    # --- Institutional Positioning: CFTC COT (Legacy + TFF) & NAAIM ---
+    cot_bundle = _load_cot_positioning(macro_df.index)
+    cot_aligned = cot_bundle['comm_net']
+    cot_spec_aligned = cot_bundle['spec_net']
+    cot_am_net_aligned = cot_bundle['am_net']
+    cot_am_pct_aligned = cot_bundle['am_pct']
+    cot_lev_net_aligned = cot_bundle['lev_net']
+    cot_lev_pct_aligned = cot_bundle['lev_pct']
+    naaim_aligned, naaim_meta = _load_naaim_positioning(macro_df.index, macro_df.index[-1])
 
     # --- Scoring System ---
     scores = []
@@ -465,6 +644,10 @@ def generate_market_health_json():
             "move": get_val(move_series, date, 90.0, 1),
             "jpy": get_val(jpy_series, date, 150.0, 2),
             "cot_net": get_val(cot_aligned, date),
+            "cot_spec_net": get_val(cot_spec_aligned, date, 0, 0),
+            "cot_am_pct": get_val(cot_am_pct_aligned, date, None, 2),
+            "cot_lev_pct": get_val(cot_lev_pct_aligned, date, None, 2),
+            "naaim_exposure": get_val(naaim_aligned, date, None, 2),
             "trin_10": get_val(trin_10, date),
             "nhnl_10": get_val(nhnl_10, date),
             "hist_p50": get_val(hist_p50, date),
@@ -579,6 +762,22 @@ def generate_market_health_json():
         "hyg_ratio": pct_rank_252(hyg_ratio),
         "yield_curve_10y3m": pct_rank_252(yield_curve_10y3m),
         "cot_net": pct_rank_252(cot_aligned),
+        "cot_am_pct": pct_rank_252(cot_am_pct_aligned),
+        "cot_lev_pct": pct_rank_252(cot_lev_pct_aligned),
+    }
+
+    positioning_payload = {
+        "cot_as_of": cot_bundle.get("as_of"),
+        "cot_comm_net": int(cot_aligned.iloc[curr_idx]) if not pd.isna(cot_aligned.iloc[curr_idx]) else 0,
+        "cot_comm_pct_1y": percentiles_1y["cot_net"],
+        "cot_spec_net": int(cot_spec_aligned.iloc[curr_idx]) if not pd.isna(cot_spec_aligned.iloc[curr_idx]) else 0,
+        "cot_asset_mgr_net": int(cot_am_net_aligned.iloc[curr_idx]) if not pd.isna(cot_am_net_aligned.iloc[curr_idx]) else None,
+        "cot_asset_mgr_pct_oi": round(float(cot_am_pct_aligned.iloc[curr_idx]), 2) if not pd.isna(cot_am_pct_aligned.iloc[curr_idx]) else None,
+        "cot_asset_mgr_pct_1y": percentiles_1y["cot_am_pct"] if not pd.isna(cot_am_pct_aligned.iloc[curr_idx]) else None,
+        "cot_lev_funds_net": int(cot_lev_net_aligned.iloc[curr_idx]) if not pd.isna(cot_lev_net_aligned.iloc[curr_idx]) else None,
+        "cot_lev_funds_pct_oi": round(float(cot_lev_pct_aligned.iloc[curr_idx]), 2) if not pd.isna(cot_lev_pct_aligned.iloc[curr_idx]) else None,
+        "cot_lev_funds_pct_1y": percentiles_1y["cot_lev_pct"] if not pd.isna(cot_lev_pct_aligned.iloc[curr_idx]) else None,
+        **naaim_meta,
     }
 
     now_et = datetime.now(timezone.utc) - timedelta(hours=5)
@@ -662,6 +861,7 @@ def generate_market_health_json():
             "move_val": move_val,
             "jpy_val": jpy_val,
             "cot_net_val": int(cot_aligned.iloc[curr_idx]) if not pd.isna(cot_aligned.iloc[curr_idx]) else 0,
+            "positioning": positioning_payload,
             "macd_p50_val": round(float(hist_p50.iloc[curr_idx]), 2) if not pd.isna(hist_p50.iloc[curr_idx]) else 0.0,
             "trin_10_val": round(float(trin_10.iloc[curr_idx]), 2) if not pd.isna(trin_10.iloc[curr_idx]) else 1.0,
             "factor_attribution": factor_attribution,
@@ -711,19 +911,4 @@ if __name__ == "__main__":
     
     if json_payload:
         score = json_payload['current_health']['score_value']
-        summary_text = json_payload['current_health']['summary_text']
-        
-        # Determine if deteriorating (Score < 40, or specific issues present)
-        is_deteriorating = score < 40 or "HINDENBURG OMEN" in summary_text or "Decelerating" in summary_text or "Extreme Fear" in summary_text
-        
-        if is_deteriorating:
-            try:
-                import sys
-                sys.path.append(os.path.dirname(os.path.abspath(__file__)))        
-                from agents_engine import broadcast_telegram_alert
-                broadcast_telegram_alert("MARKET_HEALTH", summary_text)
-                print("Successfully broadcasted Market Health Telegram Alert (Deteriorating).")
-            except Exception as e:
-                print(f"Failed to send Telegram alert: {e}")
-        else:
-            print("Market Health is stable. Skipping Telegram broadcast to avoid intraday spam.")
+        print(f"Market Health snapshot saved (score={score}). Telegram disabled per policy.")

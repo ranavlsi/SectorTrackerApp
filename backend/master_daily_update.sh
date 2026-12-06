@@ -40,6 +40,9 @@ python3 clean_uptrend_scanner.py >> master_update.log 2>&1
 echo "Running Best Acting Stocks Engine..." >> master_update.log
 python3 best_acting_engine.py >> master_update.log 2>&1
 
+echo "Running Dynamic AI Earnings Radar Engine..." >> master_update.log
+python3 earnings_engine.py >> master_update.log 2>&1
+
 echo "Running Institutional Swing Trading Setups Engine..." >> master_update.log
 python3 swing_trading_engine.py >> master_update.log 2>&1
 
@@ -80,5 +83,8 @@ python3 playbook_generator.py >> master_update.log 2>&1
 
 echo "Generating Weekly Playbook 2.0..." >> master_update.log
 python3 weekly_playbook_engine.py >> master_update.log 2>&1
+
+echo "Running Breadth Rotation Graph (RRG_SMA) Incremental Update..." >> master_update.log
+python3 -m brg.loop --fast-live >> master_update.log 2>&1
 
 echo "=== [$(date)] All Scanners Master Daily Update Complete. ===" >> master_update.log

@@ -1,0 +1,84 @@
+# BRG (RRG_SMA) Reproducible Parameter Configuration
+# Generated automatically by backend.brg.config
+
+universe:
+  min_price: 3.0
+  min_adv_dollar_20d: 1000000.0
+  min_history_bars: 200
+  exclude_etf: true
+  exclude_adr: true
+  min_group_size: 8
+metrics:
+  ma_type: "SMA"
+  ma_short: 20
+  ma_mid: 50
+  ma_long: 200
+  k_short: 5
+  k_mid: 10
+  k_long: 20
+scoring:
+  level_weights:
+    pct_20: 0.15
+    pct_50: 0.25
+    pct_200: 0.25
+    rise_50: 0.15
+    rise_200: 0.1
+    med_spread: 0.1
+  momentum_weights:
+    d_level: 0.3
+    d_pct20: 0.2
+    d_pct50: 0.2
+    med_accel: 0.15
+    med_spread_chg: 0.15
+  norm_window: 252
+  mom_window: 10
+  ema_smooth: 4
+  z_scale: 2.0
+signals:
+  thrust_low: 30.0
+  thrust_high: 70.0
+  thrust_window: 10
+  washout_50: 15.0
+  overbought_50: 85.0
+  market_bottom_rally_6m: 0.15
+  market_top_drop_6m: 0.1
+  sector_bottom_rally_6m: 0.2
+  sector_top_drop_6m: 0.15
+  top_prob_threshold: 0.3
+  bottom_prob_threshold: 0.44
+  require_ma200_decel_for_top: false
+  require_thrust_or_curl_for_bottom: false
+  quadrant_conf_min: 1.25
+  l2_reg: 3.0
+  knn_k: 25
+  knn_purge_days: 252
+splits:
+  dev_start: "1976-01-02"
+  dev_end: "2009-12-31"
+  val_start: "2010-07-05"
+  val_end: "2018-12-31"
+  holdout_start: "2019-07-03"
+  embargo_weeks: 26
+backtest:
+  tx_cost_bps: 10.0
+  small_cap_tx_bps: 25.0
+  top_n_sectors: 3
+  rebalance_freq: "W"
+  horizon_weeks_quadrant: 8
+  horizon_weeks_signal: 13
+  signal_rally_target: 0.1
+  signal_max_adverse: -0.07
+leaders:
+  min_price: 10.0
+  min_adv50_dollar: 10000000.0
+  max_top_prob_exclude: 70.0
+  overextension_pct50: 25.0
+  top_per_group: 8
+  top_overall: 20
+  score_weights:
+    trend: 0.25
+    expansion: 0.15
+    rs: 0.3
+    high52w: 0.12
+    accum: 0.1
+    consistency: 0.08

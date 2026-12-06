@@ -842,3 +842,447 @@ export function buildMacroLabIntelligence(macroData = {}, curr = {}, allHist = [
 
   return { headline, driverBadges, warnings, signals, contrarian };
 }
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * Compute transparent multi-factor Fear & Greed composite (0 = Extreme Fear, 100 = Extreme Greed)
+ * identically from either `current_health` OR any `historical_data` daily bar.
+ * Incorporates 6 internal breadth/vol/credit factors + Live CFTC COT positioning + Live NAAIM Exposure (when fresh).
+ */
+export function scoreFearGreedBar(bar = {}, ctx = {}) {
+  const vix = safeNum(bar?.vix_value ?? bar?.vix, 18);
+  const vixRatio = safeNum(bar?.vix_ratio, 0.95);
+  const p50 = safeNum(bar?.pct_above_50_value ?? bar?.pct_above_50, 50);
+  const p200 = safeNum(bar?.pct_above_200_value ?? bar?.pct_above_200, 50);
+  const hygZ = safeNum(bar?.hyg_zscore_val ?? bar?.hyg_zscore, 0);
+  const nhnl10 = safeNum(bar?.nhnl_10d_ma ?? bar?.nhnl_10, 0);
+
+  const vixScore = clamp(100 - ((vix - 12) / 22) * 100, 0, 100);
+  const termScore = clamp(100 - ((vixRatio - 0.80) / 0.32) * 100, 0, 100);
+  const p50Score = clamp(((p50 - 15) / 70) * 100, 0, 100);
+  const p200Score = clamp(((p200 - 20) / 65) * 100, 0, 100);
+  const creditScore = clamp(((hygZ + 2.5) / 5.0) * 100, 0, 100);
+  const nhnlScore = clamp(((nhnl10 + 2500) / 5000) * 100, 0, 100);
+
+  const components = [
+    { id: 'vix', label: 'VIX', raw: vix.toFixed(1), score: Math.round(vixScore) },
+    { id: 'term', label: 'VIX/3M', raw: `${vixRatio.toFixed(2)}x`, score: Math.round(termScore) },
+    { id: 'p50', label: '>50d', raw: `${p50.toFixed(0)}%`, score: Math.round(p50Score) },
+    { id: 'p200', label: '>200d', raw: `${p200.toFixed(0)}%`, score: Math.round(p200Score) },
+    { id: 'credit', label: 'Credit', raw: `${hygZ >= 0 ? '+' : ''}${hygZ.toFixed(2)}σ`, score: Math.round(creditScore) },
+    { id: 'nhnl', label: 'NH-NL', raw: `${nhnl10 >= 0 ? '+' : ''}${Math.round(nhnl10)}`, score: Math.round(nhnlScore) },
+  ];
+  const pillarScores = [vixScore, termScore, p50Score, p200Score, creditScore, nhnlScore];
+
+  // Pillar 7: Live CFTC COT Institutional Positioning (TFF Asset Mgr % OI or Legacy Commercials Net fallback)
+  const pos = bar?.positioning || null;
+  const amPct1y = pos?.cot_asset_mgr_pct_1y;
+  const amPctOi = pos?.cot_asset_mgr_pct_oi ?? bar?.cot_am_pct;
+  const hasAmSeries = Number.isFinite(Number(amPctOi)) && Number.isFinite(ctx.amMin) && Number.isFinite(ctx.amMax) && ctx.amMax > ctx.amMin;
+  if (amPct1y != null && Number.isFinite(Number(amPct1y))) {
+    const cotScore = clamp(Number(amPct1y), 0, 100);
+    const oiTxt = amPctOi != null ? `${Number(amPctOi).toFixed(1)}%` : `${Math.round(cotScore)}%ile`;
+    pillarScores.push(cotScore);
+    components.push({
+      id: 'cot',
+      label: 'COT AM',
+      raw: `${oiTxt} (${Math.round(cotScore)}%)`,
+      shortRaw: `${oiTxt}`,
+      score: Math.round(cotScore),
+    });
+  } else if (hasAmSeries) {
+    const amVal = Number(amPctOi);
+    const cotScore = clamp(((amVal - ctx.amMin) / (ctx.amMax - ctx.amMin)) * 100, 0, 100);
+    pillarScores.push(cotScore);
+    components.push({
+      id: 'cot',
+      label: 'COT AM',
+      raw: `${amVal.toFixed(1)}%`,
+      shortRaw: `${amVal.toFixed(1)}%`,
+      score: Math.round(cotScore),
+    });
+  } else {
+    const rawCotComm = bar?.cot_net_val ?? bar?.cot_net;
+    if (rawCotComm != null && Number.isFinite(Number(rawCotComm))) {
+      // Commercials hedge short into crowd optimism & buy bottoms; invert so crowd greed = high score
+      const commScore = clamp(50 - (Number(rawCotComm) / 150000) * 50, 0, 100);
+      pillarScores.push(commScore);
+      components.push({
+        id: 'cot',
+        label: 'COT Comm',
+        raw: `${Math.round(Number(rawCotComm) / 1000)}k`,
+        shortRaw: `${Math.round(Number(rawCotComm) / 1000)}k`,
+        score: Math.round(commScore),
+      });
+    }
+  }
+
+  // Pillar 8: NAAIM Exposure Index (ONLY weighted when fresh — never uses 3-month delayed data)
+  const rawNaaim = pos
+    ? (pos.naaim_live_active && pos.naaim_val != null ? Number(pos.naaim_val) : NaN)
+    : (bar?.naaim_exposure != null ? Number(bar.naaim_exposure) : NaN);
+  if (Number.isFinite(rawNaaim)) {
+    const naaimScore = clamp(((rawNaaim - 20) / 85) * 100, 0, 100);
+    pillarScores.push(naaimScore);
+    components.push({
+      id: 'naaim',
+      label: 'NAAIM',
+      raw: `${rawNaaim.toFixed(1)}`,
+      shortRaw: `${rawNaaim.toFixed(1)}`,
+      score: Math.round(naaimScore),
+    });
+  }
+
+  const score = Number(
+    (pillarScores.reduce((s, x) => s + x, 0) / pillarScores.length).toFixed(1),
+  );
+
+  return {
+    score,
+    activeCount: pillarScores.length,
+    components,
+  };
+}
+
+/**
+ * Synthesizes 3 institutional semi-circular gauges from live Market Health,
+ * 50Y Cycle Verdict, and 10Y Multi-Sector Money Flow data:
+ *   1. Current Market Health (0-100)
+ *   2. Fear & Greed Index (0-100)
+ *   3. Top / Bottom Cycle Proximity Dial (-100 Bottom <-> +100 Top)
+ */
+export function buildMarketHealthGauges(curr = {}, allHist = [], cycleVerdict = null, sectorFlowSnap = null) {
+  const safeCurr = curr || {};
+  const histArr = Array.isArray(allHist) ? allHist : [];
+
+  // -------------------------------------------------------------------------
+  // 1. CURRENT MARKET HEALTH GAUGE (0..100)
+  // -------------------------------------------------------------------------
+  const lastHistBar = histArr.length ? histArr[histArr.length - 1] : null;
+  const fallbackHealth = lastHistBar ? safeNum(lastHistBar.health_oscillator, 50) : 50;
+  const healthScore = clamp(
+    Number(safeNum(safeCurr.score_value, fallbackHealth).toFixed(1)),
+    0,
+    100,
+  );
+  const hist5dBar = histArr.length >= 6 ? histArr[histArr.length - 6] : null;
+  const fallbackHealthDelta = hist5dBar
+    ? healthScore - safeNum(hist5dBar.health_oscillator, healthScore)
+    : 0;
+  const healthDelta5d = Number(safeNum(safeCurr.score_5d_delta, fallbackHealthDelta).toFixed(1));
+  const histHealthScores = histArr
+    .map((b) => safeNum(b?.health_oscillator, NaN))
+    .filter((v) => Number.isFinite(v));
+  const computedHealthPct1y = histHealthScores.length >= 10
+    ? Math.round((histHealthScores.filter((s) => s <= healthScore).length / histHealthScores.length) * 100)
+    : null;
+  const healthPct1y = safeCurr.percentiles_1y?.score_value != null
+    ? Math.round(safeNum(safeCurr.percentiles_1y.score_value))
+    : computedHealthPct1y;
+
+  let healthZone = { label: 'CAUTIOUS CHOP', color: '#fbbf24' };
+  if (healthScore < 20) healthZone = { label: 'EXTREME WASHOUT', color: '#ff3366' };
+  else if (healthScore < 40) healthZone = { label: 'RISK-OFF DEFENSE', color: '#fb7185' };
+  else if (healthScore >= 80) healthZone = { label: 'EUPHORIA RISK', color: '#00E676' };
+  else if (healthScore >= 60) healthZone = { label: 'RISK-ON BULL', color: '#34d399' };
+
+  const healthBucketPred = healthScore < 40
+    ? (b) => safeNum(b?.health_oscillator, 50) < 40
+    : healthScore >= 60
+      ? (b) => safeNum(b?.health_oscillator, 50) >= 60
+      : (b) => {
+          const v = safeNum(b?.health_oscillator, 50);
+          return v >= 40 && v < 60;
+        };
+  const healthBucketTag = healthScore < 40 ? '<40 Risk-Off' : healthScore >= 60 ? '≥60 Risk-On' : '40–60 Chop';
+  const healthEdge = computeHistoricalEdge(histArr, healthBucketPred, { minGap: 3 });
+
+  const p50Val = safeNum(safeCurr.pct_above_50_value ?? lastHistBar?.pct_above_50, 50);
+  const p200Val = safeNum(safeCurr.pct_above_200_value ?? lastHistBar?.pct_above_200, 50);
+  const mcoVal = safeNum(safeCurr.mco_value ?? lastHistBar?.mco, 0);
+  const vixVal = safeNum(safeCurr.vix_value ?? lastHistBar?.vix, 18);
+  const hygZ = safeNum(safeCurr.hyg_zscore_val ?? lastHistBar?.hyg_zscore, 0);
+
+  const healthGauge = {
+    score: healthScore,
+    delta5d: healthDelta5d,
+    percentile1y: healthPct1y,
+    zoneLabel: healthZone.label,
+    color: healthZone.color,
+    factors: [
+      { label: '>50d', val: `${p50Val.toFixed(0)}%`, tone: p50Val >= 50 ? 'bull' : 'bear' },
+      { label: 'MCO', val: `${mcoVal >= 0 ? '+' : ''}${Math.round(mcoVal)}`, tone: mcoVal >= 0 ? 'bull' : 'bear' },
+      { label: 'HYG Z', val: `${hygZ >= 0 ? '+' : ''}${hygZ.toFixed(2)}σ`, tone: hygZ >= 0 ? 'bull' : 'bear' },
+    ],
+    edgeText: formatEdgeText(healthEdge, `1Y SPY (${healthBucketTag})`),
+  };
+
+  // -------------------------------------------------------------------------
+  // 2. FEAR & GREED INDEX GAUGE (0..100) — Breadth/Vol/Credit + COT + NAAIM
+  // -------------------------------------------------------------------------
+  const amHistVals = histArr
+    .map((b) => Number(b?.cot_am_pct))
+    .filter((v) => Number.isFinite(v));
+  const fgCtx = {
+    amMin: amHistVals.length ? Math.min(...amHistVals) : 34,
+    amMax: amHistVals.length ? Math.max(...amHistVals) : 52,
+  };
+  const fgNow = scoreFearGreedBar(Object.keys(safeCurr).length ? safeCurr : (lastHistBar || {}), fgCtx);
+  const histFgSeries = histArr.map((b) => scoreFearGreedBar(b, fgCtx).score);
+  const fg5dAgo = histFgSeries.length >= 6 ? histFgSeries[histFgSeries.length - 6] : fgNow.score;
+  const fgDelta5d = Number((fgNow.score - fg5dAgo).toFixed(1));
+  const fgPct1y = histFgSeries.length >= 10
+    ? Math.round((histFgSeries.filter((s) => s <= fgNow.score).length / histFgSeries.length) * 100)
+    : null;
+
+  let fgZone = { label: 'NEUTRAL SENTIMENT', color: '#fbbf24' };
+  if (fgNow.score < 20) fgZone = { label: 'EXTREME FEAR', color: '#ff3366' };
+  else if (fgNow.score < 40) fgZone = { label: 'FEAR / HEDGED', color: '#f97316' };
+  else if (fgNow.score >= 80) fgZone = { label: 'EXTREME GREED', color: '#00E676' };
+  else if (fgNow.score >= 60) fgZone = { label: 'GREED / EXPANSION', color: '#34d399' };
+
+  const fgBucketPred = fgNow.score <= 30
+    ? (_b, idx) => histFgSeries[idx] <= 30
+    : fgNow.score <= 45
+      ? (_b, idx) => histFgSeries[idx] > 30 && histFgSeries[idx] <= 45
+      : fgNow.score <= 60
+        ? (_b, idx) => histFgSeries[idx] > 45 && histFgSeries[idx] <= 60
+        : (_b, idx) => histFgSeries[idx] > 60;
+  const fgBucketTag = fgNow.score <= 30
+    ? '≤30 Deep Fear'
+    : fgNow.score <= 45
+      ? '30–45 Fear'
+      : fgNow.score <= 60
+        ? '45–60 Neutral'
+        : '>60 Greed';
+  const fgEdge = computeHistoricalEdge(histArr, fgBucketPred, { minGap: 3 });
+
+  const cMap = {};
+  fgNow.components.forEach((c) => { cMap[c.id] = c; });
+  const toneFromSub = (sub) => (sub >= 60 ? 'bull' : sub <= 40 ? 'bear' : 'neutral');
+
+  const posData = safeCurr.positioning || {};
+  const naaimInfo = {
+    val: posData.naaim_val != null ? Number(posData.naaim_val) : null,
+    date: posData.naaim_date || null,
+    ageDays: posData.naaim_age_days != null ? Number(posData.naaim_age_days) : null,
+    wowDelta: posData.naaim_wow_delta != null ? Number(posData.naaim_wow_delta) : null,
+    isDelayed: posData.naaim_is_delayed !== false,
+    liveActive: posData.naaim_live_active === true,
+    source: posData.naaim_source || 'PUBLIC_NAAIM',
+  };
+
+  const fgFactors = [
+    { label: 'VIX', val: cMap.vix?.raw || `${vixVal.toFixed(1)}`, tone: toneFromSub(cMap.vix?.score ?? 50) },
+    { label: '>50d', val: cMap.p50?.raw || `${p50Val.toFixed(0)}%`, tone: toneFromSub(cMap.p50?.score ?? 50) },
+    { label: 'Credit', val: cMap.credit?.raw || `${hygZ.toFixed(2)}σ`, tone: toneFromSub(cMap.credit?.score ?? 50) },
+    ...(cMap.cot
+      ? [{ label: cMap.cot.label, val: cMap.cot.shortRaw || cMap.cot.raw, tone: toneFromSub(cMap.cot.score) }]
+      : [{ label: 'NH-NL', val: cMap.nhnl?.raw || '0', tone: toneFromSub(cMap.nhnl?.score ?? 50) }]),
+  ];
+
+  const fearGreedGauge = {
+    score: fgNow.score,
+    delta5d: fgDelta5d,
+    percentile1y: fgPct1y,
+    activeCount: fgNow.activeCount,
+    zoneLabel: fgZone.label,
+    color: fgZone.color,
+    components: fgNow.components,
+    factors: fgFactors,
+    naaim: naaimInfo,
+    cotAsOf: posData.cot_as_of || null,
+    edgeText: formatEdgeText(fgEdge, `1Y SPY (${fgBucketTag})`),
+  };
+
+  // -------------------------------------------------------------------------
+  // 3. TOP / BOTTOM CYCLE PROXIMITY DIAL (-100 Bottom <-> +100 Top)
+  // -------------------------------------------------------------------------
+  const weightedAvg = (items) => {
+    const valid = items.filter((it) => it && Number.isFinite(it.val) && it.w > 0);
+    if (!valid.length) return 0;
+    const wSum = valid.reduce((s, it) => s + it.w, 0);
+    return valid.reduce((s, it) => s + (it.val * it.w), 0) / wSum;
+  };
+
+  const zbtMin = safeNum(safeCurr.zbt_10d_min, 50);
+  const healthBot = clamp(
+    (p50Val < 35 ? 35 : p50Val < 45 ? 18 : 0)
+    + (p200Val < 35 ? 25 : 0)
+    + (zbtMin < 40 ? 20 : 0)
+    + ((mcoVal > 250 && p50Val < 45) || mcoVal < -300 ? 20 : 0),
+    0,
+    100,
+  );
+  const healthTop = clamp(
+    (p50Val >= 75 ? 30 : p50Val >= 65 ? 15 : 0)
+    + (vixVal < 14 ? 25 : vixVal < 16 ? 10 : 0)
+    + (safeCurr.hindenburg_active ? 25 : 0)
+    + (safeCurr.titanic_active ? 20 : 0)
+    + (hygZ < -0.75 && p50Val > 60 ? 20 : 0),
+    0,
+    100,
+  );
+
+  let cycleBot = null;
+  let cycleTop = null;
+  if (cycleVerdict) {
+    const phase = cycleVerdict.phase_code;
+    cycleBot = phase === 'CONFIRMED_BOTTOM'
+      ? 88
+      : phase === 'APPROACHING_BOTTOM'
+        ? Math.max(72, safeNum(cycleVerdict.bottom_score, 72))
+        : clamp(safeNum(cycleVerdict.bottom_score, 0), 0, 100);
+    cycleTop = phase === 'CONFIRMED_TOP'
+      ? 90
+      : phase === 'APPROACHING_TOP'
+        ? Math.max(72, safeNum(cycleVerdict.top_score, 72))
+        : clamp(safeNum(cycleVerdict.top_score, 0), 0, 100);
+  }
+
+  const flowBot = sectorFlowSnap?.bottom_capitulation_score != null
+    ? clamp(safeNum(sectorFlowSnap.bottom_capitulation_score, 0), 0, 100)
+    : null;
+  const flowTop = sectorFlowSnap?.top_risk_score != null
+    ? clamp(safeNum(sectorFlowSnap.top_risk_score, 0), 0, 100)
+    : null;
+
+  // Institutional Positioning Engine (CFTC COT Asset Mgr/Comm/Lev Funds + Live NAAIM when fresh)
+  const amPct1y = posData.cot_asset_mgr_pct_1y ?? safeCurr.percentiles_1y?.cot_am_pct ?? null;
+  const commPct1y = posData.cot_comm_pct_1y ?? safeCurr.percentiles_1y?.cot_net ?? null;
+  const levPct1y = posData.cot_lev_funds_pct_1y ?? safeCurr.percentiles_1y?.cot_lev_pct ?? null;
+  const hasCotPos = amPct1y != null || commPct1y != null || levPct1y != null;
+  const hasLiveNaaim = naaimInfo.liveActive && naaimInfo.val != null && Number.isFinite(naaimInfo.val);
+
+  let posBot = null;
+  let posTop = null;
+  if (hasCotPos || hasLiveNaaim) {
+    const amNum = amPct1y != null ? safeNum(amPct1y, 50) : 50;
+    const commNum = commPct1y != null ? safeNum(commPct1y, 50) : 50;
+    const levNum = levPct1y != null ? safeNum(levPct1y, 50) : 50;
+    const nVal = hasLiveNaaim ? naaimInfo.val : null;
+
+    posBot = clamp(
+      (amPct1y != null ? (amNum <= 15 ? 45 : amNum <= 30 ? 25 : 0) : 0)
+      + (commPct1y != null ? (commNum >= 80 ? 35 : commNum >= 65 ? 15 : 0) : 0)
+      + (levPct1y != null ? (levNum <= 20 ? 20 : 0) : 0)
+      + (nVal != null ? (nVal <= 35 ? 50 : nVal <= 55 ? 25 : 0) : 0),
+      0,
+      100,
+    );
+    posTop = clamp(
+      (amPct1y != null ? (amNum >= 85 ? 40 : amNum >= 70 ? 20 : 0) : 0)
+      + (commPct1y != null ? (commNum <= 20 ? 35 : commNum <= 35 ? 15 : 0) : 0)
+      + (levPct1y != null ? (levNum >= 85 ? 25 : 0) : 0)
+      + (nVal != null ? (nVal >= 95 ? 50 : nVal >= 85 ? 25 : 0) : 0),
+      0,
+      100,
+    );
+  }
+
+  const bottomProximity = Math.round(weightedAvg([
+    { val: cycleBot, w: 0.40 },
+    { val: flowBot, w: 0.25 },
+    { val: healthBot, w: 0.20 },
+    { val: posBot, w: 0.15 },
+  ]));
+  const topProximity = Math.round(weightedAvg([
+    { val: cycleTop, w: 0.40 },
+    { val: flowTop, w: 0.25 },
+    { val: healthTop, w: 0.20 },
+    { val: posTop, w: 0.15 },
+  ]));
+
+  const netIndex = clamp(Math.round(topProximity - bottomProximity), -100, 100);
+  const dialValue = clamp(Number((50 + (netIndex / 2)).toFixed(1)), 0, 100);
+
+  let proxZone = { label: 'MID-CYCLE EQUILIBRIUM', color: '#38bdf8', action: 'Balance core exposure; follow RS sector leaders and MCO trend.' };
+  if (dialValue <= 22) {
+    proxZone = {
+      label: cycleVerdict?.phase_code === 'CONFIRMED_BOTTOM' ? 'CONFIRMED BOTTOM PIVOT' : 'APPROACHING BOTTOM',
+      color: '#00E676',
+      action: 'Capitulation bottom cluster active: scale staged longs into RS leaders.',
+    };
+  } else if (dialValue <= 40) {
+    proxZone = {
+      label: 'EARLY BOTTOM RECOVERY',
+      color: '#34d399',
+      action: 'Post-washout healing phase: accumulate strongest high-RS breakouts on dips.',
+    };
+  } else if (dialValue >= 78) {
+    proxZone = {
+      label: cycleVerdict?.phase_code === 'CONFIRMED_TOP' ? 'CONFIRMED TOP RISK' : 'APPROACHING TOP / RISK',
+      color: '#ff3366',
+      action: 'Late-cycle euphoria & distribution signals: tighten trailing stops and hedge.',
+    };
+  } else if (dialValue >= 60) {
+    proxZone = {
+      label: 'LATE-CYCLE / TOP WATCH',
+      color: '#fbbf24',
+      action: 'Elevated top-risk clustering: trim overextended beta and avoid chasing.',
+    };
+  }
+
+  const cycleAction = (cycleVerdict?.action_summary && (
+    (netIndex < 0 && String(cycleVerdict.phase_code || '').includes('BOTTOM'))
+    || (netIndex > 0 && String(cycleVerdict.phase_code || '').includes('TOP'))
+  ))
+    ? cycleVerdict.action_summary
+    : proxZone.action;
+
+  const engines = [
+    cycleVerdict
+      ? {
+          label: '50Y',
+          val: cycleVerdict.phase_code === 'CONFIRMED_BOTTOM'
+            ? 'CONF BOT'
+            : cycleVerdict.phase_code === 'APPROACHING_BOTTOM'
+              ? `BOT ${Math.round(cycleBot)}`
+              : cycleVerdict.phase_code === 'CONFIRMED_TOP'
+                ? 'CONF TOP'
+                : cycleVerdict.phase_code === 'APPROACHING_TOP'
+                  ? `TOP ${Math.round(cycleTop)}`
+                  : `B${Math.round(safeNum(cycleVerdict.bottom_score, 0))}/T${Math.round(safeNum(cycleVerdict.top_score, 0))}`,
+          tone: netIndex <= -20 ? 'bull' : netIndex >= 20 ? 'bear' : 'neutral',
+        }
+      : null,
+    sectorFlowSnap
+      ? {
+          label: '10Y Flow',
+          val: `B${Math.round(flowBot)} / T${Math.round(flowTop)}`,
+          tone: flowBot > flowTop + 15 ? 'bull' : flowTop > flowBot + 15 ? 'bear' : 'neutral',
+        }
+      : null,
+    {
+      label: 'Breadth',
+      val: `B${Math.round(healthBot)} / T${Math.round(healthTop)}`,
+      tone: healthBot > healthTop + 15 ? 'bull' : healthTop > healthBot + 15 ? 'bear' : 'neutral',
+    },
+    (posBot != null && posTop != null)
+      ? {
+          label: hasLiveNaaim ? 'COT+NAAIM' : 'COT',
+          val: `B${Math.round(posBot)} / T${Math.round(posTop)}`,
+          tone: posBot > posTop + 15 ? 'bull' : posTop > posBot + 15 ? 'bear' : 'neutral',
+        }
+      : null,
+  ].filter(Boolean);
+
+  const cycleProximity = {
+    dialValue,
+    netIndex,
+    bottomProximity,
+    topProximity,
+    zoneLabel: proxZone.label,
+    color: proxZone.color,
+    actionSummary: cycleAction,
+    engines,
+  };
+
+  return {
+    health: healthGauge,
+    fearGreed: fearGreedGauge,
+    cycleProximity,
+  };
+}
+

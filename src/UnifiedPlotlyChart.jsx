@@ -75,11 +75,22 @@ export default function UnifiedPlotlyChart({
   externalFullscreen,
   onToggleFullscreen,
   showFullChartButton = false,
+  pbpeData = null,
+  externalSrZones,
+  onToggleSrZones,
+  deepChartHandoff = null,
+  onClearDeepChartHandoff,
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [chartPayload, setChartPayload] = useState(null);
   const [tfPreset, setTfPreset] = useState('1D_1Y');
+  const [includeExtended, setIncludeExtended] = useState(false);
+  const [anchorDate, setAnchorDate] = useState('');
+  const [anchorLabel, setAnchorLabel] = useState('JAC / SOS');
+  const [showAvwapOverlay, setShowAvwapOverlay] = useState(true);
+  const lastHandoffTsRef = useRef(0);
+  const lastTickerRef = useRef(ticker);
   const [oscMode, setOscMode] = useState('ttm_squeeze');
   const [logScale, setLogScale] = useState(false);
   const [internalFullscreen, setInternalFullscreen] = useState(false);
@@ -117,6 +128,8 @@ export default function UnifiedPlotlyChart({
     volumeProfile: true,
     gexWalls: true,
     vcpAndFootprints: true,
+    srZones: true,
+    pbpeZones: true,
     tradePlanZones: false,
     bollinger: false,
   });
@@ -166,9 +179,44 @@ export default function UnifiedPlotlyChart({
     };
   }, [isFullscreen, onToggleFullscreen]);
 
+  const isSrZonesOn = externalSrZones !== undefined ? Boolean(externalSrZones) : overlays.srZones;
+
   const toggleOverlay = (key) => {
+    if (key === 'srZones' && typeof onToggleSrZones === 'function') {
+      onToggleSrZones(!isSrZonesOn);
+      return;
+    }
     setOverlays((prev) => ({ ...prev, [key]: !prev[key] }));
   };
+
+  useEffect(() => {
+    if (
+      deepChartHandoff &&
+      deepChartHandoff.ts &&
+      deepChartHandoff.ts !== lastHandoffTsRef.current &&
+      (!deepChartHandoff.ticker || String(deepChartHandoff.ticker).toUpperCase() === String(ticker || '').toUpperCase())
+    ) {
+      lastHandoffTsRef.current = deepChartHandoff.ts;
+      lastTickerRef.current = ticker;
+      if (deepChartHandoff.preset) setTfPreset(deepChartHandoff.preset);
+      setAnchorDate(deepChartHandoff.anchorDate || '');
+      setAnchorLabel(deepChartHandoff.anchorLabel || 'JAC / SOS');
+      setShowAvwapOverlay(true);
+    }
+  }, [deepChartHandoff, ticker]);
+
+  useEffect(() => {
+    if (lastTickerRef.current !== ticker) {
+      lastTickerRef.current = ticker;
+      const matchesPending =
+        deepChartHandoff &&
+        String(deepChartHandoff.ticker || '').toUpperCase() === String(ticker || '').toUpperCase() &&
+        deepChartHandoff.ts !== lastHandoffTsRef.current;
+      if (!matchesPending && anchorDate) {
+        setAnchorDate('');
+      }
+    }
+  }, [ticker, deepChartHandoff, anchorDate]);
 
   const activePresetObj = useMemo(
     () => TIMEFRAME_PRESETS.find((p) => p.id === tfPreset) || TIMEFRAME_PRESETS[4],
@@ -186,7 +234,8 @@ export default function UnifiedPlotlyChart({
     setLoading(true);
     setError(null);
     try {
-      const url = `/api/chart_data?ticker=${encodeURIComponent(ticker)}&timeframe=${activePresetObj.timeframe}&range=${activePresetObj.range}`;
+      const anchorQ = anchorDate ? `&anchor_date=${encodeURIComponent(anchorDate)}` : '';
+      const url = `/api/chart_data?ticker=${encodeURIComponent(ticker)}&timeframe=${activePresetObj.timeframe}&range=${activePresetObj.range}&extended=${includeExtended ? '1' : '0'}${anchorQ}`;
       const res = await fetch(url, { signal: controller.signal });
       const rawText = await res.text();
       if (!res.ok) {
@@ -221,7 +270,7 @@ export default function UnifiedPlotlyChart({
       setError(err.message || String(err));
       setLoading(false);
     }
-  }, [ticker, activePresetObj.timeframe, activePresetObj.range]);
+  }, [ticker, activePresetObj.timeframe, activePresetObj.range, includeExtended, anchorDate]);
 
   useEffect(() => {
     fetchChartData();
@@ -357,6 +406,45 @@ export default function UnifiedPlotlyChart({
         yaxis: 'y',
         hovertemplate: '200 SMA: $%{y:.2f}<extra></extra>',
       });
+    }
+
+    if (showAvwapOverlay && data.anchored_vwap_meta) {
+      traces.push({
+        x: dates,
+        y: candles.map((c) => c.avwap),
+        type: 'scatter',
+        mode: 'lines',
+        name: `⚓ ${anchorLabel || 'JAC'} AVWAP`,
+        line: { color: '#fbbf24', width: 2.3 },
+        yaxis: 'y',
+        hovertemplate: `<b>⚓ ${anchorLabel || 'JAC'} AVWAP</b>: $%{y:.2f}<extra></extra>`,
+      });
+      traces.push({
+        x: dates,
+        y: candles.map((c) => c.ema8),
+        type: 'scatter',
+        mode: 'lines',
+        name: '8 EMA Trail',
+        line: { color: '#22d3ee', width: 1.35, dash: 'dot' },
+        yaxis: 'y',
+        hovertemplate: '8 EMA Trail: $%{y:.2f}<extra></extra>',
+      });
+      if (data.anchored_vwap_meta.last_avwap) {
+        rawAnnotations.push({
+          xref: 'paper',
+          x: 0.99,
+          xanchor: 'right',
+          yref: 'y',
+          y: data.anchored_vwap_meta.last_avwap,
+          text: `<b>⚓ AVWAP $${Number(data.anchored_vwap_meta.last_avwap).toFixed(2)}</b>`,
+          showarrow: false,
+          font: { color: '#fbbf24', size: 9.5, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.9)',
+          bordercolor: '#fbbf2466',
+          borderwidth: 1,
+          borderpad: 2,
+        });
+      }
     }
 
     if (overlays.bollinger) {
@@ -679,6 +767,199 @@ export default function UnifiedPlotlyChart({
       }
     }
 
+    // Multi-Level Historical Support & Resistance Zones (R1-R3 & S1-S3)
+    if (isSrZonesOn && data.sr_zones) {
+      const srList = [
+        ...(Array.isArray(data.sr_zones.resistances) ? data.sr_zones.resistances : []),
+        ...(Array.isArray(data.sr_zones.supports) ? data.sr_zones.supports : []),
+      ];
+      srList.forEach((z) => {
+        const zPrice = Number(z.price || 0);
+        if (!Number.isFinite(zPrice) || zPrice <= 0) return;
+        const zLo = Number(z.zone_low || zPrice);
+        const zHi = Number(z.zone_high || zPrice);
+        const isRes = z.role === 'RESISTANCE';
+        const isPrimary = z.label === 'R1' || z.label === 'S1' || z.tier === 'MAJOR';
+        const strokeColor = isRes
+          ? isPrimary ? '#f43f5e' : 'rgba(244, 63, 94, 0.72)'
+          : isPrimary ? '#10b981' : 'rgba(16, 185, 129, 0.72)';
+        const fillColor = isRes
+          ? isPrimary ? 'rgba(244, 63, 94, 0.10)' : 'rgba(244, 63, 94, 0.055)'
+          : isPrimary ? 'rgba(16, 185, 129, 0.10)' : 'rgba(16, 185, 129, 0.055)';
+
+        if (zHi > zLo) {
+          shapes.push({
+            type: 'rect',
+            xref: 'paper',
+            x0: 0.0,
+            x1: 1.0,
+            yref: 'y',
+            y0: zLo,
+            y1: zHi,
+            fillcolor: fillColor,
+            line: { width: 0 },
+            layer: 'below',
+          });
+        }
+        shapes.push({
+          type: 'line',
+          xref: 'paper',
+          x0: 0.0,
+          x1: 1.0,
+          yref: 'y',
+          y0: zPrice,
+          y1: zPrice,
+          line: {
+            color: strokeColor,
+            width: isPrimary ? 1.45 : 1.0,
+            dash: z.is_polarity_flip ? 'dashdot' : 'dot',
+          },
+        });
+        rawAnnotations.push({
+          xref: 'paper',
+          x: 0.992,
+          yref: 'y',
+          y: zPrice,
+          text: `<b>${z.label} $${zPrice.toFixed(2)} (${z.touches || 1}x${z.is_polarity_flip ? '🔄' : ''})</b>`,
+          showarrow: false,
+          xanchor: 'right',
+          yanchor: 'middle',
+          font: { color: isRes ? '#fda4af' : '#6ee7b7', size: 9, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.88)',
+          bordercolor: isRes ? 'rgba(244, 63, 94, 0.5)' : 'rgba(16, 185, 129, 0.5)',
+          borderwidth: 1,
+          borderpad: 2,
+        });
+      });
+    }
+
+    // PBPE 2.0 Chart Overlays (Active Pivot, Invalidation, POC Launchpad, Dynamic Trendline & Touch Points)
+    if (overlays.pbpeZones && pbpeData && !pbpeData.error && pbpeData.ticker === ticker) {
+      const ov = pbpeData.chart_overlay || {};
+      const pPrice = Number(ov.pivot_price ?? pbpeData.pivot_price ?? 0);
+      const pReg = pbpeData.regime_classification || 'NEUTRAL_CONSOLIDATION';
+      const pProb = Math.round(Number(pbpeData.total_probability || 0));
+      const pCol = pReg === 'ABSORPTION_SQUEEZE' ? '#10b981' : pReg === 'DISTRIBUTION_TRAP' ? '#f43f5e' : '#f59e0b';
+      const pTag = pReg === 'ABSORPTION_SQUEEZE' ? 'SQZ' : pReg === 'DISTRIBUTION_TRAP' ? 'TRAP' : 'NEU';
+
+      if (pPrice > 0) {
+        shapes.push({
+          type: 'line',
+          xref: 'paper',
+          x0: 0.0,
+          x1: 1.0,
+          yref: 'y',
+          y0: pPrice,
+          y1: pPrice,
+          line: { color: pCol, width: 1.8, dash: 'dash' },
+        });
+        rawAnnotations.push({
+          xref: 'paper',
+          x: 0.015,
+          yref: 'y',
+          y: pPrice,
+          text: `🎯 PBPE $${pPrice.toFixed(2)} (${pProb}% ${pTag})`,
+          showarrow: false,
+          xanchor: 'left',
+          yanchor: 'middle',
+          font: { color: pCol, size: 9.5, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.92)',
+          bordercolor: `${pCol}88`,
+          borderpad: 2,
+        });
+      }
+
+      const invalLvl = Number(ov.invalidation_level || pbpeData.execution_guidance?.invalidation_level || 0);
+      if (invalLvl > 0) {
+        shapes.push({
+          type: 'line',
+          xref: 'paper',
+          x0: 0.0,
+          x1: 1.0,
+          yref: 'y',
+          y0: invalLvl,
+          y1: invalLvl,
+          line: { color: '#f43f5e', width: 1.3, dash: 'dot' },
+        });
+        rawAnnotations.push({
+          xref: 'paper',
+          x: 0.015,
+          yref: 'y',
+          y: invalLvl,
+          text: `🛑 PBPE Inval $${invalLvl.toFixed(2)}`,
+          showarrow: false,
+          xanchor: 'left',
+          yanchor: 'middle',
+          font: { color: '#fb7185', size: 9, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.9)',
+          bordercolor: 'rgba(244, 63, 94, 0.55)',
+          borderpad: 2,
+        });
+      }
+
+      const pocLvl = Number(ov.poc_price || pbpeData.key_telemetry?.poc_price || 0);
+      if (pocLvl > 0) {
+        shapes.push({
+          type: 'line',
+          xref: 'paper',
+          x0: 0.48,
+          x1: 1.0,
+          yref: 'y',
+          y0: pocLvl,
+          y1: pocLvl,
+          line: { color: '#a78bfa', width: 1.2, dash: 'dot' },
+        });
+        rawAnnotations.push({
+          xref: 'paper',
+          x: 0.015,
+          yref: 'y',
+          y: pocLvl,
+          text: `PBPE POC $${pocLvl.toFixed(2)}`,
+          showarrow: false,
+          xanchor: 'left',
+          yanchor: 'middle',
+          font: { color: '#c4b5fd', size: 9, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.88)',
+          bordercolor: 'rgba(167, 139, 250, 0.45)',
+          borderpad: 2,
+        });
+      }
+
+      if (Array.isArray(ov.trendline_coords) && ov.trendline_coords.length === 2) {
+        traces.push({
+          x: ov.trendline_coords.map((pt) => pt.date),
+          y: ov.trendline_coords.map((pt) => pt.price),
+          type: 'scatter',
+          mode: 'lines',
+          name: '📐 PBPE Trendline',
+          line: { color: '#fbbf24', width: 1.8, dash: 'dash' },
+          yaxis: 'y',
+          hovertemplate: '<b>📐 PBPE Trendline</b><br>%{x}: $%{y:.2f}<extra></extra>',
+        });
+      }
+
+      if (Array.isArray(ov.touch_points) && ov.touch_points.length > 0) {
+        traces.push({
+          x: ov.touch_points.map((pt) => pt.date),
+          y: ov.touch_points.map((pt) => pt.price),
+          type: 'scatter',
+          mode: 'markers+text',
+          name: '🎯 PBPE Touches',
+          text: ov.touch_points.map((pt) => pt.label),
+          textposition: 'top center',
+          textfont: { color: '#38bdf8', size: 9.5, family: 'monospace' },
+          marker: {
+            color: pCol,
+            size: 8,
+            symbol: 'diamond',
+            line: { color: '#ffffff', width: 1 },
+          },
+          yaxis: 'y',
+          hovertemplate: '<b>PBPE Touch %{text}</b><br>%{x}<br>$%{y:.2f}<extra></extra>',
+        });
+      }
+    }
+
     // Separate paper-y annotations from x-pinned VCP wave annotations; transform x-pinned y to log10 in LOG mode
     const paperAnns = rawAnnotations.filter((a) => a.xref === 'paper');
     const coordAnns = rawAnnotations
@@ -927,7 +1208,7 @@ export default function UnifiedPlotlyChart({
       script.onload = renderPlot;
       document.head.appendChild(script);
     }
-  }, [chartPayload, overlays, oscMode, logScale, isFullscreen, paneLayout, viewportHeight, ticker, activePresetObj.timeframe]);
+  }, [chartPayload, overlays, isSrZonesOn, oscMode, logScale, isFullscreen, paneLayout, viewportHeight, ticker, activePresetObj.timeframe, pbpeData]);
 
   const activeBar = hoveredBar || (chartPayload?.candles ? chartPayload.candles[chartPayload.candles.length - 1] : null);
   const sm = chartPayload?.summary_metrics || {};
@@ -1101,6 +1382,80 @@ export default function UnifiedPlotlyChart({
               </button>
             );
           })}
+          <button
+            type="button"
+            data-testid="toggle-extended-23x5"
+            aria-pressed={includeExtended}
+            title="Toggle 23/5 Extended Hours (Overnight 21:00–04:00 + Pre 04:00–09:30 + Regular + AH 16:00–20:00 ET)"
+            onClick={() => {
+              const next = !includeExtended;
+              setIncludeExtended(next);
+              if (next && activePresetObj.timeframe !== '15M' && activePresetObj.timeframe !== '1H') {
+                setTfPreset('15M_5D');
+              }
+            }}
+            style={{
+              padding: '2px 7px',
+              marginLeft: '4px',
+              fontSize: '0.67rem',
+              fontFamily: 'monospace',
+              fontWeight: includeExtended ? 800 : 600,
+              borderRadius: '4px',
+              border: includeExtended ? '1px solid rgba(167, 139, 250, 0.7)' : '1px solid rgba(148,163,184,0.2)',
+              background: includeExtended ? 'rgba(139, 92, 246, 0.22)' : 'rgba(2, 6, 23, 0.5)',
+              color: includeExtended ? '#c4b5fd' : '#94a3b8',
+              cursor: 'pointer',
+            }}
+          >
+            {includeExtended ? '🌙 23/5 Ext: ON' : '🌙 23/5 Ext'}
+          </button>
+          {anchorDate && (
+            <div
+              data-testid="jac-avwap-pill"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                marginLeft: '4px',
+                padding: '2px 7px',
+                borderRadius: '4px',
+                border: '1px solid rgba(251, 191, 36, 0.55)',
+                background: 'rgba(251, 191, 36, 0.14)',
+                color: '#fde68a',
+                fontSize: '0.67rem',
+                fontFamily: 'monospace',
+                fontWeight: 700,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowAvwapOverlay((v) => !v)}
+                style={{ background: 'none', border: 'none', color: '#fbbf24', fontWeight: 800, cursor: 'pointer', padding: 0, fontFamily: 'inherit', fontSize: 'inherit' }}
+                title="Toggle JAC-Anchored VWAP & 8 EMA Trail overlay"
+              >
+                ⚓ {anchorLabel} AVWAP ({anchorDate}){chartPayload?.anchored_vwap_meta?.last_avwap ? ` · $${chartPayload.anchored_vwap_meta.last_avwap}` : ''}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTfPreset(tfPreset === '15M_5D' ? '1H_1M' : '15M_5D')}
+                style={{ background: 'rgba(15,23,42,0.75)', border: '1px solid rgba(251,191,36,0.35)', borderRadius: '3px', color: '#fde68a', fontSize: '0.62rem', padding: '0 4px', cursor: 'pointer' }}
+                title="Switch between 15m and 1H intraday chart"
+              >
+                {tfPreset === '15M_5D' ? '1H' : '15m'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAnchorDate('');
+                  if (typeof onClearDeepChartHandoff === 'function') onClearDeepChartHandoff();
+                }}
+                style={{ background: 'none', border: 'none', color: '#cbd5e1', cursor: 'pointer', padding: '0 2px', fontWeight: 800 }}
+                title="Clear Anchored VWAP"
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }}>
@@ -1111,14 +1466,19 @@ export default function UnifiedPlotlyChart({
             { key: 'volumeProfile', label: '📊 Vol Prof', color: '#38bdf8' },
             { key: 'gexWalls', label: '🛡️ GEX', color: '#a855f7' },
             { key: 'vcpAndFootprints', label: '⚡ VCP/PP', color: '#00f2fe' },
+            { key: 'srZones', label: '🧱 S/R Zones', color: '#38bdf8', testId: 'toggle-sr-zones' },
+            { key: 'pbpeZones', label: '🎯 PBPE', color: '#10b981' },
             { key: 'tradePlanZones', label: '🎯 R:R Box', color: '#34d399' },
             { key: 'bollinger', label: '🟣 BB', color: '#c084fc' },
           ].map((ov) => {
-            const isOn = overlays[ov.key];
+            const isOn = ov.key === 'srZones' ? isSrZonesOn : overlays[ov.key];
+            const btnLabel = ov.key === 'srZones' ? (isOn ? '🧱 S/R: ON' : '🧱 S/R: OFF') : ov.label;
             return (
               <button
                 key={ov.key}
                 type="button"
+                aria-pressed={isOn}
+                data-testid={ov.testId || undefined}
                 onClick={() => toggleOverlay(ov.key)}
                 style={{
                   padding: '2px 6px',
@@ -1128,10 +1488,11 @@ export default function UnifiedPlotlyChart({
                   border: isOn ? `1px solid ${ov.color}88` : '1px solid rgba(148,163,184,0.16)',
                   background: isOn ? `${ov.color}1f` : 'rgba(2, 6, 23, 0.45)',
                   color: isOn ? ov.color : '#64748b',
+                  opacity: ov.key === 'srZones' && !isOn ? 0.75 : 1,
                   cursor: 'pointer',
                 }}
               >
-                {ov.label}
+                {btnLabel}
               </button>
             );
           })}

@@ -52,6 +52,14 @@ TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
 TELEGRAM_CHAT_ID = os.getenv('TELEGRAM_CHAT_ID')
 
 telegram_queue = queue.Queue()
+_BACKEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+import market_hours
+_TELEGRAM_DEDUP_PATH = os.path.join(_BACKEND_DIR, 'data', 'telegram_sent.json')
+_TELEGRAM_SENT_DEDUP = {}
+_TELEGRAM_DEDUP_COOLDOWN_SEC = 1800.0
+_TELEGRAM_MAX_QUEUE_AGE_SEC = 180.0
 
 # ==============================================================================
 # SCREENER MONITOR FIRST DISPATCH GATEKEEPER
@@ -134,33 +142,142 @@ def get_screener_monitored_tickers():
     _monitored_tickers_last_loaded = now
     return tickers
 
-def should_dispatch_telegram(alert: dict) -> bool:
-    """
-    Live-Market Telegram Gatekeeper:
-    Only dispatches to Telegram when alerts originate from Screener Monitor
-    OR the AI Agent Council (`agent_council`) AND (either it is a manual user
-    dispatch OR NYSE regular market is currently open).
-    """
+
+def _load_telegram_dedup():
+    """Persistent Telegram dedupe map {key: unix_ts}, pruned to 36h."""
+    try:
+        os.makedirs(os.path.dirname(_TELEGRAM_DEDUP_PATH), exist_ok=True)
+        if not os.path.exists(_TELEGRAM_DEDUP_PATH):
+            return {}
+        with open(_TELEGRAM_DEDUP_PATH, 'r') as f:
+            raw = json.load(f) or {}
+        cutoff = time.time() - 36 * 3600
+        return {str(k): float(v) for k, v in raw.items() if float(v) >= cutoff}
+    except Exception:
+        return {}
+
+def _save_telegram_dedup(sent_map):
+    try:
+        os.makedirs(os.path.dirname(_TELEGRAM_DEDUP_PATH), exist_ok=True)
+        tmp = _TELEGRAM_DEDUP_PATH + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(sent_map, f)
+        os.replace(tmp, _TELEGRAM_DEDUP_PATH)
+    except Exception as e:
+        print(f"[TELEGRAM DEDUP] persist failed: {e}")
+
+_ALLOWED_TG_SOURCES = {
+    "intraday_radar",
+    "morning_briefing",
+    "premarket",
+    "macro_data",
+    "finance_news",
+}
+_ALLOWED_TG_TYPES = {
+    "INTRADAY_RADAR": "INTRADAY_RADAR",
+    "MORNING_BRIEFING": "MORNING_BRIEFING",
+    "PREMARKET_BRIEFING": "PREMARKET",
+    "PREMARKET": "PREMARKET",
+    "MACRO_DATA": "MACRO_DATA",
+    "FINANCE_NEWS": "FINANCE_NEWS",
+}
+_DISALLOWED_TG_SOURCES = {
+    "screener_monitor",
+    "agent_council",
+    "expert_monitor",
+    "gex_council",
+    "synergy_council",
+    "technical_council",
+    "insider_council",
+    "darkpool_council",
+    "master_scan",
+    "rs_scanner",
+    "market_health",
+}
+
+
+def resolve_telegram_category(alert: dict) -> str:
+    """Resolve an alert into one of the 5 permitted Telegram categories, or '' if disallowed."""
     if not alert or not isinstance(alert, dict):
-        return False
+        return ""
 
     source = str(alert.get("source") or "").lower().strip()
+    atype = str(alert.get("type") or "").upper().strip()
     council = str(alert.get("council") or "").upper().strip()
 
-    is_allowed_source = (
-        source in ("screener_monitor", "agent_council")
-        or "SCREENER MONITOR" in council
-        or "MASTER 30-DAY RADAR" in council
-        or "AGENT COUNCIL" in council
-        or "AI MARKET AGENTS" in council
-    )
-    if not is_allowed_source:
+    if source in _DISALLOWED_TG_SOURCES:
+        return ""
+    for banned in (
+        "SCREENER MONITOR",
+        "MASTER 30-DAY RADAR",
+        "AGENT COUNCIL",
+        "AI MARKET AGENTS",
+        "HEALTH COUNCIL",
+        "GEX COUNCIL",
+        "SYNERGY COUNCIL",
+        "DARKPOOL",
+        "INSIDER",
+        "TECHNICAL",
+    ):
+        if banned in council:
+            return ""
+
+    if source == "intraday_radar":
+        return "INTRADAY_RADAR"
+    if source == "morning_briefing":
+        return "MORNING_BRIEFING"
+    if source == "premarket":
+        return "PREMARKET"
+    if source == "macro_data":
+        return "MACRO_DATA"
+    if source == "finance_news":
+        return "FINANCE_NEWS"
+
+    if atype in _ALLOWED_TG_TYPES:
+        return _ALLOWED_TG_TYPES[atype]
+
+    if "INTRADAY RADAR" in council or "INTRADAY EXPERT" in council:
+        return "INTRADAY_RADAR"
+    if "MORNING BRIEFING" in council:
+        return "MORNING_BRIEFING"
+    if "PREMARKET" in council:
+        return "PREMARKET"
+    if "MACRO DATA" in council or "MACRO" in council:
+        return "MACRO_DATA"
+    if "FINANCE NEWS" in council or "FINANCIAL NEWS" in council or "BREAKING NEWS" in council:
+        return "FINANCE_NEWS"
+
+    return ""
+
+
+def should_dispatch_telegram(alert: dict) -> bool:
+    """
+    Strict Telegram Gatekeeper:
+    Only dispatches Telegram messages for Intraday Radar, Morning Briefing,
+    Premarket, Macro Data, and Important Finance News during active 23/5 market hours
+    (Sun 21:00 ET through Fri 20:00 ET, paused 20:00–21:00 ET & NYSE holidays).
+    """
+    category = resolve_telegram_category(alert)
+    if not category:
         return False
 
-    if not alert.get("manual_override") and not is_market_open():
-        return False
+    if alert.get("manual_override"):
+        return True
 
-    return True
+    try:
+        return bool(market_hours.is_23x5_session_open())
+    except Exception:
+        est = pytz.timezone('America/New_York')
+        now_est = datetime.now(est)
+        cal = globals().get("nyse_holidays")
+        if cal is None:
+            cal = holidays.NYSE()
+        if now_est.hour >= 21:
+            next_day = (now_est + timedelta(days=1)).date()
+            return next_day.weekday() < 5 and next_day not in cal
+        if now_est.hour >= 20 or now_est.weekday() >= 5 or now_est.date() in cal:
+            return False
+        return True
 
 def telegram_worker():
     while True:
@@ -171,6 +288,17 @@ def telegram_worker():
         if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID or TELEGRAM_BOT_TOKEN == "PUT_YOUR_BOT_TOKEN_HERE":
             telegram_queue.task_done()
             continue
+
+        # Send-time live-market + stale-queue guard (prevents post-close queue drain)
+        if not should_dispatch_telegram(alert):
+            print(f"[TELEGRAM GATE] Dropped queued off-hours alert at send time: {alert.get('ticker')}")
+            telegram_queue.task_done()
+            continue
+        enq_ts = float(alert.get("_enqueued_ts") or time.time())
+        if not alert.get("manual_override") and (time.time() - enq_ts) > _TELEGRAM_MAX_QUEUE_AGE_SEC:
+            print(f"[TELEGRAM GATE] Dropped stale queued alert (age={time.time() - enq_ts:.0f}s): {alert.get('ticker')}")
+            telegram_queue.task_done()
+            continue
             
         try:
             # Escape HTML entities to prevent 400 Bad Request
@@ -178,25 +306,32 @@ def telegram_worker():
             ticker = alert.get("ticker", "").replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
             setup = alert.get("setup", "").replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
             
-            # Format message based on alert type
-            if alert.get("type") == "PREMARKET_BRIEFING" or "PREMARKET" in council:
-                msg = f"🌅 <b>MORNING PREMARKET BRIEFING</b>\n\n{setup}"
+            # Format message based on permitted category
+            category = resolve_telegram_category(alert)
+            if category in ("PREMARKET", "MORNING_BRIEFING"):
+                header = "🌅 <b>MORNING PREMARKET BRIEFING</b>" if category == "PREMARKET" else "☀️ <b>MORNING BRIEFING</b>"
+                msg = f"{header}\n\n{setup}"
                 if alert.get("payload", {}).get("top_movers"):
                     msg += "\n\n🚀 <b>TOP MOVERS</b>"
                     for m in alert.get("payload", {}).get("top_movers", []):
                         r = m['reason'].replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
                         msg += f"\n• {m['ticker']} ({m['change']}): {r}"
-                        
+
                     msg += "\n\n📰 <b>MACRO NEWS</b>"
                     for m in alert.get("payload", {}).get("macro_news", []):
                         n = m.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
                         msg += f"\n• {n}"
-            elif "SCREENER MONITOR" in council or alert.get("source") == "screener_monitor":
-                msg = f"🎯 <b>SCREENER MONITOR SURVEILLANCE</b>\n\n🚨 {ticker}: {setup}"
-            elif "AGENT COUNCIL" in council or "AI MARKET AGENTS" in council or alert.get("source") == "agent_council":
-                msg = f"🏛️ <b>AI AGENT COUNCIL ALERT</b>\n\n🚨 <b>{ticker}</b>: {setup}"
+            elif category == "INTRADAY_RADAR":
+                msg = f"📡 <b>INTRADAY RADAR ALERT</b>\n\n🚨 <b>{ticker}</b>: {setup}"
+            elif category == "MACRO_DATA":
+                msg = f"🏛️ <b>MACRO DATA ALERT</b>\n\n📊 <b>{ticker}</b>: {setup}"
+            elif category == "FINANCE_NEWS":
+                msg = f"📰 <b>IMPORTANT FINANCE NEWS</b>\n\n🗞️ <b>{ticker}</b>: {setup}"
             else:
                 msg = f"<b>{council}</b>\n\n🚨 {ticker}: {setup}"
+
+            if len(msg) > 4000:
+                msg = msg[:3980] + "\n...[Truncated]"
             
             url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
             chat_ids = [cid.strip() for cid in TELEGRAM_CHAT_ID.split(',')]
@@ -233,9 +368,33 @@ def telegram_worker():
 threading.Thread(target=telegram_worker, daemon=True).start()
 
 def send_telegram_alert(alert):
-    """Adds an alert to the Telegram queue ONLY if it is a Screener Monitor alert."""
-    if should_dispatch_telegram(alert):
-        telegram_queue.put(alert)
+    """Adds an alert to the Telegram queue ONLY if it passes live-market gate, dedup, and TTL."""
+    if not should_dispatch_telegram(alert):
+        return False
+    now_ts = time.time()
+    ticker_k = str(alert.get("ticker") or "").upper().strip()
+    setup_k = str(alert.get("setup") or alert.get("message") or "")[:80]
+    dedup_key = f"{ticker_k}:{setup_k}"
+    if not _TELEGRAM_SENT_DEDUP:
+        _TELEGRAM_SENT_DEDUP.update(_load_telegram_dedup())
+    if not alert.get("manual_override"):
+        last_sent = _TELEGRAM_SENT_DEDUP.get(dedup_key)
+        if last_sent is not None and (now_ts - last_sent) < _TELEGRAM_DEDUP_COOLDOWN_SEC:
+            return False
+        # also honor persisted same-key sends
+        persisted = _load_telegram_dedup()
+        last_sent = persisted.get(dedup_key, last_sent)
+        if last_sent is not None and (now_ts - last_sent) < _TELEGRAM_DEDUP_COOLDOWN_SEC:
+            _TELEGRAM_SENT_DEDUP[dedup_key] = last_sent
+            return False
+    _TELEGRAM_SENT_DEDUP[dedup_key] = now_ts
+    persisted = _load_telegram_dedup()
+    persisted[dedup_key] = now_ts
+    _save_telegram_dedup(persisted)
+    alert_copy = dict(alert)
+    alert_copy["_enqueued_ts"] = now_ts
+    telegram_queue.put(alert_copy)
+    return True
 
 warnings.filterwarnings('ignore')
 
@@ -258,6 +417,234 @@ def serve_json_data(filename):
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         return response
     return app.send_static_file(f"{filename}.json")
+
+_EARNINGS_RADAR_LOCK = threading.Lock()
+
+
+@app.route('/api/earnings_radar', methods=['GET', 'POST'])
+def get_earnings_radar():
+    """Serve or dynamically refresh upcoming 21D AI Earnings Radar dataset."""
+    refresh = request.args.get('refresh', 'false').lower() in ('true', '1') or request.method == 'POST'
+    horizon = request.args.get('horizon', default=21, type=int)
+    horizon = max(7, min(45, horizon or 21))
+    public_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'earnings_data.json')
+
+    try:
+        items = None
+        if refresh or not os.path.exists(public_path):
+            with _EARNINGS_RADAR_LOCK:
+                if refresh or not os.path.exists(public_path):
+                    import sys
+                    backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+                    if backend_dir not in sys.path:
+                        sys.path.insert(0, backend_dir)
+                    from earnings_engine import fetch_earnings_data
+                    items = fetch_earnings_data(horizon_days=horizon, max_tickers=36)
+
+        if items is None and os.path.exists(public_path):
+            with open(public_path, 'r') as f:
+                items = json.loads(f.read().replace(': NaN', ': null'))
+
+        items = items if isinstance(items, list) else []
+        mtime_str = (
+            datetime.fromtimestamp(os.path.getmtime(public_path)).strftime('%Y-%m-%d %H:%M:%S')
+            if os.path.exists(public_path)
+            else datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        )
+        return jsonify({
+            "items": items,
+            "count": len(items),
+            "last_updated": mtime_str,
+            "horizon_days": horizon,
+            "dynamic_count": sum(1 for x in items if isinstance(x, dict) and x.get("discovery_source") != "FALLBACK"),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+_RRG_SMA_LOCK = threading.Lock()
+
+
+@app.route('/api/rrg_sma', methods=['GET', 'POST'])
+def get_rrg_sma_api():
+    """Serve or live-refresh the Breadth Rotation Graph (BRG / RRG_SMA) terminal payload."""
+    refresh = request.args.get('refresh', 'false').lower() in ('true', '1') or request.method == 'POST'
+    full_loop = request.args.get('full_loop', 'false').lower() in ('true', '1')
+    public_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'rrg_sma_data.json')
+    try:
+        if refresh or not os.path.exists(public_path):
+            with _RRG_SMA_LOCK:
+                if refresh or not os.path.exists(public_path):
+                    import sys
+                    backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+                    if backend_dir not in sys.path:
+                        sys.path.insert(0, backend_dir)
+                    from brg.loop import run_full_brg_pipeline
+                    data = run_full_brg_pipeline(full_loop=full_loop)
+                    return jsonify(data)
+        with open(public_path, 'r') as f:
+            return jsonify(json.loads(f.read().replace(': NaN', ': null')))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/rrg_sma/export.csv', methods=['GET'])
+def export_rrg_sma_csv():
+    """Export active BRG variant ranked table + Top 20 Leader Stocks as downloadable CSV."""
+    import csv
+    import io
+    variant = request.args.get('variant', 'daily__sectors__relative__ew')
+    public_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'rrg_sma_data.json')
+    if not os.path.exists(public_path):
+        return jsonify({"error": "rrg_sma_data.json not found"}), 404
+    with open(public_path, 'r') as f:
+        data = json.loads(f.read().replace(': NaN', ': null'))
+
+    v_obj = (data.get('variants') or {}).get(variant) or (data.get('variants') or {}).get('daily__sectors__relative__ew') or {}
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["SECTION", "GROUP", "QUADRANT", "X_RATIO", "Y_MOM", "HEADING", "DIST", "VEL", "DAYS_IN_QUAD", "PCT_20", "PCT_50", "PCT_200", "BREADTH_SPREAD", "TOP_PROB", "BOT_PROB", "FLAGS"])
+    for r in v_obj.get('ranked', []):
+        w.writerow([
+            variant, r.get('group'), r.get('quadrant'), r.get('x'), r.get('y'),
+            r.get('heading'), r.get('distance'), r.get('velocity'), r.get('days_in_quad'),
+            r.get('pct_20'), r.get('pct_50'), r.get('pct_200'), r.get('breadth_spread'),
+            r.get('top_prob'), r.get('bot_prob'), ";".join(r.get('flags') or []),
+        ])
+    w.writerow([])
+    w.writerow(["SECTION", "TICKER", "COMPANY", "GROUP", "QUADRANT", "LEADER_SCORE", "RANK", "PRICE", "PCT_ABOVE_50", "SLOPE_50", "RS_3M_BM", "PCT_FROM_52W_HI", "EXT_FLAG", "UD_VOL", "MKT_CAP_B", "NOTES"])
+    for l in (data.get('leaders') or {}).get('top_20', []):
+        w.writerow([
+            "TOP_20_LEADERS", l.get('ticker'), l.get('company'), l.get('group'), l.get('group_quadrant'),
+            l.get('leader_score'), l.get('rank_in_group'), l.get('price'), l.get('pct_above_50'),
+            l.get('slope_50'), l.get('rs_3m_bm'), l.get('pct_from_52w_high'), l.get('ext_flag'),
+            l.get('ud_vol_ratio'), l.get('market_cap_b'), l.get('notes'),
+        ])
+    return Response(
+        buf.getvalue(),
+        mimetype='text/csv',
+        headers={"Content-Disposition": f"attachment; filename=brg_{variant}.csv"},
+    )
+
+
+@app.route('/api/rrg_sma/group_stocks', methods=['GET'])
+def get_rrg_sma_group_stocks():
+    """Return 4-quadrant MA-breadth RRG coordinates and tails for all listed stocks inside an ETF/group."""
+    group = request.args.get('group', '').strip()
+    if not group:
+        return jsonify({"error": "Missing group parameter"}), 400
+    tf = request.args.get('tf', 'daily').strip()
+    tail_len = request.args.get('tail', default=8, type=int)
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from brg.constituents import compute_group_constituent_quadrant
+        res = compute_group_constituent_quadrant(group, timeframe=tf, tail_len=tail_len or 8)
+        if res.get('error'):
+            return jsonify(res), 404
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/pbpe', methods=['GET'])
+def api_pbpe_single():
+    """Evaluate Pivot Breakout Probability Engine (PBPE) for a single ticker."""
+    ticker = request.args.get('ticker', '').strip().upper()
+    if not ticker:
+        return jsonify({"error": "Missing ticker parameter"}), 400
+    tf = request.args.get('tf', '1D').strip()
+    pivot_raw = request.args.get('pivot', None)
+    pivot_override = None
+    if pivot_raw is not None and str(pivot_raw).strip() != '':
+        try:
+            pivot_override = float(pivot_raw)
+        except Exception:
+            pivot_override = None
+    pivot_type = request.args.get('pivot_type', 'RESISTANCE').strip().upper()
+    pivot_mode = request.args.get('pivot_mode', 'auto').strip().lower()
+    include_mtf = request.args.get('mtf', 'true').lower() in ('true', '1', 'yes')
+    live_gex = request.args.get('live_gex', 'true').lower() in ('true', '1', 'yes')
+    refresh = request.args.get('refresh', 'false').lower() in ('true', '1', 'yes')
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from pbpe.breakout_scorer import evaluate_pivot_breakout
+        res = evaluate_pivot_breakout(
+            ticker=ticker,
+            timeframe=tf,
+            pivot_override=pivot_override,
+            pivot_type=pivot_type,
+            use_live_gex=live_gex,
+            force_refresh=refresh,
+            pivot_mode=pivot_mode,
+            include_mtf=include_mtf,
+        )
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/pbpe/backtest', methods=['GET'])
+def api_pbpe_backtest():
+    """Return walk-forward historical PBPE backtest empirical proof."""
+    refresh = request.args.get('refresh', 'false').lower() in ('true', '1', 'yes')
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from pbpe.backtester import load_pbpe_backtest_proof, run_pbpe_walkforward_backtest
+        res = run_pbpe_walkforward_backtest() if refresh else load_pbpe_backtest_proof()
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/pbpe/scan', methods=['POST'])
+def api_pbpe_batch():
+    """Batch PBPE scan for up to 60 tickers (used by RRG_SMA Leaders & Screener Monitor)."""
+    body = request.get_json(silent=True) or {}
+    tickers = body.get('tickers') or []
+    if not isinstance(tickers, list) or not tickers:
+        return jsonify({"error": "Missing tickers list"}), 400
+    tickers = [str(t).upper().strip() for t in tickers if t][:60]
+    pivots = body.get('pivots') or {}
+    tf = str(body.get('tf') or '1D').strip()
+    live_gex = bool(body.get('live_gex', False))
+    pivot_type = str(body.get('pivot_type') or 'RESISTANCE').upper().strip()
+    try:
+        t0 = time.time()
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from pbpe.breakout_scorer import batch_evaluate_pbpe
+        res_map = batch_evaluate_pbpe(
+            tickers=tickers,
+            pivots=pivots,
+            timeframe=tf,
+            use_live_gex=live_gex,
+            pivot_type=pivot_type,
+        )
+        ranked = sorted(
+            res_map.values(),
+            key=lambda x: float(x.get('total_probability') or 0.0),
+            reverse=True,
+        )
+        return jsonify({
+            "results": res_map,
+            "ranked": ranked,
+            "count": len(res_map),
+            "elapsed_ms": round((time.time() - t0) * 1000.0, 1),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 
 @app.route('/api/analyze_earnings')
 def analyze_earnings():
@@ -446,6 +833,14 @@ def _heal_daily_ohlcv(t_obj, df_raw):
         pass
     return df_out.dropna(subset=['Close'])
 
+@app.route('/api/market_session')
+def api_market_session():
+    """Returns canonical 23/5 market session telemetry (ET)."""
+    try:
+        return jsonify(market_hours.session_metadata())
+    except Exception as e:
+        return jsonify({"session": get_market_session(), "schedule_mode": "23x5", "error": str(e)})
+
 @app.route('/api/chart_data')
 def chart_data():
     ticker = request.args.get('ticker')
@@ -455,6 +850,9 @@ def chart_data():
     ticker = ticker.upper().strip()
     timeframe = request.args.get('timeframe', '1D').upper().strip()
     range_param = request.args.get('range', '1Y').upper().strip()
+    ext_raw = request.args.get('extended', '0').strip().lower()
+    include_extended = ext_raw in ('1', 'true', 'yes', 'on')
+    anchor_date = request.args.get('anchor_date', '').strip() or None
 
     try:
         from backend.deep_charting_engine import build_chart_data_payload, sanitize_json
@@ -464,6 +862,8 @@ def chart_data():
             timeframe=timeframe,
             range_param=range_param,
             yf_heal_fn=_heal_daily_ohlcv,
+            include_extended=include_extended,
+            anchor_date=anchor_date,
         )
         if status != 200:
             return jsonify(sanitize_json(payload)), status
@@ -1100,7 +1500,7 @@ def _fetch_alpaca_interday_option_bars(ticker_clean: str, spot: float, valid_sli
 _vol_surface_cache = {}
 _vol_hist_1y_cache = {}
 _yf_cooldown_until = 0.0
-_VOL_SURFACE_VERSION = "svi_v4_0_intraday_interday"
+_VOL_SURFACE_VERSION = "svi_v4_1_vanna_fuel"
 
 
 def _is_rate_limit_err(err_obj) -> bool:
@@ -1183,6 +1583,7 @@ def get_vol_surface():
             and "interday_motion" in (cached_data.get("vol_heatmap_v3") or {})
             and "intraday_iv_motion" in cached_data
             and "interday_iv_motion" in cached_data
+            and "vanna_fuel" in cached_data
             and "spot_vol_scatter" in cached_data
             and len(cached_data.get("spot_vol_scatter", [])) > 0
             and "multi_day_vol_movement" in cached_data
@@ -1197,6 +1598,7 @@ def get_vol_surface():
         from gex_engine import fetch_alpaca_options, fetch_cboe_options
         from vol_surface_engine import (
             RISK_FREE_RATE_DEFAULT,
+            b76_greeks,
             compute_anchor_time,
             compute_expiry_T_and_dte,
             estimate_parity_forward,
@@ -1205,6 +1607,7 @@ def get_vol_surface():
             compute_yang_zhang_hv,
             build_calibrated_setups,
             build_vol_heatmap_v3,
+            compute_vanna_fuel_tank,
         )
 
         cboe_calls_df = None
@@ -1519,7 +1922,13 @@ def get_vol_surface():
             })
             atm_ivs.append(exp_atm_iv)
 
+            sl_T = max(1.0 / 365.0, float(sl.get("T") or (dte / 365.0)))
+            sl_F = float(sl.get("F_T") or spot)
+            sl_df = math.exp(-r_free * sl_T)
             for p in sl["points"]:
+                p_iv_dec = max(0.03, float(p.get("fit_iv") or p.get("iv") or 20.0) / 100.0)
+                b_vanna = b76_greeks(sl_F, float(p["strike"]), sl_T, p_iv_dec, sl_df, is_call=(p.get("type") == "otm_call"))
+                p_oi = int(p.get("oi") or 0)
                 pt_out = {
                     "expiry": p["expiry"],
                     "dte": p["dte"],
@@ -1546,8 +1955,11 @@ def get_vol_surface():
                     "gamma": p.get("gamma"),
                     "vega": round(float(p.get("vega") or 0.0) * 0.01, 4),
                     "theta": p.get("theta"),
+                    "vanna": round(float(b_vanna["vanna"]), 4),
+                    "vanna_1pct": round(float(b_vanna["vanna_1pct"]), 5),
+                    "vex_1v_usd": round(abs(float(b_vanna["vanna_1pct"])) * p_oi * 100.0 * float(spot), 0),
                     "volume": int(p.get("volume") or 0),
-                    "oi": int(p.get("oi") or 0),
+                    "oi": p_oi,
                     "iv_source": p.get("iv_source"),
                 }
                 surface_data.append(pt_out)
@@ -1951,7 +2363,8 @@ def get_vol_surface():
                     conn_o = sqlite3.connect(opts_db_path)
                     cur_o = conn_o.cursor()
                     cur_o.execute("""
-                        SELECT date, spot_price, atm_iv_30d, skew_25d, call_vol_pct, pcr_vol, total_vol, net_gex
+                        SELECT date, spot_price, atm_iv_30d, skew_25d, call_vol_pct, pcr_vol, total_vol, net_gex,
+                               total_put_oi, total_call_oi
                         FROM options_daily_summary
                         WHERE ticker = ?
                         ORDER BY date ASC
@@ -1997,7 +2410,9 @@ def get_vol_surface():
                     "call_vol_pct": round(float(r_db[4] or 55.0), 1),
                     "pcr_vol": round(float(r_db[5] or 0.85), 2),
                     "total_vol": int(r_db[6] or 0),
-                    "net_gex": round(float(r_db[7] or 0.0), 2)
+                    "net_gex": round(float(r_db[7] or 0.0), 2),
+                    "put_oi": int(r_db[8] or 0) if len(r_db) > 8 else 0,
+                    "call_oi": int(r_db[9] or 0) if len(r_db) > 9 else 0,
                 }
 
             merged_dates = sorted(list(valid_trade_dates)[-12:]) if valid_trade_dates else sorted(list(db_by_date.keys())[-12:])
@@ -2051,7 +2466,10 @@ def get_vol_surface():
                     "skew_25d": sk_val,
                     "hv_10d": hv10_d,
                     "call_vol_pct": d_rec.get("call_vol_pct", 56.0),
-                    "pcr_vol": d_rec.get("pcr_vol", 0.78)
+                    "pcr_vol": d_rec.get("pcr_vol", 0.78),
+                    "put_oi": d_rec.get("put_oi", 0),
+                    "call_oi": d_rec.get("call_oi", 0),
+                    "net_gex": d_rec.get("net_gex", 0.0),
                 })
 
             n_ser = len(daily_series)
@@ -2328,6 +2746,25 @@ def get_vol_surface():
             print(f"[VOL HEATMAP V3 WARN] {ticker_clean}: {e_vhm}")
             vol_heatmap_v3 = {}
 
+        vanna_fuel = {}
+        try:
+            ds_tape = daily_series if 'daily_series' in locals() else []
+            vanna_fuel = compute_vanna_fuel_tank(
+                spot=float(spot),
+                surface_data=surface_data,
+                daily_series=ds_tape,
+                desk_metrics={
+                    "atm_iv_30d": atm_iv_30d,
+                    "realized_hv_30d": round(hv_30d, 1),
+                    "skew_spread": round(raw_skew, 1),
+                },
+                interday_iv_motion=interday_iv_motion,
+                r=r_free,
+            )
+        except Exception as e_vf:
+            print(f"[VANNA FUEL WARN] {ticker_clean}: {e_vf}")
+            vanna_fuel = {}
+
         def clean_nan(val):
             if isinstance(val, float):
                 if math.isnan(val) or math.isinf(val):
@@ -2347,6 +2784,7 @@ def get_vol_surface():
             "intraday_iv_motion": intraday_iv_motion,
             "interday_iv_motion": interday_iv_motion,
             "vol_heatmap_v3": vol_heatmap_v3,
+            "vanna_fuel": vanna_fuel,
             "har_rv_curve": har_curve,
             "spot": round(float(spot), 2),
             "ticker": ticker_clean,
@@ -2636,33 +3074,50 @@ def calculate_gamma(S, K, T, r, sigma):
 # =========================================================
 nyse_holidays = holidays.NYSE()
 
-def is_market_open():
-    """Checks if the current time is within NYSE market hours."""
-    now_est = datetime.now(pytz.timezone('America/New_York'))
-    
-    if now_est.weekday() >= 5 or now_est.date() in nyse_holidays:
-        return False
-        
-    current_minutes = now_est.hour * 60 + now_est.minute
-    market_open = 9 * 60 + 30  # 9:30 AM
-    market_close = 16 * 60     # 4:00 PM
-    
-    return market_open <= current_minutes <= market_close
+def is_market_open(now=None):
+    """Checks if the current time is within NYSE regular hours (08:30–15:00 CT)."""
+    try:
+        return market_hours.is_regular_session(now)
+    except Exception:
+        now_est = datetime.now(pytz.timezone('America/New_York')) if now is None else now
+        if now_est.tzinfo is not None:
+            now_est = now_est.astimezone(pytz.timezone('America/New_York'))
+        if now_est.weekday() >= 5 or now_est.date() in nyse_holidays:
+            return False
+        current_minutes = now_est.hour * 60 + now_est.minute
+        return (9 * 60 + 30) <= current_minutes < (16 * 60)
 
-def get_market_session():
-    """Returns current market session: 'REGULAR', 'PREMARKET', 'AFTERHOURS', or 'CLOSED'."""
-    now_est = datetime.now(pytz.timezone('America/New_York'))
-    if now_est.weekday() >= 5 or now_est.date() in nyse_holidays:
-        return 'CLOSED'
-    m = now_est.hour * 60 + now_est.minute
-    if 4 * 60 <= m < 9 * 60 + 30:
-        return 'PREMARKET'
-    elif 9 * 60 + 30 <= m <= 16 * 60:
-        return 'REGULAR'
-    elif 16 * 60 < m <= 20 * 60:
+def get_market_session(now=None):
+    """Returns 23/5 ET session phase: 'OVERNIGHT', 'PREMARKET', 'REGULAR', 'AFTERHOURS', 'MAINTENANCE_PAUSE', or 'CLOSED'."""
+    try:
+        return market_hours.session_label(now)
+    except Exception:
+        now_est = datetime.now(pytz.timezone('America/New_York')) if now is None else now
+        if now_est.tzinfo is not None:
+            now_est = now_est.astimezone(pytz.timezone('America/New_York'))
+        m = now_est.hour * 60 + now_est.minute
+        if now_est.hour >= 21:
+            next_day = (now_est + timedelta(days=1)).date()
+            return 'OVERNIGHT' if (next_day.weekday() < 5 and next_day not in nyse_holidays) else 'CLOSED'
+        if now_est.hour >= 20:
+            next_day = (now_est + timedelta(days=1)).date()
+            return 'MAINTENANCE_PAUSE' if (now_est.weekday() < 4 and next_day not in nyse_holidays) else 'CLOSED'
+        if now_est.weekday() >= 5 or now_est.date() in nyse_holidays:
+            return 'CLOSED'
+        if m < 4 * 60:
+            return 'OVERNIGHT'
+        if m < 9 * 60 + 30:
+            return 'PREMARKET'
+        if m < 16 * 60:
+            return 'REGULAR'
         return 'AFTERHOURS'
-    else:
-        return 'CLOSED'
+
+def is_23x5_open(now=None):
+    """True across all active 23/5 phases (OVERNIGHT, PREMARKET, REGULAR, AFTERHOURS)."""
+    try:
+        return bool(market_hours.is_23x5_session_open(now))
+    except Exception:
+        return get_market_session(now) in ('OVERNIGHT', 'PREMARKET', 'REGULAR', 'AFTERHOURS')
 
 class PubSubQueue:
     def __init__(self):
@@ -2740,7 +3195,7 @@ def broadcast_live_alert(alert: dict):
     except Exception as e:
         print(f"Error persisting alert to alerts.json: {e}")
         
-    # 3. Telegram (Strictly restricted to Screener Monitor alerts only)
+    # 3. Telegram (Strictly restricted to Intraday Radar, Morning Briefing, Premarket, Macro Data & Important Finance News)
     if alert.get("send_telegram") and should_dispatch_telegram(alert):
         threading.Thread(target=send_telegram_alert, args=(alert,), daemon=True).start()
         
@@ -2779,6 +3234,11 @@ def technical_council_worker():
             elif session == 'PREMARKET':
                 s = random.choice(pm_setups)
                 council = "🌅 PREMARKET RADAR"
+                desc = f"{ticker}: {s['name']} - {ticker} {s['desc']}"
+                color = s["color"]
+            elif session == 'OVERNIGHT':
+                s = random.choice(pm_setups)
+                council = "🌙 OVERNIGHT RADAR"
                 desc = f"{ticker}: {s['name']} - {ticker} {s['desc']}"
                 color = s["color"]
             else:
@@ -3228,6 +3688,19 @@ def premarket_council_worker():
             
         time.sleep(60)
 
+
+def macro_finance_news_worker():
+    """Polls Macro Data releases & Important Finance News every 10m across the 23/5 trading week."""
+    time.sleep(8)
+    while True:
+        try:
+            if is_23x5_open():
+                from backend.macro_news_watcher import poll_and_dispatch_macro_news
+                poll_and_dispatch_macro_news()
+        except Exception as e:
+            print(f"Macro/Finance News Worker error: {e}")
+        time.sleep(600)
+
 @app.route('/api/fundamentals')
 def get_fundamentals():
     ticker = request.args.get('ticker')
@@ -3531,6 +4004,106 @@ def get_market_health_api():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+
+@app.route('/api/naaim_override', methods=['GET', 'POST', 'DELETE'])
+def naaim_override_api():
+    """Manage optional manual live NAAIM Exposure Index override when public feed has a 3m delay."""
+    import math
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    override_path = os.path.join(base_dir, 'data', 'naaim_override.json')
+    health_path = os.path.join(base_dir, 'public', 'market_health.json')
+    try:
+        if request.method == 'GET':
+            if os.path.exists(override_path):
+                with open(override_path, 'r') as f:
+                    return jsonify({"status": "ok", "override": json.load(f)})
+            return jsonify({"status": "ok", "override": None})
+
+        if not os.path.exists(health_path):
+            return jsonify({"error": "market_health.json not found"}), 404
+        with open(health_path, 'r') as f:
+            mh = json.loads(f.read().replace(': NaN', ': null'))
+
+        curr = mh.setdefault('current_health', {})
+        pos = curr.setdefault('positioning', {})
+        hist = mh.get('historical_data') or []
+        trade_date_str = str(mh.get('trade_date') or datetime.now().strftime('%Y-%m-%d'))
+
+        if request.method == 'POST':
+            payload = request.get_json(silent=True) or {}
+            raw_exp = payload.get('exposure')
+            try:
+                exp_val = round(float(raw_exp), 2)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Invalid numeric NAAIM exposure value"}), 400
+            if not math.isfinite(exp_val) or exp_val < -200.0 or exp_val > 200.0:
+                return jsonify({"error": "NAAIM exposure must be between -200 and 200"}), 400
+
+            date_str = str(payload.get('date') or trade_date_str).strip()[:10]
+            try:
+                ov_dt = datetime.strptime(date_str, '%Y-%m-%d').date()
+                tr_dt = datetime.strptime(trade_date_str[:10], '%Y-%m-%d').date()
+            except ValueError:
+                return jsonify({"error": "Date must be YYYY-MM-DD"}), 400
+
+            existing_hist = []
+            if os.path.exists(override_path):
+                try:
+                    with open(override_path, 'r') as f:
+                        existing_hist = list((json.load(f) or {}).get('history') or [])
+                except Exception:
+                    existing_hist = []
+            hist_map = {str(it.get('date') or '')[:10]: round(float(it.get('exposure')), 2) for it in existing_hist if it.get('date') and it.get('exposure') is not None}
+            hist_map[date_str] = exp_val
+            merged_hist = [{"date": d, "exposure": hist_map[d]} for d in sorted(hist_map.keys())]
+            wow_delta = round(merged_hist[-1]["exposure"] - merged_hist[-2]["exposure"], 2) if len(merged_hist) >= 2 else None
+
+            os.makedirs(os.path.dirname(override_path), exist_ok=True)
+            with open(override_path, 'w') as f:
+                json.dump({"exposure": exp_val, "date": date_str, "source": "MANUAL_LIVE", "history": merged_hist}, f, indent=2)
+
+            age_days = max(0, (tr_dt - ov_dt).days)
+            pos.update({
+                "naaim_val": exp_val,
+                "naaim_date": date_str,
+                "naaim_age_days": age_days,
+                "naaim_wow_delta": wow_delta,
+                "naaim_is_delayed": bool(age_days > 21),
+                "naaim_live_active": bool(age_days <= 21),
+                "naaim_source": "MANUAL_LIVE",
+                "naaim_bearish": None,
+                "naaim_bullish": None,
+            })
+            if hist:
+                hist[-1]['naaim_exposure'] = exp_val if age_days <= 21 else None
+
+            with open(health_path, 'w') as f:
+                json.dump(mh, f, allow_nan=False)
+            return jsonify({"status": "ok", "positioning": pos, "market_health": mh})
+
+        # DELETE: remove override and restore public NAAIM metadata
+        if os.path.exists(override_path):
+            os.remove(override_path)
+
+        import sys
+        import pandas as pd
+        backend_dir = os.path.join(base_dir, 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from market_health_engine import _load_naaim_positioning
+        idx = pd.to_datetime([b['date'] for b in hist]) if hist else pd.DatetimeIndex([pd.Timestamp.now().normalize()])
+        tr_ts = pd.to_datetime(trade_date_str[:10])
+        naaim_s, meta = _load_naaim_positioning(idx, tr_ts)
+        pos.update(meta)
+        for bar, val in zip(hist, naaim_s.tolist()):
+            bar['naaim_exposure'] = round(float(val), 2) if pd.notna(val) else None
+
+        with open(health_path, 'w') as f:
+            json.dump(mh, f, allow_nan=False)
+        return jsonify({"status": "ok", "positioning": pos, "market_health": mh})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 @app.route('/api/market_cycle_50y', methods=['GET', 'POST'])
 def get_market_cycle_50y_api():
     """Serves the 50-year Market Cycle Top & Bottom turning-point analysis payload."""
@@ -3583,6 +4156,42 @@ def get_screener_monitor():
             force_refresh=force_refresh
         )
         return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/daily_top3', methods=['GET'])
+def get_daily_top3_report():
+    """Serves the Daily Top 3 Conviction Stocks Report across all 12+ scanner engines."""
+    try:
+        force = request.args.get('refresh', '0').strip().lower() in ('1', 'true', 'yes')
+        from backend.daily_top3_engine import generate_daily_top3_report
+        data = generate_daily_top3_report(force_refresh=force)
+        return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/daily_top3/generate', methods=['POST'])
+def post_daily_top3_generate():
+    """Regenerates the Daily Top 3 Conviction Stocks Report synchronously."""
+    try:
+        from backend.daily_top3_engine import generate_daily_top3_report
+        data = generate_daily_top3_report(force_refresh=True)
+        return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/daily_top3/markdown', methods=['GET'])
+def get_daily_top3_markdown():
+    """Downloads the Daily Top 3 Conviction Report as clean Markdown."""
+    try:
+        from backend.daily_top3_engine import generate_daily_top3_report
+        data = generate_daily_top3_report(force_refresh=False)
+        md_text = data.get("markdown_report") or ""
+        return Response(
+            md_text,
+            mimetype="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="Daily_Top_3_Report.md"'},
+        )
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -4062,12 +4671,21 @@ def macro_outlook():
 @app.route('/api/dna', methods=['GET'])
 def get_dna():
     ticker = request.args.get('ticker')
-    if not ticker: return jsonify({"error": "No ticker provided"}), 400
-    ticker = ticker.upper()
+    if not ticker:
+        return jsonify({"error": "No ticker provided"}), 400
+    ticker = ticker.upper().strip()
     try:
-        data = calculate_dna(ticker)
-        if "error" in data: return jsonify(data), 500
-        return jsonify(data)
+        years = int(request.args.get('years', 10))
+    except Exception:
+        years = 10
+    years = max(3, min(15, years))
+    force_refresh = request.args.get('force', '0') in ('1', 'true', 'True')
+    try:
+        from backend.deep_charting_engine import sanitize_json
+        data = calculate_dna(ticker, years=years, force_refresh=force_refresh)
+        if "error" in data:
+            return jsonify(sanitize_json(data)), 500
+        return jsonify(sanitize_json(data))
     except Exception as e:
         print(f"Error processing DNA for {ticker}: {e}")
         return jsonify({"error": str(e)}), 500
@@ -4134,6 +4752,82 @@ def get_options_screener_deep_analytics_api():
         return jsonify(data)
     except Exception as e:
         print(f"Error in /api/options_screener/deep_analytics for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/options_screener/vanna_calibration', methods=['GET'])
+def get_options_screener_vanna_calibration_api():
+    """Return walk-forward OOS Vanna-Fueled Rally calibration proof and user feedback."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from vanna_rally_calibrator import load_vanna_rally_calibration, _load_feedback_entries
+        cal = load_vanna_rally_calibration()
+        cal['user_feedback'] = _load_feedback_entries()[-50:]
+        return jsonify(cal)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/options_screener/vanna_feedback', methods=['POST'])
+def post_options_screener_vanna_feedback_api():
+    """Log user feedback (CONFIRMED_WINNER / FALSE_POSITIVE) on a Vanna Rally scan signal."""
+    try:
+        payload = request.get_json(silent=True) or {}
+        ticker = str(payload.get('ticker', '')).strip().upper()
+        if not ticker:
+            return jsonify({"error": "Missing ticker"}), 400
+        verdict = str(payload.get('verdict', 'FALSE_POSITIVE')).strip().upper()
+        if verdict not in ('FALSE_POSITIVE', 'CONFIRMED_WINNER'):
+            verdict = 'FALSE_POSITIVE'
+
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        fb_path = os.path.join(app_dir, 'backend', 'data', 'vanna_rally_feedback.json')
+        os.makedirs(os.path.dirname(fb_path), exist_ok=True)
+        existing = []
+        if os.path.exists(fb_path):
+            try:
+                with open(fb_path, 'r') as f:
+                    existing = json.load(f) or []
+            except Exception:
+                existing = []
+
+        entry = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "ticker": ticker,
+            "verdict": verdict,
+            "regime": str(payload.get('regime', '')).strip(),
+            "vanna_fuel_pct": payload.get('vanna_fuel_pct'),
+            "vanna_rally_score": payload.get('vanna_rally_score'),
+            "reason": str(payload.get('reason', '')).strip(),
+            "note": str(payload.get('note', '')).strip(),
+        }
+        existing.append(entry)
+        with open(fb_path, 'w') as f:
+            json.dump(existing[-500:], f, indent=2)
+        return jsonify({"ok": True, "count": len(existing[-500:]), "entry": entry})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/options_screener/vanna_calibrate', methods=['POST'])
+def post_options_screener_vanna_calibrate_api():
+    """Re-run Feedback + Walk-Forward OOS Vanna Rally calibration and refresh screener summary."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from vanna_rally_calibrator import run_vanna_rally_calibration, _load_feedback_entries
+        import options_screener_engine as ose
+        cal = run_vanna_rally_calibration()
+        ose._CACHE["timestamp"] = 0
+        ose._CACHE["json_bytes"] = None
+        cal['user_feedback'] = _load_feedback_entries()[-50:]
+        return jsonify({"ok": True, "calibration": cal})
+    except Exception as e:
         return jsonify({"error": str(e)}), 500
 
 def _is_pid_alive(pid) -> bool:
@@ -4963,17 +5657,23 @@ def morning_options_dump_worker():
             time.sleep(60)
 
 def screener_monitor_worker():
-    """Continuously evaluates monitored screener stocks during Premarket (04:00 ET) and Regular market hours."""
+    """Continuously evaluates monitored screener stocks across the 23/5 trading cycle."""
     import sys
     if '/Users/amitkumar/Desktop/SectorTrackerApp/backend' not in sys.path:
         sys.path.insert(0, '/Users/amitkumar/Desktop/SectorTrackerApp/backend')
     try:
         from screener_monitor_engine import update_screener_monitor
-        print("🛰️ Screener Monitor Lifecycle Surveillance Worker active (Premarket + Regular).")
+        print("🛰️ Screener Monitor Lifecycle Surveillance Worker active (23/5 Overnight + Premarket + Regular + AH).")
         while True:
             try:
-                if get_market_session() in ('PREMARKET', 'REGULAR'):
+                session = get_market_session()
+                if session in ('PREMARKET', 'REGULAR'):
                     update_screener_monitor(force_refresh=True)
+                    time.sleep(60)
+                elif session in ('OVERNIGHT', 'AFTERHOURS'):
+                    update_screener_monitor(force_refresh=True)
+                    time.sleep(120)
+                elif session == 'MAINTENANCE_PAUSE':
                     time.sleep(60)
                 else:
                     time.sleep(300)
@@ -4984,18 +5684,21 @@ def screener_monitor_worker():
         print(f"Could not initialize screener_monitor_worker: {e}")
 
 def intraday_radar_worker():
-    """Continuously updates Intraday Radar 3.0 on a 15-second live Alpaca tape cadence from 4:00 AM ET Premarket through 4:00 PM ET."""
+    """Continuously updates Intraday Radar across 23/5 live tape (15s in Premarket/Regular, 30s Overnight/AH)."""
     try:
         import backend.intraday_engine as _ie
         from backend.intraday_engine import run_intraday_scanner
-        print(f"📡 Intraday Radar 3.0 Ultra-Fast 15s Live Tape Worker active ({_ie.__file__}).")
+        print(f"📡 Intraday Radar 23/5 Live Tape Worker active ({_ie.__file__}).")
         while True:
             try:
                 session = get_market_session()
                 if session in ('PREMARKET', 'REGULAR'):
                     run_intraday_scanner()
                     time.sleep(15)
-                elif session == 'AFTERHOURS':
+                elif session in ('OVERNIGHT', 'AFTERHOURS'):
+                    run_intraday_scanner()
+                    time.sleep(30)
+                elif session == 'MAINTENANCE_PAUSE':
                     time.sleep(60)
                 else:
                     time.sleep(300)
@@ -5006,7 +5709,7 @@ def intraday_radar_worker():
         print(f"Could not initialize intraday_radar_worker: {e}")
 
 def expert_monitor_agent_worker():
-    """Runs the 1-minute Premarket (PMH/PML) + Regular (VWAP / ORB / HOD) radar on screener candidates."""
+    """Runs the 1-minute 23/5 (Overnight/Premarket/Regular/AH) radar on screener candidates."""
     try:
         import sys
         if '/Users/amitkumar/Desktop/SectorTrackerApp/backend' not in sys.path:
@@ -5073,6 +5776,78 @@ def api_squeeze_radar():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route('/api/rrg_emerging_calibration', methods=['GET'])
+def api_rrg_emerging_calibration():
+    """Returns the >=100-stock walk-forward OOS calibration proof and user false-positive flags."""
+    try:
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        cal_path = os.path.join(app_dir, 'public', 'rrg_emerging_calibration.json')
+        fb_path = os.path.join(app_dir, 'backend', 'data', 'rrg_emerging_feedback.json')
+        cal = {}
+        if os.path.exists(cal_path):
+            with open(cal_path, 'r') as f:
+                cal = json.load(f)
+        flags = []
+        if os.path.exists(fb_path):
+            try:
+                with open(fb_path, 'r') as f:
+                    flags = json.load(f) or []
+            except Exception:
+                flags = []
+        cal['user_feedback'] = flags[-50:]
+        return jsonify(cal)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/rrg_emerging_feedback', methods=['POST'])
+def api_rrg_emerging_feedback():
+    """Logs a user false-positive flag on an MTF RRG Emerging Leader sector or stock for auto-regression."""
+    try:
+        payload = request.get_json(silent=True) or {}
+        ticker = str(payload.get('ticker', '')).strip().upper()
+        if not ticker:
+            return jsonify({"error": "Missing ticker"}), 400
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        fb_path = os.path.join(app_dir, 'backend', 'data', 'rrg_emerging_feedback.json')
+        os.makedirs(os.path.dirname(fb_path), exist_ok=True)
+        existing = []
+        if os.path.exists(fb_path):
+            try:
+                with open(fb_path, 'r') as f:
+                    existing = json.load(f) or []
+            except Exception:
+                existing = []
+        entry = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "ticker": ticker,
+            "sector_ticker": str(payload.get('sector_ticker', '')).strip().upper(),
+            "bucket": str(payload.get('bucket', 'EMERGING')).strip(),
+            "reason": str(payload.get('reason', 'User flagged false positive on RRG Emerging Leader')).strip(),
+            "note": str(payload.get('note', '')).strip(),
+        }
+        existing.append(entry)
+        with open(fb_path, 'w') as f:
+            json.dump(existing[-500:], f, indent=2)
+        return jsonify({"ok": True, "count": len(existing), "entry": entry})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/rrg_emerging_calibrate', methods=['POST'])
+def api_rrg_emerging_calibrate():
+    """Triggers a non-blocking >=100-stock walk-forward RRG Emerging Leader re-calibration cycle."""
+    try:
+        import subprocess
+        import sys as _sys
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        script_path = os.path.join(app_dir, 'backend', 'rrg_emerging_calibrator.py')
+        subprocess.Popen([_sys.executable, script_path])
+        return jsonify({"ok": True, "status": "started"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 if __name__ == '__main__':
     # Start autonomous councils in background threads
     threading.Thread(target=technical_council_worker, daemon=True).start()
@@ -5089,6 +5864,7 @@ if __name__ == '__main__':
     threading.Thread(target=key_levels_worker, daemon=True).start()
     threading.Thread(target=morning_options_dump_worker, daemon=True).start()
     threading.Thread(target=agent_council_worker, daemon=True).start()
+    threading.Thread(target=macro_finance_news_worker, daemon=True).start()
     # threading.Thread(target=expert_screener_worker, daemon=True).start() # Disabled to prevent collision with crontab
     
 

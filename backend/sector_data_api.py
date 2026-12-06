@@ -182,30 +182,103 @@ def fetch_dynamic_holdings():
             
     return dynamic_map, list(all_stocks)
 
+def _load_parquet_daily_ohlcv(tickers):
+    """Offline/resilient fallback loader from DuckDB daily_ohlcv.parquet."""
+    pq = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "daily_ohlcv.parquet")
+    if not os.path.exists(pq) or not tickers:
+        return {}
+    try:
+        import duckdb
+        con = duckdb.connect()
+        sym_sql = ",".join(f"'{t}'" for t in sorted(set(tickers)))
+        df_l = con.execute(
+            f"SELECT Ticker, CAST(Date AS DATE) AS dt, Open, High, Low, Close, Volume FROM '{pq}' WHERE Ticker IN ({sym_sql}) ORDER BY Ticker, dt ASC"
+        ).df()
+        con.close()
+        out = {}
+        df_l["dt"] = pd.to_datetime(df_l["dt"])
+        for t, g in df_l.groupby("Ticker"):
+            g = g.drop_duplicates(subset=["dt"], keep="last").set_index("dt").sort_index()
+            out[t] = g[["Open", "High", "Low", "Close", "Volume"]]
+        return out
+    except Exception:
+        return {}
+
+
+def _extract_series(df_multi, ticker, col="Close"):
+    try:
+        if df_multi is None or getattr(df_multi, "empty", True):
+            return pd.Series(dtype=float)
+        if ticker in df_multi:
+            s = df_multi[ticker][col].dropna()
+            return s
+        if isinstance(df_multi.columns, pd.MultiIndex) and ticker in df_multi.columns.get_level_values(0):
+            return df_multi[ticker][col].dropna()
+    except Exception:
+        pass
+    return pd.Series(dtype=float)
+
+
 def generate_data():
+    import numpy as np
+    from rrg_emerging_calibrator import (
+        CALIBRATION_PATH,
+        calc_smoothed_jdk_rrg,
+        evaluate_sector_mtf_emerging,
+        load_deployed_calibration,
+    )
+
+    calib_cfg = load_deployed_calibration()
+    smooth_cfg = calib_cfg.get("jdk_smoothing", {})
+    sector_cfg = calib_cfg.get("sector_mtf", {})
+    stock_cfg = calib_cfg.get("mtf_stock_pick", {})
+
+    calib_meta = {}
+    if os.path.exists(CALIBRATION_PATH):
+        try:
+            with open(CALIBRATION_PATH, "r") as f:
+                calib_meta = json.load(f)
+        except Exception:
+            calib_meta = {}
+
     tickers = list(ETFS.keys()) + ['SPY']
-    print("Fetching historical sector data for Multi-Timeframe RRG (5 years needed for Monthly RRG)...")
-    df = yf.download(tickers, period='5y', interval='1d', group_by='ticker', progress=False)
-    
-    print("Fetching intraday sector data for 15-minute RRG...")
-    df_intra = yf.download(tickers, period='5d', interval='15m', group_by='ticker', progress=False)
-    
-    if df.empty or 'SPY' not in df:
+    print("Fetching historical sector data for Multi-Timeframe RRG (calibrated EMA-smoothed JdK)...")
+    try:
+        df = yf.download(tickers, period='5y', interval='1d', group_by='ticker', progress=False)
+    except Exception:
+        df = pd.DataFrame()
+
+    try:
+        df_intra = yf.download(tickers, period='5d', interval='15m', group_by='ticker', progress=False)
+    except Exception:
+        df_intra = pd.DataFrame()
+
+    parquet_etfs = _load_parquet_daily_ohlcv(tickers)
+
+    def get_etf_close(sym):
+        s = _extract_series(df, sym, "Close")
+        if len(s) >= 260:
+            s.index = pd.to_datetime(s.index).tz_localize(None)
+            return s
+        if sym in parquet_etfs and len(parquet_etfs[sym]) >= 260:
+            return parquet_etfs[sym]["Close"].dropna()
+        return s
+
+    spy_close = get_etf_close('SPY')
+    if len(spy_close) < 260:
         print("Error fetching S&P 500 baseline data.")
         return
-        
-    spy_close = df['SPY']['Close'].dropna()
+
     spy_sma50 = spy_close.rolling(50).mean()
     spy_sma200 = spy_close.rolling(200).mean()
-    spy_macd, spy_signal = calculate_macd(spy_close)
     spy_rsi = calculate_rsi(spy_close)
-    
+
     # Generate Global Market Trend Meter
     spy_price = float(spy_close.iloc[-1])
     spy_s200 = float(spy_sma200.iloc[-1])
     spy_s50 = float(spy_sma50.iloc[-1])
     spy_r = float(spy_rsi.iloc[-1])
-    
+
     if spy_price > spy_s50 and spy_price > spy_s200 and spy_r > 50:
         market_meter = {"status": "Bullish", "color": "#10b981", "desc": "Price above key moving averages. Momentum is positive."}
     elif spy_price < spy_s200:
@@ -214,7 +287,7 @@ def generate_data():
         market_meter = {"status": "Correction", "color": "#f59e0b", "desc": "Short-term weakness but long-term trend remains intact."}
     else:
         market_meter = {"status": "Neutral", "color": "#94a3b8", "desc": "Market is chopping sideways without clear direction."}
-    
+
     data_payload = {
         "market_meter": market_meter,
         "rrg": {
@@ -224,81 +297,157 @@ def generate_data():
             "monthly": []
         },
         "analysis": "",
+        "calibration_summary": {
+            "unique_stocks_tested": calib_meta.get("unique_stocks_tested", 0),
+            "min_deploy_stocks": calib_meta.get("min_deploy_stocks", 100),
+            "deploy_gate_passed": calib_meta.get("deploy_gate_passed", False),
+            "updated_at": calib_meta.get("updated_at"),
+            "sector_oos": calib_meta.get("sector_oos", {}),
+            "mtf_stock_oos": calib_meta.get("mtf_stock_oos", {}),
+            "emerging_engine_oos": calib_meta.get("emerging_engine_oos", {}),
+            "discovered_limitations": calib_meta.get("discovered_limitations", []),
+        },
         "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
-    
+
     dynamic_holdings_map, all_underlying = fetch_dynamic_holdings()
-    
-    print(f"Fetching 2-year history for {len(all_underlying)} dynamic underlying stocks to calculate Stage Analysis...")
-    stocks_df = yf.download(all_underlying, period='2y', interval='1d', group_by='ticker', progress=False)
-    
+    print(f"Fetching 2-year history for {len(all_underlying)} dynamic underlying stocks...")
+    try:
+        stocks_df = yf.download(all_underlying, period='2y', interval='1d', group_by='ticker', progress=False)
+    except Exception:
+        stocks_df = pd.DataFrame()
+    parquet_stocks = _load_parquet_daily_ohlcv(all_underlying)
+
+    # Pre-build ETF close dict for sector-relative RS computations
+    etf_close_map = {e: get_etf_close(e) for e in ETFS.keys()}
+
     stock_analysis = {}
     for ticker in all_underlying:
-        if ticker in stocks_df:
-            try:
-                t_close = stocks_df[ticker]['Close'].dropna()
-                if len(t_close) >= 200:
-                    t_sma200 = t_close.rolling(200).mean()
-                    t_macd, t_signal = calculate_macd(t_close)
-                    t_rsi = calculate_rsi(t_close)
-                    
-                    stage = calculate_stage(t_close, t_sma200)
-                    momentum_text, momentum_color = calculate_momentum_fade(t_macd, t_signal, t_rsi)
-                    
-                    # Daily Performance
-                    perf = ((t_close.iloc[-1] / t_close.iloc[-2]) - 1) * 100
-                    
-                    # RS vs SPY
-                    rs_spy = ((t_close.iloc[-1] / spy_close.iloc[-1]) / (t_close.iloc[-20] / spy_close.iloc[-20]) - 1) * 100
-                    
-                    stock_analysis[ticker] = {
-                        "perf": float(perf),
-                        "stage": stage,
-                        "momentum_text": momentum_text,
-                        "momentum_color": momentum_color,
-                        "rs_spy_1mo": float(rs_spy),
-                        "dist_200sma": float(((t_close.iloc[-1] / t_sma200.iloc[-1]) - 1) * 100)
-                    }
-                elif len(t_close) >= 2:
-                    perf = ((t_close.iloc[-1] / t_close.iloc[-2]) - 1) * 100
-                    stock_analysis[ticker] = {"perf": float(perf), "stage": "Insufficient Data", "momentum_text": "Neutral", "momentum_color": "neutral", "rs_spy_1mo": 0, "dist_200sma": 0}
-                else:
-                    stock_analysis[ticker] = {"perf": 0, "stage": "Unknown", "momentum_text": "Unknown", "momentum_color": "neutral", "rs_spy_1mo": 0, "dist_200sma": 0}
-            except:
-                stock_analysis[ticker] = {"perf": 0, "stage": "Error", "momentum_text": "Error", "momentum_color": "neutral", "rs_spy_1mo": 0}
+        t_open = _extract_series(stocks_df, ticker, "Open")
+        t_high = _extract_series(stocks_df, ticker, "High")
+        t_low = _extract_series(stocks_df, ticker, "Low")
+        t_close = _extract_series(stocks_df, ticker, "Close")
+        t_vol = _extract_series(stocks_df, ticker, "Volume")
+
+        if len(t_close) < 200 and ticker in parquet_stocks:
+            pg = parquet_stocks[ticker]
+            t_open, t_high, t_low, t_close, t_vol = pg["Open"], pg["High"], pg["Low"], pg["Close"], pg["Volume"]
         else:
-            stock_analysis[ticker] = {"perf": 0, "stage": "Unknown", "momentum_text": "Unknown", "momentum_color": "neutral", "rs_spy_1mo": 0}
+            t_close.index = pd.to_datetime(t_close.index).tz_localize(None)
+
+        if len(t_close) >= 200:
+            try:
+                t_sma200 = t_close.rolling(200).mean()
+                t_sma50 = t_close.rolling(50).mean()
+                t_ema21 = t_close.ewm(span=21, adjust=False).mean()
+                t_macd, t_signal = calculate_macd(t_close)
+                t_rsi = calculate_rsi(t_close)
+
+                stage = calculate_stage(t_close, t_sma200)
+                momentum_text, momentum_color = calculate_momentum_fade(t_macd, t_signal, t_rsi)
+
+                curr_c = float(t_close.iloc[-1])
+                s200_c = float(t_sma200.iloc[-1])
+                s50_c = float(t_sma50.iloc[-1])
+                s50_prev = float(t_sma50.iloc[-11]) if len(t_sma50) >= 11 else s50_c
+                e21_c = float(t_ema21.iloc[-1])
+
+                perf = ((curr_c / float(t_close.iloc[-2])) - 1.0) * 100.0
+                spy_al = spy_close.reindex(t_close.index).ffill()
+                rs_spy_1m = ((curr_c / float(spy_al.iloc[-1])) / (float(t_close.iloc[-21]) / float(spy_al.iloc[-21])) - 1.0) * 100.0 if len(t_close) >= 21 else 0.0
+                rs_spy_3m = ((curr_c / float(spy_al.iloc[-1])) / (float(t_close.iloc[-64]) / float(spy_al.iloc[-64])) - 1.0) * 100.0 if len(t_close) >= 64 else rs_spy_1m
+
+                h20 = float(t_high.iloc[-20:].max()) if len(t_high) >= 20 else curr_c
+                l20 = float(t_low.iloc[-20:].min()) if len(t_low) >= 20 else curr_c
+                range_pos_20d = (curr_c - l20) / (h20 - l20) if h20 > l20 else 0.5
+
+                avg_vol_20d = float(t_vol.iloc[-20:].mean()) if len(t_vol) >= 20 else 0.0
+                avg_dv_m = float((t_close.iloc[-20:] * t_vol.iloc[-20:]).mean() / 1e6) if len(t_vol) >= 20 else 0.0
+                is_liquid = (curr_c >= 5.0) and (avg_vol_20d >= 5_000_000 or avg_dv_m >= 100.0)
+
+                if len(t_open) >= 20 and len(t_vol) >= 20:
+                    c20 = t_close.iloc[-20:].to_numpy()
+                    o20 = t_open.reindex(t_close.index).ffill().iloc[-20:].to_numpy()
+                    v20 = t_vol.reindex(t_close.index).fillna(0.0).iloc[-20:].to_numpy()
+                    up_v = float(v20[c20 >= o20].sum()) if np.any(c20 >= o20) else 1.0
+                    dn_v = float(v20[c20 < o20].sum()) if np.any(c20 < o20) else 1.0
+                    ud_vol_20d = round(up_v / max(1.0, dn_v), 2)
+                else:
+                    ud_vol_20d = 1.0
+
+                stock_analysis[ticker] = {
+                    "price": round(curr_c, 2),
+                    "perf": round(float(perf), 2),
+                    "stage": stage,
+                    "momentum_text": momentum_text,
+                    "momentum_color": momentum_color,
+                    "rs_spy_1mo": round(float(rs_spy_1m), 2),
+                    "rs_spy_3mo": round(float(rs_spy_3m), 2),
+                    "dist_200sma": round(float(((curr_c / s200_c) - 1.0) * 100.0), 2),
+                    "dist_50sma": round(float(((curr_c / s50_c) - 1.0) * 100.0), 2),
+                    "dist_21ema": round(float(((curr_c / e21_c) - 1.0) * 100.0), 2),
+                    "above_50sma": bool(curr_c > s50_c),
+                    "sma50_rising": bool(s50_c > s50_prev),
+                    "range_pos_20d": round(float(range_pos_20d), 2),
+                    "ud_vol_20d": ud_vol_20d,
+                    "avg_vol_20d": int(avg_vol_20d),
+                    "avg_dollar_vol_m": round(avg_dv_m, 1),
+                    "is_liquid": bool(is_liquid),
+                    "_close": t_close,
+                }
+            except Exception:
+                stock_analysis[ticker] = {"perf": 0, "stage": "Error", "momentum_text": "Error", "momentum_color": "neutral", "rs_spy_1mo": 0, "dist_200sma": 0}
+        elif len(t_close) >= 2:
+            perf = ((t_close.iloc[-1] / t_close.iloc[-2]) - 1) * 100
+            stock_analysis[ticker] = {"perf": float(perf), "stage": "Insufficient Data", "momentum_text": "Neutral", "momentum_color": "neutral", "rs_spy_1mo": 0, "dist_200sma": 0}
+        else:
+            stock_analysis[ticker] = {"perf": 0, "stage": "Unknown", "momentum_text": "Unknown", "momentum_color": "neutral", "rs_spy_1mo": 0, "dist_200sma": 0}
 
     chart_dates = spy_close.index[-15:]
-    
+
     for ticker, name in ETFS.items():
-        if ticker not in df: continue
-        t_close = df[ticker]['Close'].dropna()
-        if len(t_close) < 210: continue
-        
-        rs = t_close / spy_close
-        rs = rs.dropna()
-        
-        def calc_jdk_rrg(rs_series, period):
-            rs_norm = (rs_series - rs_series.rolling(period).mean()) / rs_series.rolling(period).std()
-            ratio = 100 + (rs_norm * 10)
-            mom = 100 + ((ratio - ratio.rolling(period).mean()) / ratio.rolling(period).std() * 10)
-            return ratio.dropna(), mom.dropna()
-            
-        d_ratio, d_mom = calc_jdk_rrg(rs, 14)       # 14 Days
-        w_ratio, w_mom = calc_jdk_rrg(rs, 70)       # 14 Weeks (approx 70 days)
-        m_ratio, m_mom = calc_jdk_rrg(rs, 280)      # 14 Months (approx 280 days)
-        
+        t_close = etf_close_map.get(ticker, pd.Series(dtype=float))
+        if len(t_close) < 260:
+            continue
+
+        spy_aligned = spy_close.reindex(t_close.index).ffill()
+        rs = (t_close / spy_aligned).dropna()
+
+        d_ratio, d_mom = calc_smoothed_jdk_rrg(
+            rs,
+            smooth_cfg.get("daily_norm", 14),
+            smooth_cfg.get("daily_rs_ema", 2),
+            smooth_cfg.get("daily_mom_ema", 2),
+            smooth_cfg.get("daily_mom_norm", 14),
+        )
+        w_ratio, w_mom = calc_smoothed_jdk_rrg(
+            rs,
+            smooth_cfg.get("weekly_norm", 65),
+            smooth_cfg.get("weekly_rs_ema", 4),
+            smooth_cfg.get("weekly_mom_ema", 3),
+            smooth_cfg.get("weekly_mom_norm", 35),
+        )
+        m_ratio, m_mom = calc_smoothed_jdk_rrg(
+            rs,
+            smooth_cfg.get("monthly_norm", 200),
+            smooth_cfg.get("monthly_rs_ema", 8),
+            smooth_cfg.get("monthly_mom_ema", 4),
+            smooth_cfg.get("monthly_mom_norm", 65),
+        )
+
+        mtf_emerging = evaluate_sector_mtf_emerging(
+            m_ratio, m_mom, w_ratio, w_mom, d_ratio, d_mom, t_close, spy_aligned, sector_cfg
+        )
+
         i_trail = []
-        if df_intra is not None and not df_intra.empty and ticker in df_intra and 'SPY' in df_intra:
+        if df_intra is not None and not getattr(df_intra, "empty", True) and ticker in df_intra and 'SPY' in df_intra:
             t_close_intra = df_intra[ticker]['Close'].dropna()
             spy_close_intra = df_intra['SPY']['Close'].dropna()
             if len(t_close_intra) > 20 and len(spy_close_intra) > 20:
-                # Align indices precisely
                 idx = t_close_intra.index.intersection(spy_close_intra.index)
                 if len(idx) > 20:
                     rs_intra = t_close_intra.loc[idx] / spy_close_intra.loc[idx]
-                    i_ratio, i_mom = calc_jdk_rrg(rs_intra.dropna(), 14)
+                    i_ratio, i_mom = calc_smoothed_jdk_rrg(rs_intra.dropna(), 14, 2, 2, 14)
                     i_dates = i_ratio.index[-15:]
                     for dt in i_dates:
                         if dt in i_ratio.index and dt in i_mom.index:
@@ -307,25 +456,43 @@ def generate_data():
                                 "x": round(float(i_ratio.loc[dt]), 2),
                                 "y": round(float(i_mom.loc[dt]), 2)
                             })
-        
+
         top_stocks = []
         if ticker in dynamic_holdings_map:
             holdings = dynamic_holdings_map[ticker]
             holding_perfs = []
             for h in holdings:
                 if h in stock_analysis:
-                    s_data = stock_analysis[h]
-                    holding_perfs.append({
-                        'ticker': h, 
-                        'perf': s_data['perf'],
-                        'stage': s_data['stage'],
-                        'momentum_text': s_data['momentum_text'],
-                        'momentum_color': s_data['momentum_color'],
-                        'rs_spy_1mo': s_data['rs_spy_1mo'],
-                        'dist_200sma': s_data.get('dist_200sma', 0)
-                    })
-            holding_perfs.sort(key=lambda x: x['perf'], reverse=True)
-            top_stocks = holding_perfs[:5]
+                    s_data = {k: v for k, v in stock_analysis[h].items() if k != "_close"}
+                    # Compute stock RS vs this sector ETF over 1 month
+                    rs_sec_1m = s_data.get("rs_spy_1mo", 0.0)
+                    st_close = stock_analysis[h].get("_close")
+                    if st_close is not None and len(st_close) >= 21 and len(t_close) >= 21:
+                        try:
+                            etf_al = t_close.reindex(st_close.index).ffill()
+                            rs_sec_1m = round(
+                                ((float(st_close.iloc[-1]) / float(etf_al.iloc[-1])) / (float(st_close.iloc[-21]) / float(etf_al.iloc[-21])) - 1.0) * 100.0,
+                                2,
+                            )
+                        except Exception:
+                            pass
+                    s_data["ticker"] = h
+                    s_data["rs_sector_1mo"] = rs_sec_1m
+                    # Rank by structural Stage 2 / RS quality instead of noisy 1-day jump
+                    qual_rank = (
+                        (25.0 if s_data.get("above_50sma") else 0.0)
+                        + (10.0 if "Stage 2" in str(s_data.get("stage", "")) else 0.0)
+                        + (8.0 if s_data.get("is_liquid") else 0.0)
+                        + float(s_data.get("rs_spy_1mo", 0.0)) * 1.5
+                        + float(s_data.get("rs_spy_3mo", 0.0)) * 0.5
+                        + (float(s_data.get("range_pos_20d", 0.5)) - 0.5) * 20.0
+                    )
+                    s_data["_rank"] = qual_rank
+                    holding_perfs.append(s_data)
+            holding_perfs.sort(key=lambda x: x.get("_rank", x.get("perf", 0)), reverse=True)
+            for hp in holding_perfs[:10]:
+                hp.pop("_rank", None)
+            top_stocks = holding_perfs[:10]
 
         def build_trail(r_series, m_series):
             trail = []
@@ -341,13 +508,14 @@ def generate_data():
         d_trail = build_trail(d_ratio, d_mom)
         w_trail = build_trail(w_ratio, w_mom)
         m_trail = build_trail(m_ratio, m_mom)
-        
+
         base_obj = {
             "ticker": ticker,
             "name": name,
+            "mtf_emerging": mtf_emerging,
             "top_stocks": top_stocks
         }
-        
+
         if len(i_trail) > 0:
             i_obj = base_obj.copy(); i_obj["trail"] = i_trail
             data_payload["rrg"]["intraday"].append(i_obj)
@@ -360,15 +528,15 @@ def generate_data():
         if len(m_trail) > 0:
             m_obj = base_obj.copy(); m_obj["trail"] = m_trail
             data_payload["rrg"]["monthly"].append(m_obj)
-            
+
     data_payload["analysis"] = generate_super_app_playbook(data_payload["rrg"])
-        
+
     output_file = '/Users/amitkumar/Desktop/SectorTrackerApp/public/sector_flow.json'
-    
+
     with open(output_file, 'w') as f:
         json.dump(data_payload, f)
-        
-    print(f"Successfully generated Expert Stage Analysis payload to {output_file}")
+
+    print(f"Successfully generated Calibrated Expert Stage Analysis payload to {output_file}")
 
 if __name__ == "__main__":
     generate_data()

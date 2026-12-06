@@ -1005,3 +1005,305 @@
   letter-spacing: 0.04em;
   margin-top: 1px;
 }
+
+/* ========================================================================= */
+/* 3-DIAL INSTITUTIONAL GAUGE DECK                                           */
+/* ========================================================================= */
+.mhm-gauge-deck {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 1024px) {
+  .mhm-gauge-deck {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mhm-gauge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: linear-gradient(160deg, rgba(11, 16, 28, 0.96), rgba(6, 10, 18, 0.98));
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  min-width: 0;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.mhm-gauge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mhm-gauge-title {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.mhm-gauge-delta {
+  font-size: 8.5px;
+  font-weight: 800;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.mhm-gauge-delta.up {
+  color: #00E676;
+  background: rgba(0, 230, 118, 0.12);
+  border: 1px solid rgba(0, 230, 118, 0.35);
+}
+
+.mhm-gauge-delta.down {
+  color: #ff5c85;
+  background: rgba(255, 51, 102, 0.12);
+  border: 1px solid rgba(255, 51, 102, 0.35);
+}
+
+.mhm-gauge-delta.neutral {
+  color: #cbd5e1;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.mhm-gauge-svg-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 2px 0 0;
+}
+
+.mhm-gauge-svg {
+  width: 100%;
+  max-width: 218px;
+  height: auto;
+  overflow: visible;
+  display: block;
+}
+
+.mhm-gauge-scale-lbl {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 7.5px;
+  font-weight: 700;
+  fill: #64748b;
+  letter-spacing: 0.03em;
+}
+
+.mhm-gauge-score-svg {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 20px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.mhm-gauge-unit-svg {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 7.5px;
+  font-weight: 700;
+  fill: #94a3b8;
+  letter-spacing: 0.05em;
+}
+
+.mhm-gauge-zone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mhm-gauge-zone-badge {
+  font-size: 8.5px;
+  font-weight: 900;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mhm-gauge-meta {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mhm-gauge-jumps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.mhm-gauge-jump {
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.85);
+  color: #38bdf8;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.mhm-gauge-jump:hover,
+.mhm-gauge-jump.active {
+  background: rgba(56, 189, 248, 0.2);
+  color: #ffffff;
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+.mhm-gauge-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mhm-gauge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 8.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.mhm-gauge-chip strong {
+  color: #e2e8f0;
+  font-weight: 800;
+}
+
+.mhm-gauge-chip.bull {
+  border-color: rgba(0, 230, 118, 0.28);
+}
+
+.mhm-gauge-chip.bull strong {
+  color: #00E676;
+}
+
+.mhm-gauge-chip.bear {
+  border-color: rgba(255, 51, 102, 0.28);
+}
+
+.mhm-gauge-chip.bear strong {
+  color: #ff5c85;
+}
+
+.mhm-gauge-footer {
+  font-size: 8.5px;
+  line-height: 1.32;
+  color: #cbd5e1;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 4px;
+  margin-top: auto;
+}
+
+.mhm-naaim-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.mhm-naaim-pill.delayed {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px dashed rgba(251, 191, 36, 0.42);
+  color: #94a3b8;
+}
+
+.mhm-naaim-pill.delayed strong {
+  color: #fbbf24;
+  font-weight: 800;
+}
+
+.mhm-naaim-pill.live {
+  background: rgba(0, 230, 118, 0.12);
+  border: 1px solid rgba(0, 230, 118, 0.45);
+  color: #cbd5e1;
+}
+
+.mhm-naaim-pill.live strong {
+  color: #00E676;
+  font-weight: 900;
+}
+
+.mhm-naaim-pill:hover {
+  filter: brightness(1.15);
+}
+
+.mhm-naaim-editor {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: rgba(6, 10, 18, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.mhm-naaim-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  color: #f8fafc;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  padding: 2px 5px;
+  outline: none;
+}
+
+.mhm-naaim-act {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.mhm-naaim-act.set {
+  background: rgba(0, 230, 118, 0.16);
+  border-color: rgba(0, 230, 118, 0.45);
+  color: #00E676;
+}
+
+.mhm-naaim-act.clr {
+  background: rgba(255, 51, 102, 0.15);
+  border-color: rgba(255, 51, 102, 0.45);
+  color: #ff5c85;
+}
+
+

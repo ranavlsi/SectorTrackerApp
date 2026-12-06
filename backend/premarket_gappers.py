@@ -98,9 +98,23 @@ def fetch_premarket_briefing():
     if not bars_df.empty:
         bars_df = bars_df.reset_index()
         
-    # 3. Fetch yfinance Data
+    # 3. Fetch yfinance Macro Pulse + News
     date_str = datetime.now(pytz.timezone('America/New_York')).strftime('%B %d, %Y')
     briefing_lines = [f"*Top 5 Premarket Gap-Ups ({date_str}):*"]
+
+    try:
+        macro_parts = []
+        for sym_m, lbl_m in [("SPY", "SPY"), ("QQQ", "QQQ"), ("^VIX", "VIX"), ("^TNX", "10Y")]:
+            h_m = yf.Ticker(sym_m).history(period="5d")
+            if h_m is not None and len(h_m) >= 2:
+                c_now = float(h_m["Close"].iloc[-1])
+                c_prev = float(h_m["Close"].iloc[-2])
+                chg_m = ((c_now / c_prev) - 1.0) * 100.0 if c_prev > 0 else 0.0
+                macro_parts.append(f"{lbl_m}: {c_now:.2f} ({chg_m:+.2f}%)")
+        if macro_parts:
+            briefing_lines.append("*📊 Macro Pulse:* " + " | ".join(macro_parts))
+    except Exception:
+        pass
     
     try:
         spy = yf.Ticker('SPY')
@@ -176,10 +190,11 @@ def fetch_premarket_briefing():
 
     payload = {
         "council": "🌅 PREMARKET BRIEFING",
+        "source": "premarket",
         "ticker": "MARKET",
         "setup": "\n".join(briefing_lines),
         "color": "#f59e0b",
-        "send_telegram": False,
+        "send_telegram": True,
         "type": "PREMARKET_BRIEFING"
     }
     try:

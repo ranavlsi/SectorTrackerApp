@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -33,6 +33,8 @@ export default function DeepChartingTerminal({
   dnaData,
   loadingDna,
   onFetchDna,
+  deepChartHandoff = null,
+  onClearDeepChartHandoff,
 }) {
   const [localInput, setLocalInput] = useState('');
   const [chartData, setChartData] = useState(null);
@@ -41,7 +43,100 @@ export default function DeepChartingTerminal({
   const [chartViewMode, setChartViewMode] = useState('quant_4pane'); // 'quant_4pane' | 'full_price' | 'tradingview_full'
   const [isFullChartScreen, setIsFullChartScreen] = useState(false);
 
+  // PBPE 2.0 (Pivot Breakout Probability Engine) Live State
+  const [pbpeData, setPbpeData] = useState(null);
+  const [pbpeLoading, setPbpeLoading] = useState(false);
+  const [pbpeTf, setPbpeTf] = useState('1D');
+  const [pbpePivotType, setPbpePivotType] = useState('RESISTANCE');
+  const [pbpePivotMode, setPbpePivotMode] = useState('auto');
+  const [pbpePivotInput, setPbpePivotInput] = useState('');
+  const [pbpeBacktest, setPbpeBacktest] = useState(null);
+  const pendingCustomPivotRef = useRef('');
+  const [dnaYears, setDnaYears] = useState(10);
+  const [showSrZones, setShowSrZones] = useState(() => {
+    try {
+      const saved = localStorage.getItem('st_deepchart_sr_zones');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleSrZones = (nextVal) => {
+    setShowSrZones((prev) => {
+      const val = typeof nextVal === 'boolean' ? nextVal : !prev;
+      try {
+        localStorage.setItem('st_deepchart_sr_zones', String(val));
+      } catch {}
+      return val;
+    });
+  };
+
   const activeTicker = expertTickerData?.ticker || chartData?.ticker || 'NVDA';
+
+  const fetchPbpe = async (sym, tfVal = pbpeTf, ptypeVal = pbpePivotType, customPivot = '', pMode = pbpePivotMode) => {
+    if (!sym) return;
+    setPbpeLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        ticker: sym,
+        tf: tfVal,
+        pivot_type: ptypeVal,
+        pivot_mode: pMode,
+        mtf: 'true',
+        live_gex: 'true',
+      });
+      if (customPivot && Number(customPivot) > 0) {
+        qs.set('pivot', String(Number(customPivot)));
+      }
+      const res = await fetch(`/api/pbpe?${qs.toString()}`);
+      if (res.ok) {
+        const json = await res.json();
+        setPbpeData(json);
+      }
+    } catch (err) {
+      console.warn('PBPE fetch error:', err);
+    } finally {
+      setPbpeLoading(false);
+    }
+  };
+
+  const handleInspectSrInPbpe = (zone) => {
+    if (!zone || !zone.price) return;
+    const targetPrice = String(zone.price);
+    const targetRole = zone.role === 'SUPPORT' ? 'SUPPORT' : 'RESISTANCE';
+    setShowRightDock(true);
+    setPbpePivotInput(targetPrice);
+    setDockTab('pbpe_breakout');
+    if (pbpePivotType !== targetRole) {
+      pendingCustomPivotRef.current = targetPrice;
+      setPbpePivotType(targetRole);
+    } else {
+      fetchPbpe(activeTicker, pbpeTf, targetRole, targetPrice, pbpePivotMode);
+    }
+  };
+
+  useEffect(() => {
+    pendingCustomPivotRef.current = '';
+    setPbpePivotInput('');
+  }, [activeTicker]);
+
+  useEffect(() => {
+    if (activeTicker) {
+      const customOverride = pendingCustomPivotRef.current;
+      pendingCustomPivotRef.current = '';
+      fetchPbpe(activeTicker, pbpeTf, pbpePivotType, customOverride, pbpePivotMode);
+    }
+  }, [activeTicker, pbpeTf, pbpePivotType, pbpePivotMode]);
+
+  useEffect(() => {
+    fetch('/api/pbpe/backtest')
+      .then((r) => (r.ok ? r.json() : fetch('/pbpe_backtest_proof.json').then((rf) => (rf.ok ? rf.json() : null))))
+      .then((d) => {
+        if (d && d.headline) setPbpeBacktest(d);
+      })
+      .catch(() => {});
+  }, []);
 
   // Auto-load default ticker (NVDA) if user opens Deep Charting tab directly without selecting a stock first
   useEffect(() => {
@@ -52,14 +147,18 @@ export default function DeepChartingTerminal({
     return () => clearTimeout(t);
   }, []);
 
-  // Auto-fetch 10-Year Historical DNA when user switches to DNA tab or changes ticker while on DNA tab
+  // Auto-fetch 5-10 Year Historical DNA when user switches to DNA tab, ticker, or lookback window
   useEffect(() => {
     if (dockTab === 'dna_personality' && activeTicker && typeof onFetchDna === 'function') {
-      if (!dnaData || dnaData.ticker !== activeTicker) {
-        onFetchDna(activeTicker);
+      if (
+        !dnaData ||
+        dnaData.ticker !== activeTicker ||
+        dnaData.history_window?.requested_years !== dnaYears
+      ) {
+        onFetchDna(activeTicker, dnaYears, false);
       }
     }
-  }, [dockTab, activeTicker]);
+  }, [dockTab, activeTicker, dnaYears]);
 
   const handleTickerSubmit = (e) => {
     e.preventDefault();
@@ -255,6 +354,34 @@ export default function DeepChartingTerminal({
                 ⚡ Score: {masterScore}/100 ({tp?.grade || 'B'})
               </span>
             )}
+
+            {pbpeData && !pbpeData.error && (() => {
+              const pProb = Number(pbpeData.total_probability || 0);
+              const pReg = pbpeData.regime_classification || 'NEUTRAL_CONSOLIDATION';
+              const pCol = pReg === 'ABSORPTION_SQUEEZE' ? '#10b981' : pReg === 'DISTRIBUTION_TRAP' ? '#f43f5e' : '#f59e0b';
+              const pShort = pReg === 'ABSORPTION_SQUEEZE' ? 'SQUEEZE' : pReg === 'DISTRIBUTION_TRAP' ? 'TRAP' : 'NEUTRAL';
+              return (
+                <button
+                  type="button"
+                  data-testid="dc-pbpe-header-badge"
+                  onClick={() => { setShowRightDock(true); setDockTab('pbpe_breakout'); }}
+                  title={`Pivot Breakout Probability Engine: ${pProb}% (${pReg}) at $${pbpeData.pivot_price} — Click to open PBPE Scorecard`}
+                  style={{
+                    padding: '2px 7px',
+                    borderRadius: '5px',
+                    background: `${pCol}1d`,
+                    border: `1px solid ${pCol}88`,
+                    color: pCol,
+                    fontSize: '0.7rem',
+                    fontWeight: 800,
+                    fontFamily: 'monospace',
+                    cursor: 'pointer',
+                  }}
+                >
+                  🎯 PBPE {Math.round(pProb)}% · {pShort}
+                </button>
+              );
+            })()}
 
             {sm.adr_20_pct !== undefined && (
               <span
@@ -611,6 +738,9 @@ export default function DeepChartingTerminal({
           >
             <UnifiedPlotlyChart
               ticker={activeTicker}
+              pbpeData={pbpeData}
+              externalSrZones={showSrZones}
+              onToggleSrZones={handleToggleSrZones}
               onChartDataLoaded={setChartData}
               onSelectTicker={onSelectTicker}
               externalPaneLayout={chartViewMode === 'full_price' ? 'full_price' : '4pane'}
@@ -623,6 +753,8 @@ export default function DeepChartingTerminal({
                 setIsFullChartScreen(nextFs);
                 if (nextFs) setShowRightDock(false);
               }}
+              deepChartHandoff={deepChartHandoff}
+              onClearDeepChartHandoff={onClearDeepChartHandoff}
             />
           </div>
         </div>
@@ -644,7 +776,7 @@ export default function DeepChartingTerminal({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(4, 1fr)',
+                gridTemplateColumns: 'repeat(5, 1fr)',
                 gap: '2px',
                 padding: '4px',
                 background: 'rgba(2, 6, 23, 0.85)',
@@ -652,10 +784,11 @@ export default function DeepChartingTerminal({
               }}
             >
               {[
-                { id: 'quant_ma', label: '🧭 Quant & MA' },
-                { id: 'options_gex', label: '🛡️ GEX & IV' },
+                { id: 'quant_ma', label: '🧭 Quant' },
+                { id: 'pbpe_breakout', label: '🎯 PBPE' },
+                { id: 'options_gex', label: '🛡️ GEX/IV' },
                 { id: 'dna_personality', label: '🧬 10Y DNA' },
-                { id: 'fund_news', label: '🏛️ Fund & AI' },
+                { id: 'fund_news', label: '🏛️ Fund' },
               ].map((tb) => {
                 const active = dockTab === tb.id;
                 return (
@@ -1159,6 +1292,174 @@ export default function DeepChartingTerminal({
                     </div>
                   )}
 
+                  {/* 2.5 Support & Resistance Ladder (Click any level to score in PBPE 2.0) */}
+                  {chartData?.sr_zones && ((chartData.sr_zones.resistances?.length || 0) > 0 || (chartData.sr_zones.supports?.length || 0) > 0) && (() => {
+                    const sr = chartData.sr_zones;
+                    const resRows = [...(sr.resistances || [])].reverse();
+                    const supRows = sr.supports || [];
+                    const renderSrRow = (z) => {
+                      const isRes = z.role === 'RESISTANCE';
+                      const accent = isRes ? '#fb7185' : '#34d399';
+                      const bg = isRes ? 'rgba(244, 63, 94, 0.08)' : 'rgba(16, 185, 129, 0.08)';
+                      const border = isRes ? 'rgba(244, 63, 94, 0.25)' : 'rgba(16, 185, 129, 0.25)';
+                      return (
+                        <button
+                          key={`${z.role}-${z.label}-${z.price}`}
+                          type="button"
+                          data-testid={`sr-row-${z.label}`}
+                          title="Click to score this level in PBPE 2.0"
+                          onClick={() => handleInspectSrInPbpe(z)}
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '5px 7px',
+                            borderRadius: '6px',
+                            border: `1px solid ${border}`,
+                            background: bg,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            fontFamily: 'monospace',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                            <span
+                              style={{
+                                fontSize: '0.64rem',
+                                fontWeight: 800,
+                                color: accent,
+                                background: isRes ? 'rgba(244, 63, 94, 0.16)' : 'rgba(16, 185, 129, 0.16)',
+                                padding: '1px 5px',
+                                borderRadius: '4px',
+                                minWidth: '24px',
+                                textAlign: 'center',
+                              }}
+                            >
+                              {z.label}
+                            </span>
+                            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                              <span style={{ fontSize: '0.75rem', fontWeight: 800, color: '#f8fafc' }}>
+                                ${Number(z.price).toFixed(2)}{' '}
+                                <span style={{ fontSize: '0.62rem', fontWeight: 600, color: accent }}>
+                                  ({z.dist_pct >= 0 ? '+' : ''}{z.dist_pct}%)
+                                </span>
+                              </span>
+                              <span style={{ fontSize: '0.59rem', color: '#94a3b8' }}>
+                                ${Number(z.zone_low).toFixed(2)}–${Number(z.zone_high).toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            {z.is_polarity_flip && (
+                              <span style={{ fontSize: '0.58rem', padding: '1px 4px', borderRadius: '3px', background: 'rgba(251, 191, 36, 0.16)', color: '#fbbf24', fontWeight: 800 }}>
+                                🔄 Flip
+                              </span>
+                            )}
+                            {z.hvn_confluence && (
+                              <span style={{ fontSize: '0.58rem', padding: '1px 4px', borderRadius: '3px', background: 'rgba(56, 189, 248, 0.16)', color: '#38bdf8', fontWeight: 800 }}>
+                                HVN
+                              </span>
+                            )}
+                            <span style={{ fontSize: '0.62rem', color: '#cbd5e1', fontWeight: 700 }}>
+                              {z.touches}x
+                            </span>
+                            <span
+                              style={{
+                                fontSize: '0.59rem',
+                                fontWeight: 800,
+                                padding: '1px 5px',
+                                borderRadius: '4px',
+                                background: z.tier === 'MAJOR' ? 'rgba(245, 158, 11, 0.18)' : 'rgba(148, 163, 184, 0.14)',
+                                color: z.tier === 'MAJOR' ? '#fbbf24' : '#cbd5e1',
+                              }}
+                            >
+                              {z.tier} · {z.strength}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    };
+                    return (
+                      <div
+                        data-testid="sr-ladder-card"
+                        style={{
+                          background: 'rgba(15, 23, 42, 0.65)',
+                          border: '1px solid rgba(56, 189, 248, 0.22)',
+                          borderRadius: '8px',
+                          padding: '0.65rem',
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontSize: '0.74rem',
+                            fontWeight: 800,
+                            color: '#38bdf8',
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em',
+                            marginBottom: '0.45rem',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <span>🧱 Support &amp; Resistance Ladder</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ fontSize: '0.64rem', fontFamily: 'monospace', color: '#94a3b8' }}>
+                              {sr.risk_reward_to_r1 != null ? `R:R ${sr.risk_reward_to_r1}x · ` : ''}
+                              {(sr.resistances || []).length}R · {(sr.supports || []).length}S
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="sr-ladder-toggle-btn"
+                              aria-pressed={showSrZones}
+                              title="Toggle Support & Resistance zones on/off on chart"
+                              onClick={() => handleToggleSrZones()}
+                              style={{
+                                padding: '1px 7px',
+                                fontSize: '0.62rem',
+                                fontWeight: 800,
+                                fontFamily: 'monospace',
+                                borderRadius: '4px',
+                                border: showSrZones ? '1px solid rgba(16, 185, 129, 0.55)' : '1px solid rgba(148, 163, 184, 0.25)',
+                                background: showSrZones ? 'rgba(16, 185, 129, 0.16)' : 'rgba(2, 6, 23, 0.65)',
+                                color: showSrZones ? '#34d399' : '#64748b',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {showSrZones ? 'ON' : 'OFF'}
+                            </button>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          {resRows.map(renderSrRow)}
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              padding: '3px 8px',
+                              margin: '2px 0',
+                              borderRadius: '5px',
+                              background: 'rgba(56, 189, 248, 0.12)',
+                              border: '1px dashed rgba(56, 189, 248, 0.45)',
+                              fontFamily: 'monospace',
+                              fontSize: '0.67rem',
+                              fontWeight: 800,
+                              color: '#38bdf8',
+                            }}
+                          >
+                            <span>SPOT ${Number(sr.spot).toFixed(2)}</span>
+                            <span style={{ color: '#94a3b8', fontWeight: 600 }}>Click level → PBPE 2.0</span>
+                          </div>
+                          {supRows.map(renderSrRow)}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* 3. Volume Profile & Institutional Order Flow Levels */}
                   <div
                     style={{
@@ -1479,108 +1780,539 @@ export default function DeepChartingTerminal({
               )}
 
               {/* =============================================================== */}
-              {/* DOCK TAB 3: 10-YEAR HISTORICAL DNA & ROSS HABER PERSONALITY     */}
+              {/* DOCK TAB 3: 5-10 YEAR STOCK PERSONALITY & HISTORICAL DNA        */}
               {/* =============================================================== */}
               {dockTab === 'dna_personality' && (
-                <>
-                  {expertTickerData?.personality && (
-                    <RossHaberPersonalityPanel personality={expertTickerData.personality} />
-                  )}
-
+                <div data-testid="stock-personality-profiler" style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                  {/* Profiler Header & 5Y / 10Y Lookback Controls */}
                   <div
                     style={{
-                      background: 'rgba(15, 23, 42, 0.65)',
-                      border: '1px solid rgba(236, 72, 153, 0.3)',
+                      background: 'rgba(15, 23, 42, 0.78)',
+                      border: '1px solid rgba(236, 72, 153, 0.32)',
                       borderRadius: '8px',
-                      padding: '0.65rem',
+                      padding: '0.55rem 0.65rem',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '6px',
+                      flexWrap: 'wrap',
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        marginBottom: '0.5rem',
-                      }}
-                    >
-                      <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#ec4899' }}>
-                        🧬 10-YEAR HISTORICAL DNA
-                      </span>
+                    <span style={{ fontSize: '0.73rem', fontWeight: 800, color: '#f472b6', letterSpacing: '0.03em' }}>
+                      🧬 5–10Y STOCK PERSONALITY
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <button
                         type="button"
-                        onClick={() => onFetchDna && onFetchDna(activeTicker)}
+                        data-testid="dna-years-5y"
+                        onClick={() => setDnaYears(5)}
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: '4px',
+                          fontSize: '0.64rem',
+                          fontWeight: 800,
+                          fontFamily: 'monospace',
+                          border: dnaYears === 5 ? '1px solid #38bdf8' : '1px solid rgba(148,163,184,0.22)',
+                          background: dnaYears === 5 ? 'rgba(56, 189, 248, 0.2)' : 'rgba(2, 6, 23, 0.55)',
+                          color: dnaYears === 5 ? '#38bdf8' : '#94a3b8',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        5Y
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dna-years-10y"
+                        onClick={() => setDnaYears(10)}
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: '4px',
+                          fontSize: '0.64rem',
+                          fontWeight: 800,
+                          fontFamily: 'monospace',
+                          border: dnaYears === 10 ? '1px solid #38bdf8' : '1px solid rgba(148,163,184,0.22)',
+                          background: dnaYears === 10 ? 'rgba(56, 189, 248, 0.2)' : 'rgba(2, 6, 23, 0.55)',
+                          color: dnaYears === 10 ? '#38bdf8' : '#94a3b8',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        10Y
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onFetchDna && onFetchDna(activeTicker, dnaYears, true)}
                         disabled={loadingDna}
                         style={{
-                          padding: '3px 8px',
-                          borderRadius: '5px',
+                          padding: '2px 7px',
+                          borderRadius: '4px',
                           border: '1px solid #ec4899',
                           background: 'rgba(236, 72, 153, 0.18)',
                           color: '#f472b6',
-                          fontSize: '0.68rem',
+                          fontSize: '0.64rem',
                           fontWeight: 700,
                           cursor: 'pointer',
                         }}
                       >
-                        {loadingDna ? 'Analyzing...' : 'Refresh DNA'}
+                        {loadingDna ? '...' : 'Refresh'}
                       </button>
                     </div>
+                  </div>
 
-                    {loadingDna ? (
-                      <div style={{ padding: '1rem', textAlign: 'center', color: '#f472b6', fontSize: '0.78rem' }}>
-                        Computing 10-year Moving Average respect &amp; extension profile...
-                      </div>
-                    ) : dnaData && !dnaData.error ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.73rem' }}>
-                        <div style={{ background: 'rgba(2,6,23,0.55)', padding: '8px', borderRadius: '6px' }}>
-                          <div style={{ fontSize: '0.66rem', color: '#94a3b8', marginBottom: '4px' }}>
-                            Moving Average Respect Matrix
+                  {loadingDna ? (
+                    <div
+                      style={{
+                        background: 'rgba(15, 23, 42, 0.65)',
+                        border: '1px solid rgba(236, 72, 153, 0.22)',
+                        borderRadius: '8px',
+                        padding: '1.1rem',
+                        textAlign: 'center',
+                        color: '#f472b6',
+                        fontSize: '0.76rem',
+                      }}
+                    >
+                      Profiling {dnaYears}-year empirical DNA, MAE stops &amp; SPY beta asymmetry for {activeTicker}...
+                    </div>
+                  ) : dnaData && !dnaData.error ? (
+                    <>
+                      {/* 1. Archetype & 6-Axis Empirical Fingerprint */}
+                      {dnaData.archetype && dnaData.fingerprint && (
+                        <div
+                          data-testid="dna-archetype-card"
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.7)',
+                            border: `1px solid ${dnaData.archetype.color || '#38bdf8'}55`,
+                            borderRadius: '8px',
+                            padding: '0.6rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.42rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                            <div>
+                              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: dnaData.archetype.color || '#38bdf8' }}>
+                                {dnaData.archetype.icon} {dnaData.archetype.label}
+                              </div>
+                              <div style={{ fontSize: '0.62rem', color: '#94a3b8' }}>
+                                {dnaData.archetype.secondary_trait}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px', flexShrink: 0 }}>
+                              {dnaData.history_window && (
+                                <span
+                                  style={{
+                                    fontSize: '0.6rem',
+                                    fontFamily: 'monospace',
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    background: 'rgba(56, 189, 248, 0.14)',
+                                    color: '#38bdf8',
+                                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                                  }}
+                                >
+                                  {dnaData.history_window.years_covered}Y · {dnaData.history_window.trading_days}d
+                                </span>
+                              )}
+                              {dnaData.personality_drift && (
+                                <span
+                                  title={dnaData.personality_drift.drift_summary}
+                                  style={{
+                                    fontSize: '0.58rem',
+                                    fontFamily: 'monospace',
+                                    fontWeight: 800,
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    background: dnaData.personality_drift.drift_detected
+                                      ? 'rgba(245, 158, 11, 0.18)'
+                                      : 'rgba(16, 185, 129, 0.14)',
+                                    color: dnaData.personality_drift.drift_detected ? '#fbbf24' : '#34d399',
+                                    border: dnaData.personality_drift.drift_detected
+                                      ? '1px solid rgba(245, 158, 11, 0.45)'
+                                      : '1px solid rgba(16, 185, 129, 0.35)',
+                                  }}
+                                >
+                                  {dnaData.personality_drift.drift_badge}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div style={{ fontSize: '0.68rem', color: '#cbd5e1', lineHeight: 1.38 }}>
+                            {dnaData.archetype.summary}
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.32rem 0.55rem', paddingTop: '2px' }}>
+                            {[
+                              { key: 'trend_persistence', lbl: 'Trend Persist', color: '#38bdf8' },
+                              { key: 'breakout_reliability', lbl: 'Breakout Edge', color: '#10b981' },
+                              { key: 'shakeout_intensity', lbl: 'Shakeout Trap', color: '#f59e0b' },
+                              { key: 'mean_reversion', lbl: 'Mean Reversion', color: '#22d3ee' },
+                              { key: 'overnight_alpha_share', lbl: 'Overnight Alpha', color: '#a855f7' },
+                              { key: 'volatility_temperament', lbl: 'Volatility Pulse', color: '#fb7185' },
+                            ].map((ax) => {
+                              const val = Number(dnaData.fingerprint[ax.key] || 0);
+                              return (
+                                <div key={ax.key} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.6rem', fontFamily: 'monospace' }}>
+                                    <span style={{ color: '#94a3b8' }}>{ax.lbl}</span>
+                                    <span style={{ color: '#e2e8f0', fontWeight: 700 }}>{val}</span>
+                                  </div>
+                                  <div style={{ height: '4px', borderRadius: '999px', background: 'rgba(148, 163, 184, 0.16)', overflow: 'hidden' }}>
+                                    <div style={{ width: `${Math.min(100, Math.max(0, val))}%`, height: '100%', background: ax.color, borderRadius: '999px' }} />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 1.5. Ross Haber Tactical Stock Personality */}
+                      {expertTickerData?.personality && (
+                        <RossHaberPersonalityPanel personality={expertTickerData.personality} />
+                      )}
+
+                      {/* 2. 5-10Y Entry Strategy Backtest Matrix */}
+                      {Array.isArray(dnaData.strategy_matrix) && dnaData.strategy_matrix.length > 0 && (
+                        <div
+                          data-testid="dna-strategy-matrix"
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.65)',
+                            border: '1px solid rgba(148, 163, 184, 0.18)',
+                            borderRadius: '8px',
+                            padding: '0.58rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.38rem' }}>
+                            <span style={{ fontSize: '0.69rem', fontWeight: 800, color: '#38bdf8', textTransform: 'uppercase' }}>
+                              📊 Historical Setup Edge ({dnaData.history_window?.requested_years || dnaYears}Y)
+                            </span>
+                            {dnaData.best_entry_style && (
+                              <span style={{ fontSize: '0.6rem', fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
+                                Best: {dnaData.best_entry_style.name}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontFamily: 'monospace', fontSize: '0.6rem' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 0.42fr 0.65fr 0.72fr 0.55fr 0.85fr', columnGap: '4px', color: '#64748b', padding: '0 4px', fontSize: '0.56rem' }}>
+                              <span>Setup</span>
+                              <span style={{ textAlign: 'right' }}>N</span>
+                              <span style={{ textAlign: 'right' }}>20D W</span>
+                              <span style={{ textAlign: 'right' }}>Avg</span>
+                              <span style={{ textAlign: 'right' }}>PF</span>
+                              <span style={{ textAlign: 'right' }}>Fit</span>
+                            </div>
+                            {dnaData.strategy_matrix.map((s) => {
+                              const vColor =
+                                s.verdict === 'BEST FIT' ? '#34d399' :
+                                s.verdict === 'VIABLE' ? '#38bdf8' :
+                                s.verdict === 'AVOID' ? '#fb7185' : '#94a3b8';
+                              return (
+                                <div
+                                  key={s.id}
+                                  style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: '1.35fr 0.42fr 0.65fr 0.72fr 0.55fr 0.85fr',
+                                    columnGap: '4px',
+                                    alignItems: 'center',
+                                    padding: '4px',
+                                    borderRadius: '5px',
+                                    background: s.verdict === 'BEST FIT' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(2, 6, 23, 0.55)',
+                                    border: s.verdict === 'BEST FIT' ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid transparent',
+                                  }}
+                                >
+                                  <span style={{ color: '#e2e8f0', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
+                                  <span style={{ textAlign: 'right', color: '#94a3b8' }}>{s.trades}</span>
+                                  <span style={{ textAlign: 'right', color: '#e2e8f0' }}>{s.win_rate_20d}%</span>
+                                  <span style={{ textAlign: 'right', color: s.avg_ret_20d >= 0 ? '#34d399' : '#fb7185', fontWeight: 700 }}>
+                                    {s.avg_ret_20d >= 0 ? '+' : ''}{s.avg_ret_20d}%
+                                  </span>
+                                  <span style={{ textAlign: 'right', color: vColor, fontWeight: 700 }}>{s.profit_factor_20d}</span>
+                                  <span style={{ textAlign: 'right', color: vColor, fontWeight: 800, fontSize: '0.56rem' }}>{s.verdict}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 3. Stop-Loss & Shakeout Calibration */}
+                      {dnaData.risk_calibration && (
+                        <div
+                          data-testid="dna-risk-card"
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.65)',
+                            border: '1px solid rgba(245, 158, 11, 0.25)',
+                            borderRadius: '8px',
+                            padding: '0.58rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.38rem' }}>
+                            <span style={{ fontSize: '0.69rem', fontWeight: 800, color: '#fbbf24', textTransform: 'uppercase' }}>
+                              🛡️ Stop &amp; Shakeout Calibration
+                            </span>
+                            <span style={{ fontSize: '0.61rem', fontFamily: 'monospace', color: '#94a3b8' }}>
+                              Trail: <strong style={{ color: '#38bdf8' }}>{dnaData.risk_calibration.best_trailing_ma}</strong>
+                            </span>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem', fontFamily: 'monospace', marginBottom: '0.4rem' }}>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.58)', padding: '5px 7px', borderRadius: '6px' }}>
+                              <div style={{ fontSize: '0.58rem', color: '#94a3b8' }}>Optimal Anti-Shakeout Stop</div>
+                              <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#fbbf24' }}>
+                                -{dnaData.risk_calibration.recommended_stop_pct}%{' '}
+                                <span style={{ fontSize: '0.64rem', color: '#cbd5e1' }}>
+                                  ({dnaData.risk_calibration.recommended_stop_atr}x ATR)
+                                </span>
+                              </div>
+                            </div>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.58)', padding: '5px 7px', borderRadius: '6px' }}>
+                              <div style={{ fontSize: '0.58rem', color: '#94a3b8' }}>Winner MAE (n={dnaData.risk_calibration.winner_sample_n})</div>
+                              <div style={{ fontSize: '0.79rem', fontWeight: 800, color: '#e2e8f0' }}>
+                                Med {dnaData.risk_calibration.median_winner_mae_pct}% · P75 {dnaData.risk_calibration.p75_winner_mae_pct}%
+                              </div>
+                            </div>
+                          </div>
+                          {dnaData.risk_calibration.stop_out_rates && (
+                            <div>
+                              <div style={{ fontSize: '0.58rem', color: '#94a3b8', marginBottom: '3px', fontFamily: 'monospace' }}>
+                                Premature Stop-Out Rate on Historical Winners:
+                              </div>
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', fontFamily: 'monospace' }}>
+                                {[
+                                  { k: '3pct', lbl: '-3% Stop' },
+                                  { k: '5pct', lbl: '-5% Stop' },
+                                  { k: '7pct', lbl: '-7% Stop' },
+                                  { k: '10pct', lbl: '-10% Stop' },
+                                ].map((st) => {
+                                  const rate = Number(dnaData.risk_calibration.stop_out_rates[st.k] || 0);
+                                  const col = rate >= 50 ? '#fb7185' : rate >= 25 ? '#fbbf24' : '#34d399';
+                                  return (
+                                    <div key={st.k} style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '4px', borderRadius: '5px', textAlign: 'center' }}>
+                                      <div style={{ fontSize: '0.56rem', color: '#94a3b8' }}>{st.lbl}</div>
+                                      <div style={{ fontSize: '0.73rem', fontWeight: 800, color: col }}>{rate}%</div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 4. Overnight vs Intraday & Gap DNA */}
+                      {dnaData.gap_intraday_dna && (
+                        <div
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.65)',
+                            border: '1px solid rgba(168, 85, 247, 0.25)',
+                            borderRadius: '8px',
+                            padding: '0.58rem',
+                            fontFamily: 'monospace',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                            <span style={{ fontSize: '0.69rem', fontWeight: 800, color: '#c084fc', fontFamily: 'sans-serif', textTransform: 'uppercase' }}>
+                              🌙 Overnight vs. Intraday &amp; Gap DNA
+                            </span>
+                            <span style={{ fontSize: '0.6rem', color: '#d8b4fe', fontWeight: 700 }}>
+                              {dnaData.gap_intraday_dna.dominant_session}
+                            </span>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem', marginBottom: '0.35rem' }}>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '5px 7px', borderRadius: '5px' }}>
+                              <div style={{ fontSize: '0.57rem', color: '#94a3b8' }}>Overnight (Close→Open)</div>
+                              <div style={{ fontSize: '0.76rem', fontWeight: 800, color: dnaData.gap_intraday_dna.overnight_cum_pct >= 0 ? '#c084fc' : '#fb7185' }}>
+                                {dnaData.gap_intraday_dna.overnight_cum_pct >= 0 ? '+' : ''}{dnaData.gap_intraday_dna.overnight_cum_pct}%
+                              </div>
+                              <div style={{ fontSize: '0.57rem', color: '#64748b' }}>Win: {dnaData.gap_intraday_dna.overnight_win_rate}%</div>
+                            </div>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '5px 7px', borderRadius: '5px' }}>
+                              <div style={{ fontSize: '0.57rem', color: '#94a3b8' }}>Intraday (Open→Close)</div>
+                              <div style={{ fontSize: '0.76rem', fontWeight: 800, color: dnaData.gap_intraday_dna.intraday_cum_pct >= 0 ? '#34d399' : '#fb7185' }}>
+                                {dnaData.gap_intraday_dna.intraday_cum_pct >= 0 ? '+' : ''}{dnaData.gap_intraday_dna.intraday_cum_pct}%
+                              </div>
+                              <div style={{ fontSize: '0.57rem', color: '#64748b' }}>Win: {dnaData.gap_intraday_dna.intraday_win_rate}%</div>
+                            </div>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem', fontSize: '0.6rem', color: '#cbd5e1', background: 'rgba(2, 6, 23, 0.5)', padding: '5px 6px', borderRadius: '5px' }}>
+                            <div>
+                              <span style={{ color: '#94a3b8' }}>Gap ≥+2% ({dnaData.gap_intraday_dna.gap_up_count}x):</span>{' '}
+                              <strong style={{ color: dnaData.gap_intraday_dna.gap_up_verdict === 'GAP & GO' ? '#34d399' : '#fbbf24' }}>
+                                {dnaData.gap_intraday_dna.gap_up_follow_through_pct}% {dnaData.gap_intraday_dna.gap_up_verdict}
+                              </strong>
+                            </div>
+                            <div>
+                              <span style={{ color: '#94a3b8' }}>Gap ≤-2% ({dnaData.gap_intraday_dna.gap_down_count}x):</span>{' '}
+                              <strong>{dnaData.gap_intraday_dna.gap_down_bounce_pct}% Bounce</strong>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 5. Beta Asymmetry & 12-Month Seasonality */}
+                      {dnaData.regime_seasonality && (
+                        <div
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.65)',
+                            border: '1px solid rgba(56, 189, 248, 0.2)',
+                            borderRadius: '8px',
+                            padding: '0.58rem',
+                            fontFamily: 'monospace',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                            <span style={{ fontSize: '0.69rem', fontWeight: 800, color: '#38bdf8', fontFamily: 'sans-serif', textTransform: 'uppercase' }}>
+                              📅 Regime Beta &amp; 10Y Seasonality
+                            </span>
+                            <span style={{ fontSize: '0.59rem', color: '#94a3b8' }}>
+                              SPY Corr {dnaData.regime_seasonality.spy_corr}
+                            </span>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', marginBottom: '0.4rem' }}>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '4px', borderRadius: '5px', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.55rem', color: '#94a3b8' }}>Up Beta</div>
+                              <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#34d399' }}>{dnaData.regime_seasonality.up_beta}x</div>
+                            </div>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '4px', borderRadius: '5px', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.55rem', color: '#94a3b8' }}>Down Beta</div>
+                              <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#fb7185' }}>{dnaData.regime_seasonality.down_beta}x</div>
+                            </div>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '4px', borderRadius: '5px', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.55rem', color: '#94a3b8' }}>ADR %ile</div>
+                              <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#fbbf24' }}>{dnaData.regime_seasonality.adr_percentile}%</div>
+                            </div>
+                            <div style={{ background: 'rgba(2, 6, 23, 0.55)', padding: '4px', borderRadius: '5px', textAlign: 'center' }}>
+                              <div style={{ fontSize: '0.55rem', color: '#94a3b8' }}>Max DD</div>
+                              <div style={{ fontSize: '0.73rem', fontWeight: 800, color: '#ef4444' }}>{dnaData.regime_seasonality.max_drawdown_pct}%</div>
+                            </div>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '3px' }}>
+                            {(dnaData.regime_seasonality.monthly_stats || []).map((m) => {
+                              const pos = m.avg_ret_pct >= 0;
+                              return (
+                                <div
+                                  key={m.month}
+                                  title={`${m.month}: Avg ${m.avg_ret_pct >= 0 ? '+' : ''}${m.avg_ret_pct}% | Win Rate ${m.win_rate_pct}% (${m.years_n}Y)`}
+                                  style={{
+                                    padding: '3px 2px',
+                                    borderRadius: '4px',
+                                    textAlign: 'center',
+                                    background: pos ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                                    border: `1px solid ${pos ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
+                                  }}
+                                >
+                                  <div style={{ fontSize: '0.56rem', color: '#94a3b8' }}>{m.month}</div>
+                                  <div style={{ fontSize: '0.62rem', fontWeight: 800, color: pos ? '#34d399' : '#fb7185' }}>
+                                    {m.avg_ret_pct >= 0 ? '+' : ''}{m.avg_ret_pct}%
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 6. Custom Ticker Playbook Rules + Classic MA Respect Matrix */}
+                      {Array.isArray(dnaData.playbook_rules) && dnaData.playbook_rules.length > 0 && (
+                        <div
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.65)',
+                            border: '1px solid rgba(16, 185, 129, 0.25)',
+                            borderRadius: '8px',
+                            padding: '0.58rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.69rem', fontWeight: 800, color: '#34d399', textTransform: 'uppercase', marginBottom: '2px' }}>
+                            📜 Custom {activeTicker} Playbook Rules
+                          </div>
+                          {dnaData.playbook_rules.map((r) => (
+                            <div
+                              key={r.tag}
+                              style={{
+                                display: 'flex',
+                                gap: '6px',
+                                alignItems: 'flex-start',
+                                fontSize: '0.67rem',
+                                background: 'rgba(2, 6, 23, 0.52)',
+                                padding: '4px 6px',
+                                borderRadius: '5px',
+                                borderLeft: `2px solid ${r.color}`,
+                              }}
+                            >
+                              <span style={{ fontFamily: 'monospace', fontSize: '0.58rem', fontWeight: 800, color: r.color, minWidth: '38px' }}>
+                                {r.tag}
+                              </span>
+                              <span style={{ color: '#cbd5e1', lineHeight: 1.35 }}>{r.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          background: 'rgba(15, 23, 42, 0.65)',
+                          border: '1px solid rgba(236, 72, 153, 0.25)',
+                          borderRadius: '8px',
+                          padding: '0.58rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.45rem',
+                          fontSize: '0.71rem',
+                        }}
+                      >
+                        <div style={{ background: 'rgba(2,6,23,0.55)', padding: '7px', borderRadius: '6px' }}>
+                          <div style={{ fontSize: '0.63rem', color: '#94a3b8', marginBottom: '4px' }}>
+                            Moving Average Bounce Matrix
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'monospace' }}>
                             {Object.entries(dnaData.ma_respect || {}).map(([ma, score]) => (
                               <div key={ma} style={{ textAlign: 'center' }}>
-                                <div style={{ fontSize: '0.65rem', color: '#94a3b8' }}>{ma}</div>
-                                <div
-                                  style={{
-                                    fontWeight: 800,
-                                    color: ma === dnaData.best_ma ? '#10b981' : '#e2e8f0',
-                                  }}
-                                >
+                                <div style={{ fontSize: '0.62rem', color: '#94a3b8' }}>{ma}</div>
+                                <div style={{ fontWeight: 800, color: ma === dnaData.best_ma ? '#10b981' : '#e2e8f0' }}>
                                   {score}%
                                 </div>
                               </div>
                             ))}
                           </div>
-                          <div style={{ marginTop: '4px', fontSize: '0.69rem', color: '#10b981', fontWeight: 700 }}>
-                            ► Primary Guardian MA: {dnaData.best_ma}
+                          <div style={{ marginTop: '4px', fontSize: '0.65rem', color: '#10b981', fontWeight: 700 }}>
+                            ► Primary Bounce Guard: {dnaData.best_ma} · Best Run &gt;10E: +{dnaData.max_run_above_10ema}%
                           </div>
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', fontFamily: 'monospace' }}>
                           <div style={{ background: 'rgba(2,6,23,0.55)', padding: '6px 8px', borderRadius: '6px' }}>
-                            <div style={{ fontSize: '0.64rem', color: '#94a3b8' }}>Max Ext. 50-SMA</div>
-                            <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#f59e0b' }}>
+                            <div style={{ fontSize: '0.6rem', color: '#94a3b8' }}>Max Ext. 50-SMA</div>
+                            <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#f59e0b' }}>
                               +{dnaData.max_ext_50}%
                             </div>
                           </div>
                           <div style={{ background: 'rgba(2,6,23,0.55)', padding: '6px 8px', borderRadius: '6px' }}>
-                            <div style={{ fontSize: '0.64rem', color: '#94a3b8' }}>Max Ext. 200-SMA</div>
-                            <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#ef4444' }}>
+                            <div style={{ fontSize: '0.6rem', color: '#94a3b8' }}>Max Ext. 200-SMA</div>
+                            <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#ef4444' }}>
                               +{dnaData.max_ext_200}%
                             </div>
                           </div>
                         </div>
 
-                        <div style={{ background: 'rgba(2,6,23,0.55)', padding: '8px', borderRadius: '6px' }}>
-                          <div style={{ color: '#cbd5e1', lineHeight: 1.4 }}>{dnaData.whale_insight}</div>
+                        <div style={{ background: 'rgba(2,6,23,0.55)', padding: '7px', borderRadius: '6px' }}>
+                          <div style={{ color: '#cbd5e1', lineHeight: 1.38, fontSize: '0.67rem' }}>{dnaData.whale_insight}</div>
+                          {dnaData.personality_drift && (
+                            <div style={{ color: '#94a3b8', lineHeight: 1.35, fontSize: '0.63rem', marginTop: '3px' }}>
+                              {dnaData.personality_drift.drift_summary}
+                            </div>
+                          )}
                         </div>
                       </div>
-                    ) : (
-                      <div style={{ fontSize: '0.73rem', color: '#94a3b8' }}>
-                        Click &quot;Refresh DNA&quot; to compute 10-year historical moving average adherence.
-                      </div>
-                    )}
-                  </div>
-                </>
+                    </>
+                  ) : (
+                    <div style={{ fontSize: '0.73rem', color: '#94a3b8', padding: '0.5rem' }}>
+                      Click &quot;Refresh&quot; to compute 5–10Y empirical stock personality profile.
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* =============================================================== */}
@@ -1708,6 +2440,347 @@ export default function DeepChartingTerminal({
                     </div>
                   )}
                 </>
+              )}
+
+              {/* =============================================================== */}
+              {/* DOCK TAB 5: PIVOT BREAKOUT PROBABILITY ENGINE (PBPE)            */}
+              {/* =============================================================== */}
+              {dockTab === 'pbpe_breakout' && (
+                <div data-testid="dc-pbpe-panel" style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                  {/* Controls: Timeframe + Pivot Type + Custom Pivot Override */}
+                  <div
+                    style={{
+                      background: 'rgba(15, 23, 42, 0.8)',
+                      border: '1px solid rgba(56, 189, 248, 0.25)',
+                      borderRadius: '8px',
+                      padding: '0.55rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.45rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', gap: '3px' }}>
+                        {['1D', '15m', '5m'].map((tfOpt) => (
+                          <button
+                            key={tfOpt}
+                            type="button"
+                            onClick={() => setPbpeTf(tfOpt)}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '5px',
+                              border: `1px solid ${pbpeTf === tfOpt ? '#38bdf8' : 'rgba(148,163,184,0.2)'}`,
+                              background: pbpeTf === tfOpt ? 'rgba(56,189,248,0.18)' : 'rgba(2,6,23,0.6)',
+                              color: pbpeTf === tfOpt ? '#38bdf8' : '#94a3b8',
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {tfOpt}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: 'flex', gap: '3px' }}>
+                        {[{ id: 'RESISTANCE', lbl: 'RES' }, { id: 'SUPPORT', lbl: 'SUP' }].map((pt) => (
+                          <button
+                            key={pt.id}
+                            type="button"
+                            onClick={() => setPbpePivotType(pt.id)}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '5px',
+                              border: `1px solid ${pbpePivotType === pt.id ? '#a78bfa' : 'rgba(148,163,184,0.2)'}`,
+                              background: pbpePivotType === pt.id ? 'rgba(167,139,250,0.18)' : 'rgba(2,6,23,0.6)',
+                              color: pbpePivotType === pt.id ? '#c4b5fd' : '#94a3b8',
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {pt.lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '3px', flexWrap: 'wrap' }}>
+                      {[
+                        { id: 'auto', lbl: 'Auto' },
+                        { id: 'horizontal', lbl: 'Horiz' },
+                        { id: 'trendline', lbl: 'Trend' },
+                        { id: 'avwap', lbl: 'AVWAP' },
+                        { id: 'ma', lbl: 'MA' },
+                      ].map((pm) => (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          onClick={() => setPbpePivotMode(pm.id)}
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: '4px',
+                            border: `1px solid ${pbpePivotMode === pm.id ? '#10b981' : 'rgba(148,163,184,0.18)'}`,
+                            background: pbpePivotMode === pm.id ? 'rgba(16,185,129,0.18)' : 'rgba(2,6,23,0.55)',
+                            color: pbpePivotMode === pm.id ? '#34d399' : '#94a3b8',
+                            fontSize: '0.64rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {pm.lbl}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        fetchPbpe(activeTicker, pbpeTf, pbpePivotType, pbpePivotInput, pbpePivotMode);
+                      }}
+                      style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}
+                    >
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder={pbpeData?.pivot_price ? `Auto Pivot: $${pbpeData.pivot_price}` : 'Custom Pivot $'}
+                        value={pbpePivotInput}
+                        onChange={(e) => setPbpePivotInput(e.target.value)}
+                        style={{
+                          flex: 1,
+                          background: 'rgba(2,6,23,0.85)',
+                          border: '1px solid rgba(148,163,184,0.25)',
+                          borderRadius: '5px',
+                          padding: '4px 7px',
+                          color: '#f8fafc',
+                          fontSize: '0.72rem',
+                          fontFamily: 'monospace',
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={pbpeLoading}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '5px',
+                          border: '1px solid rgba(16,185,129,0.5)',
+                          background: 'rgba(16,185,129,0.16)',
+                          color: '#10b981',
+                          fontSize: '0.7rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {pbpeLoading ? '...' : 'Score'}
+                      </button>
+                    </form>
+                  </div>
+
+                  {pbpeLoading && !pbpeData && (
+                    <div style={{ padding: '1rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.76rem' }}>
+                      Scoring PBPE pillars for {activeTicker}...
+                    </div>
+                  )}
+
+                  {pbpeData && !pbpeData.error && (() => {
+                    const pProb = Number(pbpeData.total_probability || 0);
+                    const pReg = pbpeData.regime_classification || 'NEUTRAL_CONSOLIDATION';
+                    const pColor = pReg === 'ABSORPTION_SQUEEZE' ? '#10b981' : pReg === 'DISTRIBUTION_TRAP' ? '#f43f5e' : '#f59e0b';
+                    const sc = pbpeData.scores || {};
+                    const tel = pbpeData.key_telemetry || {};
+                    const guid = pbpeData.execution_guidance || {};
+                    const pillarRows = [
+                      { label: 'A: Structural Compression', val: sc.pillar_a_structural ?? 0, max: 30, col: '#38bdf8' },
+                      { label: 'B: Volume & CVD Absorption', val: sc.pillar_b_microstructure ?? 0, max: 35, col: '#a78bfa' },
+                      {
+                        label: pbpeData.options_available ? 'C: Dealer GEX & IV Skew' : 'C: Options (Re-normalized A+B+D)',
+                        val: pbpeData.options_available ? (sc.pillar_c_options ?? 0) : 0,
+                        max: 20,
+                        col: '#fbbf24',
+                        disabled: !pbpeData.options_available,
+                      },
+                      { label: 'D: Live Trigger Confirm', val: sc.pillar_d_trigger ?? 0, max: 15, col: '#10b981' },
+                    ];
+
+                    return (
+                      <>
+                        {/* Headline Probability Card */}
+                        <div
+                          style={{
+                            background: 'linear-gradient(145deg, rgba(15,23,42,0.92), rgba(2,6,23,0.96))',
+                            border: `1px solid ${pColor}66`,
+                            borderRadius: '8px',
+                            padding: '0.65rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.4rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                            <div>
+                              <div style={{ fontSize: '0.62rem', color: '#94a3b8', fontWeight: 700 }}>
+                                BREAKOUT SUCCESS PROBABILITY ({pbpeData.timeframe})
+                              </div>
+                              <div style={{ fontSize: '1.35rem', fontWeight: 900, fontFamily: 'monospace', color: pColor }}>
+                                {pProb.toFixed(1)}%
+                                <span style={{ fontSize: '0.68rem', marginLeft: '5px', color: '#cbd5e1' }}>
+                                  ({pbpeData.confidence_tier})
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              style={{
+                                padding: '3px 6px',
+                                borderRadius: '5px',
+                                background: `${pColor}1f`,
+                                border: `1px solid ${pColor}66`,
+                                color: pColor,
+                                fontSize: '0.6rem',
+                                fontWeight: 800,
+                                fontFamily: 'monospace',
+                              }}
+                            >
+                              {pReg}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px', fontSize: '0.67rem', fontFamily: 'monospace', color: '#cbd5e1' }}>
+                            <span>Pivot: <strong style={{ color: '#38bdf8' }}>${pbpeData.pivot_price}</strong> ({pbpeData.pivot_source})</span>
+                            <span>Dist: <strong style={{ color: pbpeData.dist_to_pivot_pct >= 0 ? '#10b981' : '#f59e0b' }}>{pbpeData.dist_to_pivot_pct}%</strong> · {pbpeData.trigger_status}</span>
+                          </div>
+                        </div>
+
+                        {/* 4 Pillar Bars */}
+                        <div
+                          style={{
+                            background: 'rgba(15,23,42,0.72)',
+                            border: '1px solid rgba(148,163,184,0.16)',
+                            borderRadius: '8px',
+                            padding: '0.6rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.45rem',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#cbd5e1' }}>PILLAR SCORE BREAKDOWN</div>
+                          {pillarRows.map((pr) => {
+                            const pct = pr.disabled ? 0 : Math.min(100, Math.round((Number(pr.val) / pr.max) * 100));
+                            return (
+                              <div key={pr.label}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.66rem', marginBottom: '2px', color: pr.disabled ? '#64748b' : '#e2e8f0' }}>
+                                  <span>{pr.label}</span>
+                                  <span style={{ fontFamily: 'monospace', fontWeight: 800 }}>
+                                    {pr.disabled ? 'N/A' : `${pr.val}/${pr.max}`}
+                                  </span>
+                                </div>
+                                <div style={{ width: '100%', height: '6px', background: 'rgba(2,6,23,0.9)', borderRadius: '4px', overflow: 'hidden' }}>
+                                  <div style={{ width: `${pct}%`, height: '100%', background: pr.col, borderRadius: '4px' }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Key Telemetry Grid */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.35rem', fontFamily: 'monospace', width: '100%' }}>
+                          {[
+                            { k: 'TOUCHES / WICKS', v: `${tel.touch_count ?? 0}x · ${tel.wick_ratio_trend || '—'}` },
+                            { k: 'PULLBACK / ATR14', v: `${tel.pullback_compression_atr ?? 0}x (${tel.higher_lows_confirmed ? 'HL ✓' : 'No HL'})` },
+                            { k: 'REJ VOL TREND', v: tel.rejection_vol_trend || '—' },
+                            { k: 'POC MIGRATION', v: `$${tel.poc_price ?? 0} (${tel.poc_shift || '—'})` },
+                            { k: 'CVD ABSORPTION*', v: tel.cvd_divergence || 'NEUTRAL' },
+                            { k: 'DEALER GEX', v: `${tel.gex_regime || 'N/A'}${tel.call_wall ? ` (CW $${tel.call_wall})` : ''}` },
+                            { k: 'IV SKEW Δ / CALL%', v: `${tel.skew_delta_25d ?? '—'} / ${tel.call_vol_pct ?? '—'}%` },
+                            { k: 'RVOL / CLOSE PCT', v: `${tel.rvol ?? 0}x / ${Math.round((tel.bar_close_pct || 0) * 100)}%` },
+                          ].map((item) => (
+                            <div key={item.k} style={{ minWidth: 0, overflow: 'hidden', background: 'rgba(2,6,23,0.65)', border: '1px solid rgba(148,163,184,0.12)', borderRadius: '6px', padding: '5px 7px' }}>
+                              <div style={{ fontSize: '0.55rem', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.k}</div>
+                              <div style={{ fontSize: '0.65rem', fontWeight: 700, color: '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={String(item.v)}>
+                                {item.v}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Execution Guidance, R:R Target Ladder & RTH Gate */}
+                        <div
+                          style={{
+                            background: 'rgba(2,6,23,0.75)',
+                            border: `1px solid ${guid.rth_telegram_eligible ? 'rgba(16,185,129,0.45)' : 'rgba(148,163,184,0.2)'}`,
+                            borderRadius: '8px',
+                            padding: '0.55rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.35rem',
+                            fontSize: '0.68rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontFamily: 'monospace', flexWrap: 'wrap', gap: '4px' }}>
+                            <strong style={{ color: pColor }}>ACTION: {guid.action}</strong>
+                            <span style={{ color: guid.rth_telegram_eligible ? '#10b981' : '#94a3b8', fontSize: '0.61rem', fontWeight: 700 }}>
+                              TG RTH Gate: {guid.rth_telegram_eligible ? 'ELIGIBLE ✓' : 'FILTERED'}
+                            </span>
+                          </div>
+
+                          {/* R:R Target Ladder */}
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '3px', fontFamily: 'monospace', background: 'rgba(15,23,42,0.7)', padding: '4px 6px', borderRadius: '5px' }}>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: '0.52rem', color: '#64748b' }}>TRIG</div>
+                              <div style={{ color: '#38bdf8', fontWeight: 800, fontSize: '0.65rem' }}>${guid.breakout_trigger}</div>
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: '0.52rem', color: '#64748b' }}>T1 (2R)</div>
+                              <div style={{ color: '#10b981', fontWeight: 800, fontSize: '0.65rem' }}>${guid.t1_target ?? '—'}</div>
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: '0.52rem', color: '#64748b' }}>T2 (3.5R)</div>
+                              <div style={{ color: '#fbbf24', fontWeight: 800, fontSize: '0.65rem' }}>${guid.t2_target ?? '—'}</div>
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: '0.52rem', color: '#64748b' }}>STOP (-{guid.risk_pct ?? 0}%)</div>
+                              <div style={{ color: '#f43f5e', fontWeight: 800, fontSize: '0.65rem' }}>${guid.invalidation_level}</div>
+                            </div>
+                          </div>
+
+                          {/* MTF Confluence & Macro Sizing Strip */}
+                          {pbpeData.mtf_confluence && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontFamily: 'monospace', fontSize: '0.62rem', background: 'rgba(15,23,42,0.55)', padding: '4px 6px', borderRadius: '5px', flexWrap: 'wrap', gap: '3px' }}>
+                              <span style={{ color: '#cbd5e1' }}>
+                                MTF: <strong>1D {pbpeData.mtf_confluence.htf_prob}%</strong> × <strong>15m {pbpeData.mtf_confluence.ltf_prob}%</strong>
+                              </span>
+                              <span style={{ color: pbpeData.mtf_confluence.alignment?.includes('SQUEEZE') ? '#10b981' : pbpeData.mtf_confluence.alignment?.includes('TRAP') ? '#f43f5e' : '#38bdf8', fontWeight: 800 }}>
+                                {pbpeData.mtf_confluence.alignment}
+                              </span>
+                            </div>
+                          )}
+
+                          {pbpeData.macro_context && (
+                            <div style={{ fontSize: '0.62rem', fontFamily: 'monospace', color: '#cbd5e1' }}>
+                              Macro ({pbpeData.macro_context.regime} {pbpeData.macro_context.score}):{' '}
+                              <strong style={{ color: '#fbbf24' }}>{pbpeData.macro_context.size_guidance}</strong>
+                            </div>
+                          )}
+
+                          <div style={{ color: '#94a3b8', lineHeight: 1.35 }}>{guid.summary}</div>
+
+                          {pbpeBacktest?.headline && (
+                            <div data-testid="dc-pbpe-proof-strip" style={{ borderTop: '1px dashed rgba(148,163,184,0.18)', paddingTop: '4px', fontSize: '0.6rem', fontFamily: 'monospace', color: '#94a3b8', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '3px' }}>
+                              <span>
+                                OOS Proof ({pbpeBacktest.total_events?.toLocaleString()} tests):{' '}
+                                <strong style={{ color: '#10b981' }}>SQZ {pbpeBacktest.headline.squeeze_win_rate_pct}%</strong> vs{' '}
+                                <strong style={{ color: '#f43f5e' }}>TRAP {pbpeBacktest.headline.trap_win_rate_pct}%</strong>
+                              </span>
+                              <strong style={{ color: '#38bdf8' }}>PF {pbpeBacktest.headline.squeeze_profit_factor}x</strong>
+                            </div>
+                          )}
+
+                          <div style={{ color: '#64748b', fontSize: '0.57rem' }}>
+                            *CVD uses bar close-location proxy ({tel.cvd_method || 'bar_clv_proxy'}) · RVOL: {tel.rvol_mode || 'completed_bar'} · VSA: {tel.vsa_signal || 'NEUTRAL'}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
               )}
             </div>
           </div>

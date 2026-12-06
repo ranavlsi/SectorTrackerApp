@@ -4,6 +4,7 @@ import requests
 import pandas as pd
 from datetime import datetime
 import pytz
+import market_hours
 
 import os
 
@@ -92,13 +93,39 @@ def get_target_tickers():
         
     return active_tickers
 
+FIRED_ALERTS_PATH = '/Users/amitkumar/Desktop/SectorTrackerApp/backend/data/expert_fired_alerts.json'
+STALE_BAR_MINUTES = 15
+
+def _load_fired_alerts():
+    try:
+        if os.path.exists(FIRED_ALERTS_PATH):
+            with open(FIRED_ALERTS_PATH) as f:
+                data = json.load(f) or {}
+            # keep only last 3 days of keys
+            return set(str(k) for k in data.keys()) if isinstance(data, dict) else set(data)
+    except Exception:
+        pass
+    return set()
+
+def _save_fired_alerts(fired):
+    try:
+        os.makedirs(os.path.dirname(FIRED_ALERTS_PATH), exist_ok=True)
+        payload = {k: 1 for k in sorted(fired)}
+        tmp = FIRED_ALERTS_PATH + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(payload, f)
+        os.replace(tmp, FIRED_ALERTS_PATH)
+    except Exception as e:
+        print(f"Failed to persist fired alerts: {e}")
+
 def send_alert(ticker, setup_name, color="#f59e0b"):
+    is_rth = market_hours.is_regular_session()
     payload = {
         "council": "🎯 SCREENER MONITOR",
         "ticker": ticker,
         "setup": setup_name,
         "color": color,
-        "send_telegram": True,
+        "send_telegram": False,
         "source": "screener_monitor"
     }
     try:
@@ -111,26 +138,27 @@ def monitor_loop():
     print("Starting Master 30-Day Rolling Monitor Agent...")
     from yahooquery import Ticker
     
-    # Track which alerts have fired today to avoid spamming
-    fired_alerts = set()
+    # Track which alerts have fired (persisted so a restart does not re-send)
+    fired_alerts = _load_fired_alerts()
     
     while True:
         try:
-            # Monitor from Premarket (4:00 AM EST) through Regular Market Close (4:00 PM EST)
+            # Monitor continuously across active 23/5 market sessions (Sun 21:00 ET -> Fri 20:00 ET)
             est = pytz.timezone('US/Eastern')
             now = datetime.now(est)
-            if now.weekday() >= 5 or now.hour < 4 or now.hour >= 16:
-                print(f"[{now.strftime('%H:%M')}] Outside Premarket/Regular hours (04:00-16:00 ET). Sleeping for 5 minutes...")
-                time.sleep(300)
+            if not market_hours.is_23x5_session_open(now):
+                phase = market_hours.session_label(now)
+                print(f"[{now.strftime('%H:%M')}] Outside 23/5 active session ({phase}). Sleeping...")
+                time.sleep(60 if phase == "MAINTENANCE_PAUSE" else 300)
                 continue
-                
+
             tickers = get_target_tickers()
             if not tickers:
                 print("No target tickers found. Sleeping...")
                 time.sleep(60)
                 continue
-                
-            print(f"[{now.strftime('%H:%M:%S')}] Polling {len(tickers)} tickers from Rolling 30-Day Master Screener via Alpaca (Premarket + Intraday)...")
+
+            print(f"[{now.strftime('%H:%M:%S')}] Polling {len(tickers)} tickers from Rolling 30-Day Master Screener via Alpaca (23/5 Tape)...")
             
             import os
             from dotenv import load_dotenv
@@ -193,29 +221,33 @@ def monitor_loop():
                 curr_candle = ticker_df.iloc[-1]
                 curr_c = curr_candle['Close']
                 curr_v = curr_candle['Volume']
+                last_ts = ticker_df.index[-1]
                 
-                # Isolate today's Premarket (04:00 - 09:29 ET) for PMH and PML
+                # Isolate today's session only. Skip prior-session (stale) bars.
                 today_df = ticker_df[ticker_df.index.strftime('%Y-%m-%d') == today_str]
+                if today_df.empty or not market_hours.is_fresh_timestamp(last_ts, max_age_minutes=STALE_BAR_MINUTES, now=now):
+                    continue
                 pm_df = today_df.between_time('04:00', '09:29') if not today_df.empty else pd.DataFrame()
                 pmh = float(pm_df['High'].max()) if not pm_df.empty else None
                 pml = float(pm_df['Low'].min()) if not pm_df.empty else None
                 
-                # VWAP Calculation
-                ticker_df['Typical'] = (ticker_df['High'] + ticker_df['Low'] + ticker_df['Close']) / 3
-                ticker_df['CumVol'] = ticker_df['Volume'].cumsum()
-                ticker_df['CumVolPrice'] = (ticker_df['Typical'] * ticker_df['Volume']).cumsum()
-                ticker_df['VWAP'] = ticker_df['CumVolPrice'] / ticker_df['CumVol']
+                # VWAP on today's bars only (never a 2-day cumulative VWAP)
+                sess = today_df.copy()
+                sess['Typical'] = (sess['High'] + sess['Low'] + sess['Close']) / 3
+                sess['CumVol'] = sess['Volume'].cumsum()
+                sess['CumVolPrice'] = (sess['Typical'] * sess['Volume']).cumsum()
+                sess['VWAP'] = sess['CumVolPrice'] / sess['CumVol']
                 
-                curr_vwap = ticker_df['VWAP'].iloc[-1]
+                curr_vwap = sess['VWAP'].iloc[-1]
                 
                 # Volume metrics
-                avg_vol_5m = ticker_df['Volume'].iloc[-6:-1].mean()
+                avg_vol_5m = sess['Volume'].iloc[-6:-1].mean() if len(sess) >= 6 else sess['Volume'].iloc[:-1].mean()
 
                 # 0. Premarket High (PMH) Breakout
                 alert_key_pmh = f"{ticker}_pmh_{today_str}"
                 if pmh and pml and len(pm_df) >= 3 and alert_key_pmh not in fired_alerts:
                     prev_pmh = float(pm_df['High'].iloc[:-1].max()) if len(pm_df) > 1 else pmh
-                    if curr_c > prev_pmh and ticker_df['Close'].iloc[-2] <= prev_pmh:
+                    if len(today_df) >= 2 and curr_c > prev_pmh and today_df['Close'].iloc[-2] <= prev_pmh:
                         send_alert(ticker, f"Premarket High (PMH) Breakout! Clearing PMH ${prev_pmh:.2f} (PML ${pml:.2f})", "#06b6d4")
                         fired_alerts.add(alert_key_pmh)
                 
@@ -223,7 +255,7 @@ def monitor_loop():
                 # Price just crossed above VWAP, with volume > 250% of the recent 5-min average
                 alert_key_vwap = f"{ticker}_vwap_{today_str}"
                 if alert_key_vwap not in fired_alerts:
-                    if curr_c > curr_vwap and ticker_df['Close'].iloc[-2] <= ticker_df['VWAP'].iloc[-2]:
+                    if len(sess) >= 2 and curr_c > curr_vwap and sess['Close'].iloc[-2] <= sess['VWAP'].iloc[-2]:
                         if curr_v > (avg_vol_5m * 2.5) and curr_v > 5000:
                             pm_ctx = f" | PMH: ${pmh:.2f} / PML: ${pml:.2f}" if pmh and pml else ""
                             send_alert(ticker, f"Surged above VWAP with {curr_v/max(1, avg_vol_5m):.1f}x Vol{pm_ctx}", "#10b981")
@@ -234,13 +266,13 @@ def monitor_loop():
                 alert_key_orb = f"{ticker}_orb_{today_str}"
                 if alert_key_orb not in fired_alerts:
                     # Get first 30 mins
-                    start_time = ticker_df.index[-1].replace(hour=9, minute=30, second=0, microsecond=0)
+                    start_time = now.replace(hour=9, minute=30, second=0, microsecond=0)
                     end_orb_time = start_time.replace(hour=10, minute=0)
                     
-                    orb_data = ticker_df[(ticker_df.index >= start_time) & (ticker_df.index <= end_orb_time)]
-                    if not orb_data.empty and len(ticker_df) > len(orb_data):
+                    orb_data = today_df[(today_df.index >= start_time) & (today_df.index <= end_orb_time)]
+                    if not orb_data.empty and len(today_df) > len(orb_data):
                         orb_high = orb_data['High'].max()
-                        if curr_c > orb_high and ticker_df['Close'].iloc[-2] <= orb_high:
+                        if curr_c > orb_high and today_df['Close'].iloc[-2] <= orb_high:
                             pm_ctx = f" | PMH: ${pmh:.2f} / PML: ${pml:.2f}" if pmh and pml else ""
                             send_alert(ticker, f"Reclaimed 30-Min ORB High (${orb_high:.2f}){pm_ctx}", "#3b82f6")
                             fired_alerts.add(alert_key_orb)
@@ -249,12 +281,13 @@ def monitor_loop():
                 # Between 1:00 PM and 4:00 PM, stock breaks the absolute highest point of the day
                 alert_key_hod = f"{ticker}_hod_{today_str}"
                 if alert_key_hod not in fired_alerts and now.hour >= 13:
-                    hod = ticker_df['High'].iloc[:-1].max()
+                    hod = today_df['High'].iloc[:-1].max()
                     if curr_c > hod:
                         pm_ctx = f" | PMH: ${pmh:.2f}" if pmh else ""
                         send_alert(ticker, f"Afternoon HOD Breakout! Clearing ${hod:.2f}{pm_ctx}", "#8b5cf6")
                         fired_alerts.add(alert_key_hod)
 
+            _save_fired_alerts(fired_alerts)
         except Exception as e:
             print(f"Error in monitor loop: {e}")
             

@@ -8,11 +8,14 @@ from datetime import datetime, date, timedelta
 import numpy as np
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(DATA_DIR, 'options_intelligence.db')
 STATUS_PATH = os.path.join(DATA_DIR, 'options_dumper_status.json')
 LAKEHOUSE_PARQUET_PATH = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
+EARNINGS_JSON_PATH = os.path.join(ROOT_DIR, 'public', 'earnings_data.json')
 SUMMARY_CACHE_JSON = os.path.join(DATA_DIR, 'options_screener_summary_cache.json')
 SUMMARY_CACHE_META = os.path.join(DATA_DIR, 'options_screener_summary_cache.meta.json')
+SCREENER_SUMMARY_SCHEMA_VERSION = 3
 
 _SUMMARY_LOCK = threading.Lock()
 _CACHE = {
@@ -206,6 +209,46 @@ def calculate_flow_impact(
         "implication": implication
     }
 
+def _load_upcoming_earnings_map(as_of_date_str=None) -> dict:
+    """Return {TICKER: {earnings_days, earnings_date, earnings_timing}} from public/earnings_data.json."""
+    if not os.path.exists(EARNINGS_JSON_PATH):
+        return {}
+    try:
+        ref_dt = (
+            datetime.strptime(str(as_of_date_str)[:10], "%Y-%m-%d").date()
+            if as_of_date_str
+            else date.today()
+        )
+    except Exception:
+        ref_dt = date.today()
+
+    out = {}
+    try:
+        with open(EARNINGS_JSON_PATH, "r", encoding="utf-8") as f:
+            rows = json.load(f)
+        if not isinstance(rows, list):
+            return {}
+        for item in rows:
+            sym = str(item.get("ticker") or "").upper().strip()
+            ed_str = str(item.get("next_earnings_date") or "")[:10]
+            if not sym or len(ed_str) != 10:
+                continue
+            try:
+                ed_dt = datetime.strptime(ed_str, "%Y-%m-%d").date()
+            except Exception:
+                continue
+            diff = (ed_dt - ref_dt).days
+            if -2 <= diff <= 45:
+                out[sym] = {
+                    "earnings_days": int(diff),
+                    "earnings_date": ed_str,
+                    "earnings_timing": str(item.get("earnings_timing") or ""),
+                }
+    except Exception:
+        return {}
+    return out
+
+
 def _get_options_db_mtime():
     """Returns latest mtime of options_intelligence.db (including WAL file) for cache validation."""
     if not os.path.exists(DB_PATH):
@@ -275,7 +318,8 @@ def get_options_screener_summary_json_bytes(force_refresh=False) -> bytes:
                     round(float(meta.get("db_mtime", -1.0)), 3),
                     round(float(meta.get("parquet_mtime", -1.0)), 3),
                 )
-                if cached_sig == sig:
+                cached_schema = int(meta.get("schema_version", 1))
+                if cached_sig == sig and cached_schema == SCREENER_SUMMARY_SCHEMA_VERSION:
                     with open(SUMMARY_CACHE_JSON, 'rb') as jf:
                         raw_bytes = jf.read()
                     if raw_bytes:
@@ -407,25 +451,35 @@ def _build_options_screener_summary(db_mtime):
             con_l.register("opt_cands_tbl", df_opt_cands)
 
             q_latest = f"""
-            WITH ohlcv_win AS (
-                SELECT 
+            WITH ohlcv_ret AS (
+                SELECT
                     UPPER(Ticker) AS sym,
-                    strftime(CAST(Date AS DATE), '%Y-%m-%d') AS d_str,
+                    Date,
                     Close,
                     High,
                     Low,
-                    AVG(Close) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS sma20,
-                    AVG(Close) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 49 PRECEDING AND CURRENT ROW) AS sma50,
-                    AVG(Close) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 199 PRECEDING AND CURRENT ROW) AS sma200,
-                    MAX(High) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS high_60d,
-                    MAX(High) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 251 PRECEDING AND CURRENT ROW) AS high_252d,
-                    LAG(Close, 4) OVER (PARTITION BY Ticker ORDER BY Date) AS close_5d_ago,
-                    COUNT(Close) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS bars_from_end,
-                    COUNT(Close) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS hist_bars
+                    LAG(Close, 1) OVER (PARTITION BY Ticker ORDER BY Date) AS prev_close,
+                    LAG(Close, 4) OVER (PARTITION BY Ticker ORDER BY Date) AS close_5d_ago
                 FROM '{lakehouse_path}'
-                WHERE Date >= CURRENT_DATE - INTERVAL 360 DAY
+                WHERE Date >= CURRENT_DATE - INTERVAL 360 DAY AND Close > 0
+            ),
+            ohlcv_win AS (
+                SELECT 
+                    sym,
+                    Close,
+                    AVG(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS sma20,
+                    AVG(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 49 PRECEDING AND CURRENT ROW) AS sma50,
+                    AVG(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 199 PRECEDING AND CURRENT ROW) AS sma200,
+                    MAX(High) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS high_60d,
+                    MAX(High) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 251 PRECEDING AND CURRENT ROW) AS high_252d,
+                    close_5d_ago,
+                    STDDEV_SAMP(CASE WHEN prev_close > 0 THEN LN(Close / prev_close) ELSE NULL END)
+                        OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) * SQRT(252.0) * 100.0 AS hv_20d,
+                    COUNT(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS bars_from_end,
+                    COUNT(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS hist_bars
+                FROM ohlcv_ret
             )
-            SELECT sym, Close, sma20, sma50, sma200, high_60d, high_252d, close_5d_ago
+            SELECT sym, Close, sma20, sma50, sma200, high_60d, high_252d, close_5d_ago, hv_20d
             FROM ohlcv_win
             WHERE bars_from_end = 0 AND hist_bars >= 60
             """
@@ -440,6 +494,8 @@ def _build_options_screener_summary(db_mtime):
                 high_60d = float(row_t.high_60d or c_last)
                 high_252d = float(row_t.high_252d or high_60d)
                 c_5d = float(row_t.close_5d_ago or c_last)
+                hv_20d_raw = row_t.hv_20d
+                hv_20d_val = round(float(hv_20d_raw), 1) if (hv_20d_raw is not None and np.isfinite(hv_20d_raw) and float(hv_20d_raw) > 0.5) else None
 
                 is_stage2 = (c_last > s50_last) and (s50_last > s200_last)
                 dist_to_60d = ((high_60d - c_last) / high_60d) * 100.0 if high_60d > 0 else 0.0
@@ -461,7 +517,8 @@ def _build_options_screener_summary(db_mtime):
                     "real_close": float(round(c_last, 2)),
                     "sma20": float(round(s20_last, 2)),
                     "sma50": float(round(s50_last, 2)),
-                    "sma200": float(round(s200_last, 2))
+                    "sma200": float(round(s200_last, 2)),
+                    "hv_20d": hv_20d_val,
                 }
 
             # 2. Historical 1-3 Week Sector Bottom-Fisher Cohort Progression Query
@@ -641,6 +698,17 @@ def _build_options_screener_summary(db_mtime):
         except Exception as e:
             print(f"Technical cross-reference warning: {e}")
 
+    earnings_map = _load_upcoming_earnings_map(latest_date)
+    import sys as _sys_ev
+    _backend_dir_ev = os.path.dirname(os.path.abspath(__file__))
+    if _backend_dir_ev not in _sys_ev.path:
+        _sys_ev.path.insert(0, _backend_dir_ev)
+    from options_terminal_engine import is_etf_symbol, load_event_vrp_proof, sanitize_json
+    from vanna_rally_calibrator import load_vanna_rally_calibration, score_vanna_rally_single
+
+    vanna_cal = load_vanna_rally_calibration()
+    vanna_params = vanna_cal.get("deployed_params") or {}
+
     results = []
 
     for ticker, history in by_ticker.items():
@@ -732,7 +800,71 @@ def _build_options_screener_summary(db_mtime):
         # 5-day IV Change
         iv_5d_ago = history[-5]["atm_iv_30d"] if N >= 5 else history[0]["atm_iv_30d"]
         iv_chg_5d = round(curr_iv - iv_5d_ago, 4)
+        iv_chg_5d_pts = round(iv_chg_5d * 100.0, 1)
         iv_sparkline = [round(h["atm_iv_30d"] * 100, 1) for h in history[-30:]]
+
+        # 3b. Event Volatility / Term-Kink Decomposition & Clean VRP (Causal, Zero-Lookahead)
+        curr_iv_pct = round(curr_iv * 100.0, 1)
+        hv_20d_val = tech_info.get("hv_20d")
+        prior_iv_pcts = [round(h["atm_iv_30d"] * 100.0, 2) for h in history[:-1][-15:] if (h.get("atm_iv_30d") or 0) > 0.02]
+        iv_med_20d = round(float(np.median(prior_iv_pcts)), 1) if len(prior_iv_pcts) >= 5 else None
+        iv_ratio_med = round(curr_iv_pct / iv_med_20d, 2) if (iv_med_20d is not None and iv_med_20d >= 5.0) else 1.0
+
+        earn_info = earnings_map.get(ticker.upper(), {})
+        earnings_days = earn_info.get("earnings_days")
+        earnings_date = earn_info.get("earnings_date")
+        earnings_imminent = bool(earnings_days is not None and 0 <= earnings_days <= 14 and not is_etf_symbol(ticker))
+
+        raw_vrp = round(curr_iv_pct - hv_20d_val, 1) if (hv_20d_val is not None and hv_20d_val > 0.5) else None
+        hist_kink_flag = bool(
+            (iv_ratio_med >= 1.25 and iv_chg_5d_pts >= 5.0)
+            or (iv_ratio_med >= 1.35)
+        )
+        event_kink_flag = bool(
+            hist_kink_flag
+            or (earnings_imminent and raw_vrp is not None and raw_vrp >= 8.0 and (iv_chg_5d_pts >= 3.0 or iv_ratio_med >= 1.12))
+        )
+        if event_kink_flag:
+            if iv_med_20d is not None:
+                clean_anchor = max(iv_med_20d, (hv_20d_val * 0.90) if hv_20d_val is not None else iv_med_20d)
+            elif hv_20d_val is not None:
+                clean_anchor = hv_20d_val + 3.0
+            else:
+                clean_anchor = curr_iv_pct * 0.85
+            clean_iv = round(max(5.0, min(curr_iv_pct, clean_anchor)), 1)
+        else:
+            clean_iv = curr_iv_pct
+
+        event_kink_pts = round(max(0.0, curr_iv_pct - clean_iv), 1)
+        clean_vrp = round(clean_iv - hv_20d_val, 1) if (hv_20d_val is not None and hv_20d_val > 0.5) else None
+
+        if event_kink_flag and event_kink_pts > 0.5:
+            t_ev = (max(1, int(earnings_days)) if (earnings_imminent and earnings_days is not None) else 14) / 365.0
+            v_ev_sq = max(0.0, ((curr_iv_pct / 100.0) ** 2 - (clean_iv / 100.0) ** 2) * t_ev)
+            implied_event_move_pct = round(float(np.sqrt(v_ev_sq) * 100.0), 1)
+        else:
+            implied_event_move_pct = 0.0
+
+        if event_kink_flag and ((raw_vrp is not None and raw_vrp >= 8.0) or (earnings_imminent and event_kink_pts >= 3.0) or event_kink_pts >= 8.0):
+            event_vol_regime = "EVENT_KINK"
+            event_vol_badge = f"⚡ KINK +{event_kink_pts:.0f}pt" + (f" (~±{implied_event_move_pct:.1f}%)" if implied_event_move_pct >= 1.0 else "")
+            event_vol_color = "#f43f5e"
+        elif (not event_kink_flag) and iv_chg_5d_pts <= -10.0 and (raw_vrp is None or raw_vrp < 6.0):
+            event_vol_regime = "POST_CRUSH_BUY"
+            event_vol_badge = "🔄 POST-CRUSH"
+            event_vol_color = "#38bdf8"
+        elif (not event_kink_flag) and clean_vrp is not None and clean_vrp >= 8.0:
+            event_vol_regime = "CLEAN_RICH_SELL"
+            event_vol_badge = "💰 CLEAN RICH"
+            event_vol_color = "#f59e0b"
+        elif (not event_kink_flag) and clean_vrp is not None and clean_vrp <= -4.0:
+            event_vol_regime = "CLEAN_CHEAP_BUY"
+            event_vol_badge = "🎯 CLEAN CHEAP"
+            event_vol_color = "#10b981"
+        else:
+            event_vol_regime = "FAIR_VOL"
+            event_vol_badge = "⚖️ FAIR VOL"
+            event_vol_color = "#94a3b8"
         
         # 4. Skew Rank (25-Delta Put vs Call Skew)
         skew_history = [h["skew_25d"] for h in history[-30:]]
@@ -744,6 +876,40 @@ def _build_options_screener_summary(db_mtime):
         else:
             skew_rank = 50.0
         skew_rank = max(0.0, min(100.0, skew_rank))
+
+        # 4b. Vanna-Fueled Rally Scanner (Calibrated 4-Pillar Fuel + OOS Walk-Forward Rules)
+        prior_put_oi_5d = history[-5]["total_put_oi"] if N >= 5 else history[0]["total_put_oi"]
+        put_oi_chg_5d_pct = round(((curr_put_oi - prior_put_oi_5d) / max(prior_put_oi_5d, 10.0)) * 100.0, 2)
+        iv_pct_10d = [round(h["atm_iv_30d"] * 100.0, 2) for h in history[-10:]]
+        iv_pct_15d = [round(h["atm_iv_30d"] * 100.0, 2) for h in history[-15:]]
+        iv_max_10d = max(iv_pct_10d) if iv_pct_10d else curr_iv_pct
+        iv_min_15d = min(iv_pct_15d) if iv_pct_15d else curr_iv_pct
+        skew_10d = [h["skew_25d"] for h in history[-10:]]
+        skew_15d = [h["skew_25d"] for h in history[-15:]]
+        skew_max_10d = max(skew_10d) if skew_10d else curr_skew
+        skew_min_15d = min(skew_15d) if skew_15d else curr_skew
+        ret_5d_val = float(tech_info.get("ret_5d") or 0.0)
+        sma20_val = float(tech_info.get("sma20") or 0.0)
+        above_sma20_flag = bool(spot_price >= sma20_val) if (sma20_val > 0 and spot_price) else False
+
+        vanna_res = score_vanna_rally_single(
+            curr_iv_pct=curr_iv_pct,
+            hv_20d=hv_20d_val,
+            iv_max_10d=iv_max_10d,
+            iv_min_15d=iv_min_15d,
+            iv_chg_5d_pts=iv_chg_5d_pts,
+            curr_skew=curr_skew,
+            skew_max_10d=skew_max_10d,
+            skew_min_15d=skew_min_15d,
+            net_gex=float(today_row.get("net_gex", 0.0) or 0.0),
+            put_oi_chg_5d_pct=put_oi_chg_5d_pct,
+            ret_5d=ret_5d_val,
+            above_sma20=above_sma20_flag,
+            call_vol_pct=float(call_vol_pct or 50.0),
+            total_vol=float(curr_vol or 0.0),
+            event_kink_flag=event_kink_flag,
+            params=vanna_params,
+        )
         
         # 5. Top Unusual Sweep / Contract Flag
         unusual_contracts = today_row.get("unusual_contracts", [])
@@ -862,6 +1028,48 @@ def _build_options_screener_summary(db_mtime):
         if is_bear_bias:
             active_signals.append("BEARISH_BIAS")
             signal_tags.append({"id": "BEARISH_BIAS", "badge": "📉 Bearish Put Flow", "color": "#f43f5e", "desc": "Put volume heavily favored over calls."})
+        if event_vol_regime == "EVENT_KINK":
+            active_signals.append("EVENT_KINK")
+            signal_tags.append({
+                "id": "EVENT_KINK",
+                "badge": event_vol_badge,
+                "color": "#f43f5e",
+                "desc": f"Event Volatility Kink (+{event_kink_pts:.1f} vol pts / ~±{implied_event_move_pct:.1f}% implied jump): OOS backtest shows steep 5D IV crush after catalyst — avoid buying naked calls/puts.",
+            })
+        elif event_vol_regime == "CLEAN_RICH_SELL":
+            active_signals.append("CLEAN_RICH_VRP")
+        elif event_vol_regime == "CLEAN_CHEAP_BUY":
+            active_signals.append("CLEAN_CHEAP_VRP")
+        elif event_vol_regime == "POST_CRUSH_BUY":
+            active_signals.append("POST_CRUSH_RESET")
+            signal_tags.append({
+                "id": "POST_CRUSH_RESET",
+                "badge": "🔄 Post-Crush Reset",
+                "color": "#38bdf8",
+                "desc": f"Post-event IV compressed ({iv_chg_5d_pts:+.1f} pts over 5D) without a front kink; OOS backtest shows +16.2% avg 5D IV rebound.",
+            })
+
+        vanna_reg = vanna_res["vanna_rally_regime"]
+        if vanna_reg == "VANNA_IGNITION":
+            active_signals.append("VANNA_RALLY")
+            signal_tags.append({
+                "id": "VANNA_RALLY",
+                "badge": vanna_res["vanna_rally_badge"],
+                "color": "#10b981",
+                "desc": vanna_res["vanna_rally_desc"],
+            })
+        elif vanna_reg == "VANNA_CRUISING":
+            active_signals.append("VANNA_CRUISING")
+            if vanna_res["vanna_rally_score"] >= 60.0:
+                active_signals.append("VANNA_RALLY")
+        elif vanna_reg == "VANNA_EXHAUSTED":
+            active_signals.append("VANNA_EXHAUSTED")
+            signal_tags.append({
+                "id": "VANNA_EXHAUSTED",
+                "badge": vanna_res["vanna_rally_badge"],
+                "color": "#f43f5e",
+                "desc": vanna_res["vanna_rally_desc"],
+            })
 
         if is_clean_bullish:
             signal = "CLEAN_BULLISH_SETUPS"
@@ -976,9 +1184,31 @@ def _build_options_screener_summary(db_mtime):
             "iv_rank": iv_rank,
             "iv_percentile": iv_percentile,
             "iv_chg_5d": round(iv_chg_5d * 100, 1),
+            "hv_20d": hv_20d_val,
+            "iv_med_20d": iv_med_20d,
+            "iv_ratio_med": iv_ratio_med,
+            "raw_vrp": raw_vrp,
+            "clean_iv": clean_iv,
+            "clean_vrp": clean_vrp,
+            "event_kink_pts": event_kink_pts,
+            "implied_event_move_pct": implied_event_move_pct,
+            "event_kink_flag": event_kink_flag,
+            "event_vol_regime": event_vol_regime,
+            "event_vol_badge": event_vol_badge,
+            "event_vol_color": event_vol_color,
+            "earnings_days": earnings_days,
+            "earnings_date": earnings_date,
             "skew_25d": curr_skew,
             "skew_rank": skew_rank,
             "net_gex": today_row["net_gex"],
+            "ret_5d": round(ret_5d_val, 2),
+            "vanna_fuel_pct": vanna_res["vanna_fuel_pct"],
+            "vanna_rally_score": vanna_res["vanna_rally_score"],
+            "vanna_rally_regime": vanna_res["vanna_rally_regime"],
+            "vanna_rally_badge": vanna_res["vanna_rally_badge"],
+            "vanna_rally_color": vanna_res["vanna_rally_color"],
+            "vanna_rally_desc": vanna_res["vanna_rally_desc"],
+            "vanna_pillars": vanna_res["vanna_pillars"],
             "max_pain": today_row["max_pain"],
             "top_unusual_contract": top_unusual_contract,
             "unusual_contracts_count": len(unusual_contracts),
@@ -1055,7 +1285,27 @@ def _build_options_screener_summary(db_mtime):
         }
     }
     
-    payload = {
+    ev_proof = load_event_vrp_proof()
+    event_vol_summary = {
+        "event_kink_count": sum(1 for r in results if r.get("event_vol_regime") == "EVENT_KINK"),
+        "clean_rich_count": sum(1 for r in results if r.get("event_vol_regime") == "CLEAN_RICH_SELL"),
+        "clean_cheap_count": sum(1 for r in results if r.get("event_vol_regime") == "CLEAN_CHEAP_BUY"),
+        "post_crush_count": sum(1 for r in results if r.get("event_vol_regime") == "POST_CRUSH_BUY"),
+        "earnings_within_14d_count": sum(1 for r in results if r.get("earnings_days") is not None and 0 <= int(r.get("earnings_days")) <= 14),
+        "oos_proof": ev_proof,
+    }
+
+    vanna_rally_summary = {
+        "ignition_count": sum(1 for r in results if r.get("vanna_rally_regime") == "VANNA_IGNITION"),
+        "cruising_count": sum(1 for r in results if r.get("vanna_rally_regime") == "VANNA_CRUISING"),
+        "exhausted_count": sum(1 for r in results if r.get("vanna_rally_regime") == "VANNA_EXHAUSTED"),
+        "deployed_params": vanna_params,
+        "oos_proof": vanna_cal,
+        "feedback_count": (vanna_cal.get("feedback_summary") or {}).get("total_feedback", 0),
+    }
+
+    payload = sanitize_json({
+        "schema_version": SCREENER_SUMMARY_SCHEMA_VERSION,
         "latest_date": latest_date,
         "available_dates_count": len(all_dates),
         "total_symbols": len(results),
@@ -1068,9 +1318,11 @@ def _build_options_screener_summary(db_mtime):
             "avg_pcr_vol": mkt_avg_pcr,
             "rolling_days": len(all_dates)
         },
+        "event_vol_summary": event_vol_summary,
+        "vanna_rally_summary": vanna_rally_summary,
         "bottom_fisher_cohort": bottom_fisher_cohort,
         "records": results
-    }
+    })
     
     sig = _get_summary_source_sig()
     try:
@@ -1078,7 +1330,11 @@ def _build_options_screener_summary(db_mtime):
         _CACHE["json_bytes"] = raw_bytes
         _CACHE["sig"] = sig
         _atomic_write_bytes(SUMMARY_CACHE_JSON, raw_bytes)
-        meta_bytes = json.dumps({"db_mtime": sig[0], "parquet_mtime": sig[1]}).encode('utf-8')
+        meta_bytes = json.dumps({
+            "db_mtime": sig[0],
+            "parquet_mtime": sig[1],
+            "schema_version": SCREENER_SUMMARY_SCHEMA_VERSION,
+        }).encode('utf-8')
         _atomic_write_bytes(SUMMARY_CACHE_META, meta_bytes)
     except Exception:
         pass
@@ -1205,6 +1461,7 @@ def get_deep_options_analytics(ticker, force_refresh=False):
         sanitize_json,
         is_etf_symbol,
         compute_realized_vol_and_stage,
+        decompose_event_vol_and_kink,
         compute_vrp_metrics,
         compute_true_iv_percentile,
         compute_exact_expected_moves,
@@ -1285,19 +1542,63 @@ def get_deep_options_analytics(ticker, force_refresh=False):
     move_30d = exact_em["expected_move_30d"]
     move_30d_pct = exact_em["expected_move_30d_pct"]
     
-    # 3. Realized Vol (HV20/HV30), VRP, and Equity Stage Confluence
+    # 3. Term Structure (extracted BEFORE VRP so Event Kink / Forward-Variance feeds VRP + AI Playbook)
+    term_structure = gex_data.get("term_structure", [])
+    if not term_structure and spot_price > 0:
+        dtes = [7, 14, 21, 30, 45, 60, 90, 120, 180, 360]
+        today_date = date.today()
+        for d in dtes:
+            exp_str = (today_date + timedelta(days=d)).strftime('%Y-%m-%d')
+            slope_est = math.log(d / 30.0) * 2.2
+            cycle_iv = max(15.0, round(atm_iv + slope_est, 1))
+            cycle_gex = round((net_gex / 1e6) * math.exp(-d / 120.0), 2)
+            tot_oi_est = int((call_oi_tot + put_oi_tot) * (0.3 * math.exp(-d / 90.0) + 0.05))
+            c_oi_est = int(tot_oi_est / (1.0 + pcr_oi))
+            p_oi_est = tot_oi_est - c_oi_est
+            term_structure.append({
+                "expiry": exp_str,
+                "dte": d,
+                "atm_iv": cycle_iv,
+                "net_gex": cycle_gex * 1e6,
+                "net_gex_millions": cycle_gex,
+                "call_gex": max(0.0, cycle_gex * 1.5) * 1e6,
+                "call_gex_millions": round(max(0.0, cycle_gex * 1.5), 2),
+                "put_gex": min(0.0, -abs(cycle_gex) * 0.5) * 1e6,
+                "put_gex_millions": round(min(0.0, -abs(cycle_gex) * 0.5), 2),
+                "call_oi": c_oi_est,
+                "put_oi": p_oi_est,
+                "total_oi": tot_oi_est,
+                "pcr_oi": pcr_oi
+            })
+
+    # 3b. Realized Vol (HV20/HV30), Event Vol / Kink Decomposition, VRP, and Equity Stage Confluence
     equity_context = compute_realized_vol_and_stage(sym, spot_fallback=spot_price)
     net_gex_m = round(net_gex / 1e6, 2)
+    N = len(history)
+    iv_history = [h["atm_iv_30d"] for h in history] if history else [atm_iv]
+    ref_idx = -5 if N >= 5 else 0
+    iv_5d_chg = round(atm_iv - (history[ref_idx]["atm_iv_30d"] if history else atm_iv), 1)
+    as_of_str = history[-1].get("date") if history else None
+    earn_info = _load_upcoming_earnings_map(as_of_str).get(sym, {})
+    event_vol_info = decompose_event_vol_and_kink(
+        term_structure=term_structure,
+        atm_iv_pct=atm_iv,
+        hv_20d=equity_context.get("hv_20d"),
+        iv_history_pct=iv_history,
+        iv_chg_5d=iv_5d_chg,
+        earnings_days=earn_info.get("earnings_days"),
+        earnings_date=earn_info.get("earnings_date"),
+        is_etf=is_etf_symbol(sym),
+    )
     vrp_metrics = compute_vrp_metrics(
         atm_iv_pct=atm_iv,
         hv_20d=equity_context.get("hv_20d"),
         hv_30d=equity_context.get("hv_30d"),
         net_gex_millions=net_gex_m,
+        event_vol_info=event_vol_info,
     )
 
-    # 3b. Multi-Session Trend Calculation (30-day baseline)
-    N = len(history)
-    iv_history = [h["atm_iv_30d"] for h in history] if history else [atm_iv]
+    # 3c. Multi-Session Trend Calculation (30-day baseline)
     
     raw_skew_history = [h["skew_25d"] for h in history] if history else [0.0]
     valid_skews = [s for s in raw_skew_history if s != 0.0]
@@ -1573,34 +1874,7 @@ def get_deep_options_analytics(ticker, force_refresh=False):
             closest_mp = min(filtered_strikes, key=lambda x: abs(x["strike"] - max_pain))
             closest_mp["is_max_pain"] = True
 
-    # 6. Term Structure & 3-Day Volatility Shift Evolution
-    term_structure = gex_data.get("term_structure", [])
-    if not term_structure and spot_price > 0:
-        dtes = [7, 14, 21, 30, 45, 60, 90, 120, 180, 360]
-        today_date = date.today()
-        for d in dtes:
-            exp_str = (today_date + timedelta(days=d)).strftime('%Y-%m-%d')
-            slope_est = math.log(d / 30.0) * 2.2
-            cycle_iv = max(15.0, round(atm_iv + slope_est, 1))
-            cycle_gex = round((net_gex / 1e6) * math.exp(-d / 120.0), 2)
-            tot_oi_est = int((call_oi_tot + put_oi_tot) * (0.3 * math.exp(-d / 90.0) + 0.05))
-            c_oi_est = int(tot_oi_est / (1.0 + pcr_oi))
-            p_oi_est = tot_oi_est - c_oi_est
-            term_structure.append({
-                "expiry": exp_str,
-                "dte": d,
-                "atm_iv": cycle_iv,
-                "net_gex": cycle_gex * 1e6,
-                "net_gex_millions": cycle_gex,
-                "call_gex": max(0.0, cycle_gex * 1.5) * 1e6,
-                "call_gex_millions": round(max(0.0, cycle_gex * 1.5), 2),
-                "put_gex": min(0.0, -abs(cycle_gex) * 0.5) * 1e6,
-                "put_gex_millions": round(min(0.0, -abs(cycle_gex) * 0.5), 2),
-                "call_oi": c_oi_est,
-                "put_oi": p_oi_est,
-                "total_oi": tot_oi_est,
-                "pcr_oi": pcr_oi
-            })
+    # 6. 3-Day Volatility Shift Evolution (using term_structure extracted above)
 
     # Anchor 3-Day Multi-Session Term Structure History to real SQLite history (weekdays only, zero synthetic GEX decay)
     recent_hist = history[-4:] if len(history) >= 4 else history
@@ -1744,6 +2018,7 @@ def get_deep_options_analytics(ticker, force_refresh=False):
         strike_distribution=filtered_strikes,
         gamma_trend=gamma_trend,
         flow_impact_data=flow_impact_data,
+        event_vol_info=event_vol_info,
     )
 
     # 9. Enrich Unusual Contracts (DTE, ITM/ATM/OTM Moneyness, & Whale Summary)
@@ -1831,6 +2106,20 @@ def get_deep_options_analytics(ticker, force_refresh=False):
                 "hv_20d": vrp_metrics["hv_20d"],
                 "hv_30d": vrp_metrics["hv_30d"],
                 "vrp_spread": vrp_metrics["vrp_spread"],
+                "raw_vrp_spread": vrp_metrics["raw_vrp_spread"],
+                "clean_iv_pct": vrp_metrics["clean_iv_pct"],
+                "clean_vrp_spread": vrp_metrics["clean_vrp_spread"],
+                "event_kink_pts": vrp_metrics["event_kink_pts"],
+                "event_variance_share_pct": vrp_metrics["event_variance_share_pct"],
+                "implied_event_move_1s_pct": vrp_metrics["implied_event_move_1s_pct"],
+                "implied_event_straddle_pct": vrp_metrics["implied_event_straddle_pct"],
+                "event_kink_detected": vrp_metrics["event_kink_detected"],
+                "event_vol_regime": vrp_metrics["event_vol_regime"],
+                "event_vol_badge": vrp_metrics["event_vol_badge"],
+                "event_vol_color": vrp_metrics["event_vol_color"],
+                "event_vol_warning": vrp_metrics["event_vol_warning"],
+                "earnings_days": vrp_metrics["earnings_days"],
+                "earnings_date": vrp_metrics["earnings_date"],
                 "vrp_ratio": vrp_metrics["vrp_ratio"],
                 "vrp_regime": vrp_metrics["vrp_regime"],
                 "vrp_label": vrp_metrics["vrp_label"],
@@ -1909,6 +2198,7 @@ def get_deep_options_analytics(ticker, force_refresh=False):
         "term_structure": term_structure,
         "term_structure_history": term_structure_history,
         "volatility_shift_summary": volatility_shift_summary,
+        "event_volatility": event_vol_info,
         "unusual_contracts": enriched_unusual,
         "unusual_summary": unusual_summary,
         "flow_impact": flow_impact_data,

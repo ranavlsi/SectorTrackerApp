@@ -122,6 +122,16 @@ export default function ScreenerMonitorDashboard({ onTickerClick }) {
   const [sortDirection, setSortDirection] = useState('desc');
   const [copiedBracketTicker, setCopiedBracketTicker] = useState(null);
   const [tvExportSuccess, setTvExportSuccess] = useState(false);
+  const [pbpeBacktest, setPbpeBacktest] = useState(null);
+
+  useEffect(() => {
+    fetch('/api/pbpe/backtest')
+      .then((r) => (r.ok ? r.json() : fetch('/pbpe_backtest_proof.json').then((rf) => (rf.ok ? rf.json() : null))))
+      .then((d) => {
+        if (d && d.headline) setPbpeBacktest(d);
+      })
+      .catch(() => {});
+  }, []);
 
   const playRadarAudio = (type) => {
     if (!audioEnabled) return;
@@ -278,6 +288,8 @@ export default function ScreenerMonitorDashboard({ onTickerClick }) {
         list = list.filter((s) => s.is_blue_dot);
       } else if (statusFilter === 'multi_engine') {
         list = list.filter((s) => (s.confluence_count || 1) >= 3);
+      } else if (statusFilter === 'pbpe_squeeze') {
+        list = list.filter((s) => s.pbpe_regime === 'ABSORPTION_SQUEEZE' || (s.pbpe_probability || 0) >= 70);
       }
     }
 
@@ -302,6 +314,9 @@ export default function ScreenerMonitorDashboard({ onTickerClick }) {
       if (sortColumn === 'readiness') {
         valA = a.readiness_score || 0;
         valB = b.readiness_score || 0;
+      } else if (sortColumn === 'pbpe') {
+        valA = a.pbpe_probability || 0;
+        valB = b.pbpe_probability || 0;
       } else if (sortColumn === 'pivot_distance') {
         valA = a.dist_to_pivot_pct ?? 999;
         valB = b.dist_to_pivot_pct ?? 999;
@@ -800,6 +815,19 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
           </button>
           <button
             type="button"
+            onClick={() => setStatusFilter('pbpe_squeeze')}
+            className={`monitor-tab-btn ${statusFilter === 'pbpe_squeeze' ? 'active' : ''}`}
+            title={pbpeBacktest?.headline ? `Walk-Forward OOS Proof (${pbpeBacktest.total_events} tests): SQZ ${pbpeBacktest.headline.squeeze_win_rate_pct}% win vs TRAP ${pbpeBacktest.headline.trap_win_rate_pct}%` : 'PBPE High-Probability Absorption Squeezes'}
+          >
+            🎯 PBPE Squeeze ({kpis.pbpe_squeeze_count || 0})
+            {pbpeBacktest?.headline && (
+              <span style={{ marginLeft: 5, fontSize: '0.62rem', color: '#10b981', fontWeight: 800 }}>
+                OOS {pbpeBacktest.headline.squeeze_win_rate_pct}%
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setStatusFilter('pending')}
             className={`monitor-tab-btn ${statusFilter === 'pending' ? 'active' : ''}`}
           >
@@ -914,10 +942,26 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
                 height={64}
               />
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, background: 'rgba(2,6,23,0.6)', padding: '7px 9px', borderRadius: 8, fontFamily: 'monospace', fontSize: '0.68rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6, background: 'rgba(2,6,23,0.6)', padding: '7px 9px', borderRadius: 8, fontFamily: 'monospace', fontSize: '0.68rem' }}>
                 <div>
                   <div style={{ fontSize: '0.56rem', color: '#64748b' }}>READINESS</div>
                   <div style={{ fontWeight: 800, color: '#00F0FF' }}>{stock.readiness_score}/100</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.56rem', color: '#64748b' }}>PBPE PROB</div>
+                  <div
+                    style={{
+                      fontWeight: 800,
+                      color:
+                        stock.pbpe_regime === 'ABSORPTION_SQUEEZE'
+                          ? '#10b981'
+                          : stock.pbpe_regime === 'DISTRIBUTION_TRAP'
+                          ? '#f43f5e'
+                          : '#f59e0b',
+                    }}
+                  >
+                    {stock.pbpe_probability != null ? `${Math.round(stock.pbpe_probability)}%` : '—'}
+                  </div>
                 </div>
                 <div>
                   <div style={{ fontSize: '0.56rem', color: '#64748b' }}>30D ALPHA</div>
@@ -981,6 +1025,12 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
                     <div className="th-content">
                       <span>Readiness</span>
                       {sortColumn === 'readiness' && <span className="sort-arrow">{sortDirection === 'asc' ? '▲' : '▼'}</span>}
+                    </div>
+                  </th>
+                  <th className="sortable-th" onClick={() => handleSort('pbpe')}>
+                    <div className="th-content">
+                      <span>PBPE Prob</span>
+                      {sortColumn === 'pbpe' && <span className="sort-arrow">{sortDirection === 'asc' ? '▲' : '▼'}</span>}
                     </div>
                   </th>
                   <th>Multi-Engine Confluence</th>
@@ -1095,6 +1145,44 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
                             )}
                           </div>
                         </td>
+
+                        {/* PBPE Probability & Regime */}
+                        {(() => {
+                          const pProb = stock.pbpe_probability ?? null;
+                          const pReg = stock.pbpe_regime || 'NEUTRAL_CONSOLIDATION';
+                          const pScores = stock.pbpe_scores || {};
+                          const isSqz = pReg === 'ABSORPTION_SQUEEZE';
+                          const isTrap = pReg === 'DISTRIBUTION_TRAP';
+                          const pColor = isSqz ? '#10b981' : isTrap ? '#f43f5e' : '#f59e0b';
+                          const pBg = isSqz ? 'rgba(16,185,129,0.16)' : isTrap ? 'rgba(244,63,94,0.16)' : 'rgba(245,158,11,0.14)';
+                          const pTag = isSqz ? 'SQZ' : isTrap ? 'TRAP' : 'NEU';
+                          const pTip = `PBPE ${pProb ?? '—'}% (${pReg}) | A:${pScores.a ?? '—'}/30 B:${pScores.b ?? '—'}/35 C:${pScores.c ?? 'N/A'}/20 D:${pScores.d ?? '—'}/15 | CVD: ${stock.pbpe_cvd || '—'} | GEX: ${stock.pbpe_gex_regime || '—'}`;
+                          return (
+                            <td title={pTip} style={{ fontFamily: 'monospace' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                <strong style={{ color: pColor, fontSize: '0.82rem' }}>
+                                  {pProb != null ? `${Math.round(pProb)}%` : '—'}
+                                </strong>
+                                <span
+                                  style={{
+                                    fontSize: '0.58rem',
+                                    fontWeight: 800,
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    color: pColor,
+                                    background: pBg,
+                                    border: `1px solid ${pColor}44`,
+                                  }}
+                                >
+                                  {pTag}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '0.6rem', color: '#94a3b8', marginTop: 2 }}>
+                                T:{stock.pbpe_touches ?? 0} · RV:{stock.pbpe_rvol ?? '—'}x
+                              </div>
+                            </td>
+                          );
+                        })()}
 
                         {/* Screeners list + MA */}
                         <td>
@@ -1244,7 +1332,7 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
                   })
                 ) : (
                   <tr>
-                    <td colSpan={13} style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
+                    <td colSpan={14} style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
                       {loading ? 'Auditing monitored candidate stocks across 11 engines...' : 'No monitored stocks matching active filter.'}
                     </td>
                   </tr>

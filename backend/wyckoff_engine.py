@@ -40,7 +40,7 @@ CACHE_FILE = os.path.join(DATA_DIR, 'wyckoff_screener.json')
 
 MIN_MARKET_CAP_USD = 2_000_000_000
 MIN_AVG_DAILY_VOL = 2_000_000
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 4
 
 try:
     from market_cap_utils import fetch_and_cache_market_caps
@@ -166,6 +166,13 @@ def calculate_vsa_indicators(df):
     # Volume Dry-Up (VDU) Index: 3-day volume vs 20-day SMA
     df['Vol_SMA3'] = df['Volume'].rolling(window=3, min_periods=1).mean()
     df['VDU_Index'] = df['Vol_SMA3'] / (df['Vol_SMA20'] + 1e-6)
+
+    # Fast trailing EMAs & main SMAs (for Phase E extension & risk-reset checks)
+    df['EMA8'] = df['Close'].ewm(span=8, adjust=False).mean()
+    df['EMA10'] = df['Close'].ewm(span=10, adjust=False).mean()
+    df['SMA20'] = df['Close'].rolling(window=20, min_periods=5).mean()
+    df['SMA50'] = df['Close'].rolling(window=50, min_periods=10).mean()
+    df['SMA200'] = df['Close'].rolling(window=200, min_periods=40).mean()
     
     bar_evals = []
     for idx, row in df.iterrows():
@@ -559,6 +566,357 @@ def identify_trading_range(df):
         }
     }
 
+def _fmt_wyckoff_date(val):
+    if hasattr(val, 'strftime'):
+        return val.strftime('%Y-%m-%d')
+    return str(val)[:10]
+
+
+def compute_phase_e_overextended_playbook(df, creek, ice, atr, current_close, sma20, sma50):
+    """
+    Evaluates Wyckoff Phase E extension above main SMAs, Effort-vs-Result Buying Climax risk,
+    JAC-Anchored VWAP & post-breakout HVN, Stepping Stone time-correction ranges, and 25-33% pilot rules.
+    """
+    n = len(df)
+    atr_safe = max(0.01, float(atr if (atr and not pd.isna(atr) and atr > 0) else current_close * 0.025))
+    sma20_val = float(sma20 if (sma20 and not pd.isna(sma20) and sma20 > 0) else current_close)
+    sma50_val = float(sma50 if (sma50 and not pd.isna(sma50) and sma50 > 0) else sma20_val)
+    ema8_val = float(df['EMA8'].iloc[-1]) if 'EMA8' in df.columns and not pd.isna(df['EMA8'].iloc[-1]) else current_close * 0.985
+    ema10_val = float(df['EMA10'].iloc[-1]) if 'EMA10' in df.columns and not pd.isna(df['EMA10'].iloc[-1]) else current_close * 0.98
+    sma200_val = (
+        float(df['SMA200'].iloc[-1])
+        if 'SMA200' in df.columns and not pd.isna(df['SMA200'].iloc[-1])
+        else sma50_val
+    )
+
+    ext_8_atr = round((current_close - ema8_val) / atr_safe, 2)
+    ext_20_atr = round((current_close - sma20_val) / atr_safe, 2)
+    ext_50_atr = round((current_close - sma50_val) / atr_safe, 2)
+    ext_20_pct = round(((current_close / sma20_val) - 1.0) * 100.0, 2)
+    ext_50_pct = round(((current_close / sma50_val) - 1.0) * 100.0, 2)
+    is_overextended = (ext_20_atr >= 2.2) or (ext_50_atr >= 3.5)
+
+    # 1. Locate most recent JAC / SOS breakout bar above The Creek (within trailing 90 bars)
+    search_start = max(0, n - 90)
+    jac_idx = max(0, n - 15)
+    found_cross = False
+    for i in range(max(1, search_start), n):
+        c_i = float(df['Close'].iloc[i])
+        c_prev = float(df['Close'].iloc[i - 1])
+        if c_i >= creek * 1.005 and c_prev < creek * 1.005:
+            jac_idx = i
+            found_cross = True
+    if not found_cross:
+        post_creek = df.iloc[search_start:]
+        above_mask = post_creek[post_creek['Close'] >= creek * 0.995]
+        if not above_mask.empty:
+            rvol_s = above_mask['RVOL'].fillna(1.0)
+            jac_idx = int(rvol_s.idxmax())
+
+    jac_idx = max(0, min(n - 1, int(jac_idx)))
+    jac_date = _fmt_wyckoff_date(df['Date'].iloc[jac_idx])
+    jac_price = round(float(df['Close'].iloc[jac_idx]), 2)
+
+    # JAC-Anchored VWAP & Post-JAC High Volume Node (HVN)
+    sub_jac = df.iloc[jac_idx:]
+    typ = (sub_jac['High'].astype(float) + sub_jac['Low'].astype(float) + sub_jac['Close'].astype(float)) / 3.0
+    vols = sub_jac['Volume'].fillna(0.0).astype(float)
+    cum_v = vols.sum()
+    if cum_v > 0:
+        jac_avwap = round(float((typ * vols).sum() / cum_v), 2)
+        try:
+            hist_w, edges = np.histogram(typ.values, bins=min(16, max(4, len(sub_jac))), weights=vols.values)
+            top_bin = int(np.argmax(hist_w))
+            post_jac_hvn = round(float((edges[top_bin] + edges[top_bin + 1]) / 2.0), 2)
+        except Exception:
+            post_jac_hvn = jac_avwap
+    else:
+        jac_avwap = round(float(typ.iloc[-1]), 2)
+        post_jac_hvn = jac_avwap
+
+    # 2. Stepping Stone (Time Correction / Mini Re-Accumulation) Detector
+    mini_len = min(10, n)
+    mini_w = df.iloc[-mini_len:]
+    mini_hi = round(float(mini_w['High'].max()), 2)
+    mini_lo = round(float(mini_w['Low'].min()), 2)
+    mini_start_date = _fmt_wyckoff_date(mini_w['Date'].iloc[0])
+    mini_range_atr = round((mini_hi - mini_lo) / atr_safe, 2)
+
+    recent_3 = df.iloc[-min(3, n):]
+    prior_5 = df.iloc[-min(8, n):-min(3, n)] if n >= 8 else mini_w
+    recent_3_sr = float(recent_3['Spread_Ratio'].fillna(1.0).mean())
+    prior_5_sr = float(prior_5['Spread_Ratio'].fillna(1.0).mean()) if not prior_5.empty else recent_3_sr
+    spread_contracting = (recent_3_sr < prior_5_sr * 0.95) or (recent_3_sr <= 0.95)
+
+    pullback_bars = mini_w[mini_w['Close'] <= mini_w['Open']]
+    pullback_rvol = round(
+        float(pullback_bars['RVOL'].fillna(1.0).mean())
+        if not pullback_bars.empty
+        else float(mini_w['RVOL'].fillna(1.0).mean()),
+        2,
+    )
+    vdu_3d = round(float(df['VDU_Index'].iloc[-1]) if 'VDU_Index' in df.columns and not pd.isna(df['VDU_Index'].iloc[-1]) else 1.0, 2)
+    held_fast_ma = mini_lo >= min(ema10_val * 0.975, sma20_val * 0.985)
+
+    mini_spring = False
+    if len(mini_w) >= 6:
+        prior_mini_lo = float(mini_w.iloc[:-3]['Low'].min())
+        tail3 = mini_w.iloc[-3:]
+        for _, rb in tail3.iterrows():
+            if float(rb['Low']) < prior_mini_lo * 0.999 and float(rb['Close']) >= prior_mini_lo and float(rb['CLV']) >= 0.55:
+                mini_spring = True
+                break
+
+    has_stepping_stone = bool(
+        (len(mini_w) >= 5)
+        and (mini_range_atr <= 2.6)
+        and (pullback_rvol <= 0.95 or vdu_3d <= 0.88 or spread_contracting)
+        and held_fast_ma
+    )
+
+    # 3. Healthy Markup vs. Buying Climax / Change of Character (Effort vs. Result)
+    tail3 = df.iloc[-min(3, n):]
+    climax_vol_stall = False
+    choch_red_bar = False
+    for _, rb in tail3.iterrows():
+        r_rvol = float(rb['RVOL']) if not pd.isna(rb['RVOL']) else 1.0
+        r_clv = float(rb['CLV']) if not pd.isna(rb['CLV']) else 0.5
+        r_sr = float(rb['Spread_Ratio']) if not pd.isna(rb['Spread_Ratio']) else 1.0
+        r_pct = float(rb['Pct_Change']) if not pd.isna(rb['Pct_Change']) else 0.0
+        r_span = max(0.001, float(rb['High']) - float(rb['Low']))
+        upper_wick_ratio = (float(rb['High']) - max(float(rb['Open']), float(rb['Close']))) / r_span
+
+        if r_rvol >= 1.9 and (r_clv <= 0.42 or upper_wick_ratio >= 0.45):
+            climax_vol_stall = True
+        if float(rb['Close']) < float(rb['Open']) and r_sr >= 1.45 and r_pct <= -2.5 and r_rvol >= 1.55:
+            choch_red_bar = True
+
+    if (climax_vol_stall or choch_red_bar) and (ext_20_atr >= 2.2 or ext_50_atr >= 3.5):
+        effort_result_status = 'BUYING_CLIMAX_RISK'
+    elif ext_20_atr >= 3.5 or ext_50_atr >= 5.5:
+        effort_result_status = 'CLIMAX_WARNING'
+    else:
+        effort_result_status = 'HEALTHY_MARKUP'
+
+    volume_status = (
+        "Climax volume spike into stall / heavy supply"
+        if climax_vol_stall
+        else (f"Dry supply on pauses ({pullback_rvol}x pullback RVOL)" if pullback_rvol <= 0.95 else f"Steady demand flow ({round(float(tail3['RVOL'].mean()), 2)}x RVOL)")
+    )
+    spread_status = (
+        "Sharp wide red CHoCH bar detected"
+        if choch_red_bar
+        else ("Contracting stepping-stone spreads" if has_stepping_stone else "Clean trend expansion near highs")
+    )
+    pullback_status = (
+        "Upper-wick exhaustion / distribution into FOMO"
+        if effort_result_status == 'BUYING_CLIMAX_RISK'
+        else ("Mini-Spring shakeout held support" if mini_spring else ("Shallow orderly pullbacks above 10E/20S" if held_fast_ma else "Stretched vertical extension"))
+    )
+
+    # 3b. Last-Candle Rejection Check (final completed/current bar)
+    last_bar = df.iloc[-1]
+    prev_bar = df.iloc[-2] if n >= 2 else last_bar
+    o_l = float(last_bar['Open'])
+    h_l = float(last_bar['High'])
+    l_l = float(last_bar['Low'])
+    c_l = float(last_bar['Close'])
+    span_l = max(1e-6, h_l - l_l)
+    upper_wick_pct = round(((h_l - max(o_l, c_l)) / span_l) * 100.0, 1)
+    lower_wick_pct = round(((min(o_l, c_l) - l_l) / span_l) * 100.0, 1)
+    clv_last_pct = round(((c_l - l_l) / span_l) * 100.0, 1)
+    rvol_last = round(float(last_bar['RVOL']) if not pd.isna(last_bar['RVOL']) else 1.0, 2)
+    sr_last = round(float(last_bar['Spread_Ratio']) if not pd.isna(last_bar['Spread_Ratio']) else 1.0, 2)
+    max_5d_h = float(df.iloc[-min(5, n):]['High'].max())
+
+    is_red_last = c_l < o_l
+    is_outside_down = (h_l > float(prev_bar['High'])) and (c_l < float(prev_bar['Open'])) and is_red_last
+    is_shooting_star = (upper_wick_pct >= 45.0) and (clv_last_pct <= 45.0)
+    is_failed_high_reject = (h_l >= max_5d_h * 0.998) and (upper_wick_pct >= 35.0) and (clv_last_pct <= 38.0)
+    is_heavy_red_reject = is_red_last and (clv_last_pct <= 30.0) and (sr_last >= 1.15 or rvol_last >= 1.25)
+    is_bearish_rejection = bool(is_shooting_star or is_outside_down or is_failed_high_reject or is_heavy_red_reject)
+    is_bullish_rejection = bool((not is_bearish_rejection) and (lower_wick_pct >= 45.0) and (clv_last_pct >= 60.0))
+
+    if is_bearish_rejection:
+        rej_status = 'BEARISH_REJECTION'
+        if is_outside_down:
+            rej_pattern = "Outside-Down Reversal Rejection"
+        elif is_shooting_star:
+            rej_pattern = "Upper-Wick / Shooting Star Rejection"
+        elif is_failed_high_reject:
+            rej_pattern = "Failed High Upper-Wick Rejection"
+        else:
+            rej_pattern = "Weak-Close Supply Rejection"
+        rej_badge = "🚫 REJECTION CANDLE"
+        rej_detail = f"UW {upper_wick_pct:.0f}% · CLV {clv_last_pct:.0f}% · RVOL {rvol_last}x — Wait for reclaim > ${h_l:.2f}"
+    elif is_bullish_rejection:
+        rej_status = 'BULLISH_REJECTION'
+        rej_pattern = "Lower-Wick Demand Absorption (Hammer)"
+        rej_badge = "🛡️ DEMAND WICK"
+        rej_detail = f"LW {lower_wick_pct:.0f}% · CLV {clv_last_pct:.0f}% · RVOL {rvol_last}x — Buyers rejected lower prices"
+    else:
+        rej_status = 'CLEAN_NO_REJECTION'
+        rej_pattern = "Clean Close (No Bearish Rejection)"
+        rej_badge = "✅ CLEAN BAR"
+        rej_detail = f"UW {upper_wick_pct:.0f}% · LW {lower_wick_pct:.0f}% · CLV {clv_last_pct:.0f}% · RVOL {rvol_last}x"
+
+    last_candle_rejection = {
+        'status': rej_status,
+        'is_rejection': is_bearish_rejection,
+        'is_bullish_rejection': is_bullish_rejection,
+        'pattern': rej_pattern,
+        'badge': rej_badge,
+        'upper_wick_pct': upper_wick_pct,
+        'lower_wick_pct': lower_wick_pct,
+        'clv_pct': clv_last_pct,
+        'rvol': rvol_last,
+        'rejection_high': round(h_l, 2),
+        'detail': rej_detail,
+    }
+
+    # 4. Playbook Selection & Concrete Risk Reset Levels
+    reset_anchor = round(max(jac_avwap, post_jac_hvn), 2)
+    dist_reset_pct = round(((current_close - reset_anchor) / max(0.01, current_close)) * 100.0, 2)
+
+    if effort_result_status == 'BUYING_CLIMAX_RISK':
+        playbook_key = 'CLIMAX_DO_NOT_CHASE'
+        playbook_label = "⚠️ Buying Climax Risk — Do Not Chase"
+        sizing_label = "0% New Longs (Trim 25–50% / Trail 8 EMA)"
+        sizing_pct = 0
+        entry_action = "AVOID FOMO ENTRY • WAIT FOR RESET"
+        entry_price = round(min(ema10_val, reset_anchor), 2)
+        stop_price = round(ema8_val * 0.995, 2)
+    elif has_stepping_stone:
+        playbook_key = 'STEPPING_STONE'
+        playbook_label = "🧱 Stepping Stone (Time Correction)"
+        sizing_label = "100% Full Size on Mini-Range Break"
+        sizing_pct = 100
+        entry_action = "MINI-SPRING RECLAIM" if mini_spring else f"BREAKOUT ABOVE ${mini_hi:.2f}"
+        entry_price = round(current_close if (mini_spring or current_close >= mini_hi * 0.995) else mini_hi, 2)
+        stop_price = round(mini_lo * 0.992, 2)
+    elif is_overextended and reset_anchor > 0 and dist_reset_pct <= 4.5:
+        playbook_key = 'AVWAP_HVN_PULLBACK'
+        playbook_label = "⚓ JAC-AVWAP / HVN Pullback Reset"
+        sizing_label = "50–75% at AVWAP / HVN Absorption"
+        sizing_pct = 65
+        entry_action = f"LIMIT PULLBACK AT ${reset_anchor:.2f}"
+        entry_price = reset_anchor
+        stop_price = round(min(jac_avwap, post_jac_hvn) * 0.988, 2)
+    elif is_overextended:
+        playbook_key = 'PILOT_SIZE'
+        playbook_label = "🪶 Pilot Size (25–33% Runaway Markup)"
+        sizing_label = "25–33% Pilot + Add on Higher Low"
+        sizing_pct = 30
+        entry_action = "25–33% PILOT • ADD ON PAUSE / AVWAP"
+        entry_price = round(current_close, 2)
+        stop_price = round(max(ema10_val * 0.99, current_close - 1.5 * atr_safe), 2)
+    else:
+        playbook_key = 'HEALTHY_EARLY_MARKUP'
+        playbook_label = "⚡ Healthy Phase E Markup (Early)"
+        sizing_label = "100% Standard Size • Trail 10 EMA"
+        sizing_pct = 100
+        entry_action = "ACTIVE PHASE E CONTINUATION"
+        entry_price = round(current_close, 2)
+        stop_price = round(max(creek * 0.985, ema10_val * 0.99), 2)
+
+    if stop_price >= entry_price and playbook_key != 'CLIMAX_DO_NOT_CHASE':
+        stop_price = round(entry_price - 0.9 * atr_safe, 2)
+
+    if is_bearish_rejection and playbook_key != 'CLIMAX_DO_NOT_CHASE':
+        entry_action = f"WAIT (LAST BAR REJECTION) • {entry_action}"
+
+    parabolic_trim_price = round(sma20_val + 3.5 * atr_safe, 2)
+    addon_trigger = f"Break above ${mini_hi:.2f} stepping stone or 1H higher low above ${ema10_val:.2f}"
+
+    # 5. Auto-Graded 6-Point Pre-Trade Checklist
+    checklist = [
+        {
+            'id': 'confirm_phase_e',
+            'label': 'Confirmed Phase E markup (no Buying Climax or CHoCH)',
+            'passed': effort_result_status != 'BUYING_CLIMAX_RISK',
+            'detail': 'No Climax/CHoCH' if effort_result_status != 'BUYING_CLIMAX_RISK' else 'Buying Climax / CHoCH risk flagged',
+        },
+        {
+            'id': 'no_last_bar_rejection',
+            'label': 'Last candle is NOT a bearish rejection candle',
+            'passed': not is_bearish_rejection,
+            'detail': rej_detail,
+        },
+        {
+            'id': 'risk_reset',
+            'label': 'Concrete risk reset (Stepping Stone, AVWAP/HVN, or Pilot size)',
+            'passed': playbook_key != 'CLIMAX_DO_NOT_CHASE',
+            'detail': f"{playbook_label} ({sizing_label})",
+        },
+        {
+            'id': 'low_supply',
+            'label': 'Volume confirms lack of supply on pullbacks / sideways pauses',
+            'passed': (pullback_rvol <= 1.05 or vdu_3d <= 0.95 or mini_spring) and effort_result_status != 'BUYING_CLIMAX_RISK',
+            'detail': f"Pullback RVOL {pullback_rvol}x · 3D VDU {vdu_3d}x",
+        },
+        {
+            'id': 'invalidation_defined',
+            'label': 'Clear tight invalidation level defined before entry',
+            'passed': stop_price > 0 and ((entry_price - stop_price) / max(0.01, entry_price)) <= 0.085,
+            'detail': f"Invalidation ${stop_price:.2f} ({round(((entry_price - stop_price) / max(0.01, entry_price)) * 100.0, 1)}% risk)",
+        },
+        {
+            'id': 'trail_and_trim',
+            'label': 'Fast trailing stop (8/10 EMA) & parabolic trim (+3.5 ATR) set',
+            'passed': True,
+            'detail': f"Trail 8E ${ema8_val:.2f} / 10E ${ema10_val:.2f} · Trim ${parabolic_trim_price:.2f}",
+        },
+    ]
+
+    return {
+        'playbook_key': playbook_key,
+        'playbook_label': playbook_label,
+        'sizing_label': sizing_label,
+        'sizing_pct': sizing_pct,
+        'entry_action': entry_action,
+        'entry_price': round(float(entry_price), 2),
+        'stop_price': round(float(stop_price), 2),
+        'is_overextended': bool(is_overextended),
+        'ext_8_atr': ext_8_atr,
+        'ext_20_atr': ext_20_atr,
+        'ext_50_atr': ext_50_atr,
+        'ext_20_pct': ext_20_pct,
+        'ext_50_pct': ext_50_pct,
+        'ema8': round(ema8_val, 2),
+        'ema10': round(ema10_val, 2),
+        'sma20': round(sma20_val, 2),
+        'sma50': round(sma50_val, 2),
+        'sma200': round(sma200_val, 2),
+        'trail_ema8': round(ema8_val, 2),
+        'trail_ema10': round(ema10_val, 2),
+        'parabolic_trim_price': parabolic_trim_price,
+        'addon_trigger': addon_trigger,
+        'jac_date': jac_date,
+        'jac_price': jac_price,
+        'jac_avwap': jac_avwap,
+        'post_jac_hvn': post_jac_hvn,
+        'dist_jac_avwap_pct': round(((current_close - jac_avwap) / max(0.01, current_close)) * 100.0, 2),
+        'has_stepping_stone': bool(has_stepping_stone),
+        'mini_spring': bool(mini_spring),
+        'mini_range_high': mini_hi,
+        'mini_range_low': mini_lo,
+        'mini_range_atr': mini_range_atr,
+        'mini_range_start_date': mini_start_date,
+        'pullback_rvol': pullback_rvol,
+        'spread_contracting': bool(spread_contracting),
+        'effort_result_status': effort_result_status,
+        'climax_vol_stall': bool(climax_vol_stall),
+        'choch_red_bar': bool(choch_red_bar),
+        'effort_result_table': {
+            'volume': volume_status,
+            'spread': spread_status,
+            'pullbacks': pullback_status,
+        },
+        'last_candle_rejection': last_candle_rejection,
+        'checklist': checklist,
+    }
+
+
 def detect_wyckoff_setups(ticker, df):
     """
     Evaluates Wyckoff structural footprints and classifies setups with dynamic Cause metrics
@@ -623,6 +981,7 @@ def detect_wyckoff_setups(ticker, df):
     phase_letter = 'B'
     wyckoff_score = 50
     effort_result_bias = "Neutral"
+    phase_e_playbook = None
 
     # =========================================================================
     # 1. DISTRIBUTION: SOW (Sign of Weakness) Breakdown (Phase D Markdown)
@@ -711,20 +1070,59 @@ def detect_wyckoff_setups(ticker, df):
     sustained_above = (recent_6['Close'] >= creek * 0.998).sum() >= 4
     
     if is_above_creek and (trend_aligned or sustained_above) and not detected_setups:
-        confidence = 94 if (trend_aligned and up_down_vol >= 1.05) else 86
-        entry = round(current_close, 2)
-        stop_loss = round(max(creek * 0.98, current_close - 2.0 * atr), 2)
-        risk = max(0.01, entry - stop_loss)
-        target1 = round(pf_target_t1, 2)
-        target2 = round(pf_target_t2, 2)
-        rr_ratio = round((target1 - entry) / risk, 2) if risk > 0 else 3.2
-        
+        pe = compute_phase_e_overextended_playbook(df, creek=creek, ice=ice, atr=atr, current_close=current_close, sma20=sma20, sma50=sma50)
+        phase_e_playbook = pe
+        is_climax_block = pe['playbook_key'] == 'CLIMAX_DO_NOT_CHASE'
+
+        if is_climax_block:
+            confidence = 62
+            wyckoff_score = max(wyckoff_score, 62)
+            effort_result_bias = "Buying Climax / Exhaustion Risk (Do Not Chase)"
+        elif pe['playbook_key'] in ('STEPPING_STONE', 'HEALTHY_EARLY_MARKUP'):
+            confidence = 94 if (trend_aligned and up_down_vol >= 1.05) else 89
+            wyckoff_score = max(wyckoff_score, confidence)
+            effort_result_bias = (
+                "Stepping Stone Time Correction (Low Supply)"
+                if pe['playbook_key'] == 'STEPPING_STONE'
+                else "Unfolded Markup / Open Trend Expansion (Bullish)"
+            )
+        elif pe['playbook_key'] == 'AVWAP_HVN_PULLBACK':
+            confidence = 89
+            wyckoff_score = max(wyckoff_score, 89)
+            effort_result_bias = "Stretched Markup • Wait for JAC-AVWAP / HVN Reset"
+        else:
+            confidence = 84
+            wyckoff_score = max(wyckoff_score, 84)
+            effort_result_bias = "Overextended Runaway • Use 25–33% Pilot Sizing"
+
+        lcr = pe.get('last_candle_rejection') or {}
+        if lcr.get('is_rejection') and not is_climax_block:
+            confidence = min(79, max(65, confidence - 10))
+            wyckoff_score = min(79, max(65, wyckoff_score - 10))
+            effort_result_bias = f"⚠️ Last-Bar Rejection ({lcr.get('pattern', 'Upper Wick')})"
+
+        entry = pe['entry_price']
+        stop_loss = pe['stop_price']
+        risk = max(0.01, abs(entry - stop_loss))
+        target1 = round(max(pf_target_t1, entry + 2.0 * risk), 2)
+        target2 = round(max(pf_target_t2, entry + 3.5 * risk), 2)
+        rr_ratio = round((target1 - entry) / risk, 2) if risk > 0 else 2.5
+
+        pe_desc = (
+            f"Phase E markup above The Creek (${creek:.2f}) — "
+            f"+{pe['ext_20_atr']} ATR ({pe['ext_20_pct']:+.1f}%) vs 20 SMA, "
+            f"+{pe['ext_50_atr']} ATR ({pe['ext_50_pct']:+.1f}%) vs 50 SMA. "
+            f"Playbook: {pe['playbook_label']} | Sizing: {pe['sizing_label']} | "
+            f"JAC-AVWAP ${pe['jac_avwap']:.2f} (since {pe['jac_date']}) & HVN ${pe['post_jac_hvn']:.2f} | "
+            f"8/10 EMA Trail: ${pe['trail_ema8']:.2f} / ${pe['trail_ema10']:.2f}."
+        )
+
         detected_setups.append({
             'setup_key': 'phase_e_markup',
             'name': 'Phase E Markup Trend',
             'phase': 'Phase E (Unfolded Markup)',
             'phase_letter': 'E',
-            'sub_type': 'Runaway Expansion',
+            'sub_type': pe['playbook_label'],
             'direction': 'BULLISH',
             'confidence': confidence,
             'entry': entry,
@@ -736,12 +1134,10 @@ def detect_wyckoff_setups(ticker, df):
             'macro_pf_target': round(pf_target_t3, 2),
             'macro_pf_gain': pf_gain_t3,
             'risk_reward': rr_ratio,
-            'description': f"Accumulation cause has fully transitioned into Phase E markup! Stock is sustaining an active trend above The Creek (${creek:.2f}) with bullish moving average alignment. Institutional demand in open market expansion."
+            'description': pe_desc
         })
         wyckoff_phase = "Phase E (Unfolded Markup)"
         phase_letter = 'E'
-        wyckoff_score = max(wyckoff_score, 94)
-        effort_result_bias = "Unfolded Markup / Open Trend Expansion (Bullish)"
 
     # =========================================================================
     # 4. ACCUMULATION: PHASE C - Springs (Schematic #1) & LPS (Schematic #2)
@@ -1242,7 +1638,8 @@ def detect_wyckoff_setups(ticker, df):
         'wyckoff_score': wyckoff_score,
         'effort_result_bias': effort_result_bias,
         'primary_setup': primary_setup,
-        'all_setups': detected_setups
+        'all_setups': detected_setups,
+        'phase_e_playbook': phase_e_playbook,
     }
 
 def compute_wyckoff_phase_progression(wyckoff_phase, setup_key, base_bars, current_close, creek, ice, phase_letter=None, direction='BULLISH'):
@@ -1889,7 +2286,31 @@ def generate_annotated_chart_data(df, setup_result, limit_bars=260):
     # Sort markers by index to maintain chronological order
     markers.sort(key=lambda m: m['index'])
 
-    for i, row in df.iterrows():
+    pe_playbook = setup_result.get('phase_e_playbook')
+    jac_date = pe_playbook.get('jac_date') if pe_playbook else None
+    jac_avwap_arr = [None] * len(df)
+    if jac_date:
+        anchor_pos = None
+        for idx_row, (_, r_row) in enumerate(df.iterrows()):
+            r_ds = r_row['Date'].strftime('%Y-%m-%d') if hasattr(r_row['Date'], 'strftime') else str(r_row['Date'])[:10]
+            if r_ds >= jac_date:
+                anchor_pos = idx_row
+                break
+        if anchor_pos is not None:
+            cum_pv = 0.0
+            cum_v = 0.0
+            for idx_row in range(anchor_pos, len(df)):
+                r_row = df.iloc[idx_row]
+                tp = (float(r_row['High']) + float(r_row['Low']) + float(r_row['Close'])) / 3.0
+                vv = float(r_row['Volume']) if pd.notna(r_row['Volume']) else 0.0
+                cum_pv += tp * vv
+                cum_v += vv
+                jac_avwap_arr[idx_row] = round(cum_pv / cum_v, 2) if cum_v > 0 else round(tp, 2)
+
+    ema8_s = df['EMA8'] if 'EMA8' in df.columns else df['Close'].ewm(span=8, adjust=False).mean()
+    ema10_s = df['EMA10'] if 'EMA10' in df.columns else df['Close'].ewm(span=10, adjust=False).mean()
+
+    for idx_i, (_, row) in enumerate(df.iterrows()):
         d_str = row['Date'].strftime('%Y-%m-%d') if hasattr(row['Date'], 'strftime') else str(row['Date'])[:10]
         candles.append({
             'date': d_str,
@@ -1902,17 +2323,37 @@ def generate_annotated_chart_data(df, setup_result, limit_bars=260):
             'vsa_class': row.get('VSA_Class', 'Normal'),
             'weis_wave_dir': int(row.get('Weis_Wave_Dir', 1)),
             'weis_wave_vol': float(row.get('Weis_Wave_Vol', row['Volume'])),
+            'ema8': round(float(ema8_s.iloc[idx_i]), 2) if pd.notna(ema8_s.iloc[idx_i]) else None,
+            'ema10': round(float(ema10_s.iloc[idx_i]), 2) if pd.notna(ema10_s.iloc[idx_i]) else None,
+            'jac_avwap': jac_avwap_arr[idx_i],
             'creek': creek,
             'ice': ice,
             'mid': mid
         })
+
+    phase_e_overlay = None
+    if pe_playbook:
+        phase_e_overlay = {
+            'jac_date': pe_playbook.get('jac_date'),
+            'jac_avwap': pe_playbook.get('jac_avwap'),
+            'post_jac_hvn': pe_playbook.get('post_jac_hvn'),
+            'has_stepping_stone': pe_playbook.get('has_stepping_stone'),
+            'mini_range_high': pe_playbook.get('mini_range_high'),
+            'mini_range_low': pe_playbook.get('mini_range_low'),
+            'mini_range_start_date': pe_playbook.get('mini_range_start_date'),
+            'trail_ema8': pe_playbook.get('trail_ema8'),
+            'trail_ema10': pe_playbook.get('trail_ema10'),
+            'parabolic_trim_price': pe_playbook.get('parabolic_trim_price'),
+            'playbook_key': pe_playbook.get('playbook_key'),
+        }
 
     return {
         'candles': candles,
         'markers': markers,
         'creek': creek,
         'ice': ice,
-        'mid': mid
+        'mid': mid,
+        'phase_e_overlay': phase_e_overlay,
     }
 
 def get_qualified_us_universe(min_mcap_usd=MIN_MARKET_CAP_USD, min_avg_vol=MIN_AVG_DAILY_VOL):
@@ -2118,6 +2559,11 @@ def run_wyckoff_screener(
     phase_c_count = 0
     phase_d_count = 0
     phase_e_count = 0
+    phase_e_stepping_stone = 0
+    phase_e_avwap_pullback = 0
+    phase_e_pilot_size = 0
+    phase_e_climax_risk = 0
+    phase_e_rejection_count = 0
     total_acc = 0
     total_dist = 0
 
@@ -2172,6 +2618,18 @@ def run_wyckoff_screener(
             elif ph_letter == 'E':
                 phase_e_count += 1
                 total_acc += 1
+                pe_pb = res.get('phase_e_playbook') or {}
+                pe_k = pe_pb.get('playbook_key')
+                if pe_k == 'STEPPING_STONE':
+                    phase_e_stepping_stone += 1
+                elif pe_k == 'AVWAP_HVN_PULLBACK':
+                    phase_e_avwap_pullback += 1
+                elif pe_k == 'PILOT_SIZE':
+                    phase_e_pilot_size += 1
+                elif pe_k == 'CLIMAX_DO_NOT_CHASE':
+                    phase_e_climax_risk += 1
+                if (pe_pb.get('last_candle_rejection') or {}).get('is_rejection'):
+                    phase_e_rejection_count += 1
             else:
                 phase_b_count += 1
                 if res['wyckoff_score'] >= 55:
@@ -2237,7 +2695,12 @@ def run_wyckoff_screener(
             'phase_b_count': phase_b_count,
             'phase_c_count': phase_c_count,
             'phase_d_count': phase_d_count,
-            'phase_e_count': phase_e_count
+            'phase_e_count': phase_e_count,
+            'phase_e_stepping_stone': phase_e_stepping_stone,
+            'phase_e_avwap_pullback': phase_e_avwap_pullback,
+            'phase_e_pilot_size': phase_e_pilot_size,
+            'phase_e_climax_risk': phase_e_climax_risk,
+            'phase_e_rejection_count': phase_e_rejection_count,
         },
         'stocks': results
     }

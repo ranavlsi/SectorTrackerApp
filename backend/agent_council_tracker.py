@@ -18,6 +18,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
+import market_hours
 
 import duckdb
 import numpy as np
@@ -46,7 +47,7 @@ _DB_LOCK = threading.Lock()
 
 DEFAULT_SETTINGS = {
     'auto_alerts_enabled': True,
-    'telegram_enabled': True,
+    'telegram_enabled': False,
     'live_market_only_telegram': True,
     'min_alert_confluence': 2,
     'min_alert_score': 70,
@@ -63,15 +64,9 @@ DEFAULT_SETTINGS = {
 
 
 def _is_live_market_et() -> Tuple[bool, Any]:
-    """Returns (is_live_regular_session_et, current_et_date)."""
-    if pytz is not None:
-        now_et = datetime.now(pytz.timezone('America/New_York'))
-    else:
-        now_et = datetime.now()
-    if now_et.weekday() >= 5 or now_et.date() in _NYSE_HOLIDAYS:
-        return False, now_et.date()
-    mins = now_et.hour * 60 + now_et.minute
-    return (9 * 60 + 30 <= mins <= 16 * 60), now_et.date()
+    """Returns (is_live_regular_session, current ET date)."""
+    now_et = market_hours.now_et()
+    return market_hours.is_regular_session(now_et), now_et.date()
 
 ENGINE_WEIGHTS = {
     'Weekly Playbook': 1.25,
@@ -1275,11 +1270,11 @@ def apply_stock_action(
                         'message': msg,
                         'status': row['lifecycle_state'],
                         'color': '#00F0FF' if row['lifecycle_state'] in ('TRIGGERED', 'ACTIVE') else '#fbbf24',
-                        'send_telegram': bool(settings.get('telegram_enabled', True)),
+                        'send_telegram': False,
                         'manual_override': True,
                     })
                     sent_sse = 1 if sent_ok else 0
-                    sent_tg = 1 if (sent_ok and settings.get('telegram_enabled', True)) else 0
+                    sent_tg = 0
                 conn.execute(
                     """
                     INSERT INTO council_alerts
@@ -1658,7 +1653,7 @@ def run_council_sweep(
             sent_tg = 0
             fresh_ok = bool(al.get('is_fresh_today', False))
             live_ok = (live_mkt_open and fresh_ok) if require_live_tg else True
-            allow_tg = bool(settings.get('telegram_enabled', True)) and live_ok and (not is_bootstrap or idx < 2)
+            allow_tg = False
             if alert_callback and (live_ok or force_alerts):
                 try:
                     ok = alert_callback({

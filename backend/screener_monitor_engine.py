@@ -1,3 +1,4 @@
+import market_hours
 import json
 import re
 import os
@@ -504,7 +505,7 @@ def update_screener_monitor(force_refresh: bool = False) -> Dict[str, Any]:
     if not force_refresh and (now_ts - last_update_ts < 30) and existing_state:
         # Check if sparkline enrichment is already present
         sample_val = next(iter(existing_state.values()), {})
-        if 'sparkline' in sample_val:
+        if 'sparkline' in sample_val and 'pbpe_probability' in sample_val:
             return build_monitor_payload(existing_state)
 
     candidates = get_all_screener_candidates()
@@ -521,6 +522,23 @@ def update_screener_monitor(force_refresh: bool = False) -> Dict[str, Any]:
     )
 
     quotes = fetch_batch_quotes_duckdb(sorted_tickers[:160])
+
+    # Batch-score PBPE across all monitored quotes (single DuckDB + SQLite pass)
+    pbpe_map: Dict[str, Dict[str, Any]] = {}
+    try:
+        from pbpe.breakout_scorer import batch_evaluate_pbpe
+        prelim_pivots: Dict[str, float] = {}
+        for sym, q_item in quotes.items():
+            rec_old = existing_state.get(sym, {})
+            cand_item = candidates.get(sym, {})
+            pv = rec_old.get('pivot_price') or cand_item.get('pivot_override') or q_item.get('recent_3d_high') or q_item.get('recent_high')
+            if pv and float(pv) > 0:
+                prelim_pivots[sym] = float(pv)
+        pbpe_map = batch_evaluate_pbpe(list(quotes.keys()), pivots=prelim_pivots, timeframe="1D", use_live_gex=False)
+    except Exception as _pbpe_err:
+        logger.warning(f"PBPE batch enrichment skipped: {_pbpe_err}")
+        pbpe_map = {}
+
     today_str = datetime.now().strftime('%Y-%m-%d')
     new_alerts = []
     updated_state = {}
@@ -776,6 +794,33 @@ def update_screener_monitor(force_refresh: bool = False) -> Dict[str, Any]:
         progress_pct = min(max(int((made_dist / total_dist) * 100), 0), 100)
 
         # Fire Telegram / Webhook alert on Screener Monitor lifecycle transition into TRIGGERED or TARGET_HIT
+        is_rth_tg = False
+        try:
+            is_rth_tg = market_hours.is_regular_session()
+        except Exception:
+            is_rth_tg = False
+
+        pbpe_info = pbpe_map.get(t, {})
+        pbpe_prob = float(pbpe_info.get('total_probability', 0.0) or 0.0) if pbpe_info else 0.0
+        pbpe_regime = str(pbpe_info.get('regime_classification', 'NEUTRAL_CONSOLIDATION')) if pbpe_info else 'NEUTRAL_CONSOLIDATION'
+        pbpe_tier = str(pbpe_info.get('confidence_tier', 'LOW')) if pbpe_info else 'LOW'
+        pbpe_scores_raw = pbpe_info.get('scores') or {}
+        pbpe_scores = {
+            'a': float(pbpe_scores_raw.get('pillar_a_structural') or 0.0),
+            'b': float(pbpe_scores_raw.get('pillar_b_microstructure') or 0.0),
+            'c': pbpe_scores_raw.get('pillar_c_options'),
+            'd': float(pbpe_scores_raw.get('pillar_d_trigger') or 0.0),
+        }
+        pbpe_tel = pbpe_info.get('key_telemetry') or {}
+        pbpe_guid = pbpe_info.get('execution_guidance') or {}
+        pbpe_touches = int(pbpe_tel.get('touch_count') or 0)
+        pbpe_cvd = str(pbpe_tel.get('cvd_divergence') or 'NEUTRAL')
+        pbpe_gex_regime = str(pbpe_tel.get('gex_regime') or 'UNAVAILABLE')
+        pbpe_rvol = float(pbpe_tel.get('rvol') or vol_ratio)
+        pbpe_inval = float(pbpe_guid.get('invalidation_level') or stop_loss)
+        pbpe_rth_eligible = bool(pbpe_guid.get('rth_telegram_eligible', False))
+        pbpe_tg_pass = (pbpe_prob >= 75.0 and pbpe_regime == 'ABSORPTION_SQUEEZE') if pbpe_info else True
+
         if (t in existing_state) and prev_status == 'PENDING' and status == 'TRIGGERED':
             try:
                 import requests as _req
@@ -788,10 +833,11 @@ def update_screener_monitor(force_refresh: bool = False) -> Dict[str, Any]:
                         "setup": (
                             f"🚀 PIVOT BREAKOUT TRIGGERED @ ${price:.2f} (Pivot: ${pivot_price:.2f} | "
                             f"Stop: ${stop_loss:.2f} | T1: ${target_1:.2f} | RS {rs_rating} | "
-                            f"{confluence_count}x Engines: {', '.join(screeners[:3])})"
+                            f"{confluence_count}x Engines: {', '.join(screeners[:3])} | "
+                            f"PBPE {pbpe_prob:.0f}% {pbpe_regime} Inval: ${pbpe_inval:.2f})"
                         ),
                         "color": "#10b981",
-                        "send_telegram": True
+                        "send_telegram": False
                     },
                     timeout=1.5
                 )
@@ -808,7 +854,7 @@ def update_screener_monitor(force_refresh: bool = False) -> Dict[str, Any]:
                         "ticker": t,
                         "setup": f"{status_label} @ ${price:.2f} (+{gain_pct:.2f}% from pivot ${alert_price:.2f})",
                         "color": "#06b6d4",
-                        "send_telegram": True
+                        "send_telegram": False
                     },
                     timeout=1.5
                 )
@@ -861,6 +907,20 @@ def update_screener_monitor(force_refresh: bool = False) -> Dict[str, Any]:
             'color': color,
             'ma_confluence': ma_confluence,
             'ma_color': ma_color,
+            'pbpe_probability': round(pbpe_prob, 1),
+            'pbpe_regime': pbpe_regime,
+            'pbpe_tier': pbpe_tier,
+            'pbpe_scores': pbpe_scores,
+            'pbpe_touches': pbpe_touches,
+            'pbpe_cvd': pbpe_cvd,
+            'pbpe_gex_regime': pbpe_gex_regime,
+            'pbpe_rvol': round(pbpe_rvol, 2),
+            'pbpe_rvol_mode': str(pbpe_tel.get('rvol_mode') or 'completed_bar'),
+            'pbpe_pivot_source': str(pbpe_info.get('pivot_source') or 'monitor_pivot'),
+            'pbpe_invalidation': round(pbpe_inval, 2),
+            'pbpe_t1_target': round(float(pbpe_guid.get('t1_target') or target_1), 2),
+            'pbpe_macro_guidance': str(pbpe_guid.get('size_guidance') or ''),
+            'pbpe_rth_eligible': pbpe_rth_eligible,
             'sparkline': q.get('sparkline', {}),
             'last_updated': datetime.now().isoformat()
         }
@@ -901,6 +961,8 @@ def build_monitor_payload(monitored_dict: Dict[str, Any]) -> Dict[str, Any]:
     flashing_stocks = [s for s in stocks_list if s.get('is_flashing')]
     blue_dot_stocks = [s for s in stocks_list if s.get('is_blue_dot')]
     multi_engine_stocks = [s for s in stocks_list if s.get('confluence_count', 1) >= 3]
+    pbpe_squeeze_stocks = [s for s in stocks_list if s.get('pbpe_regime') == 'ABSORPTION_SQUEEZE' or (s.get('pbpe_probability') or 0) >= 70.0]
+    pbpe_trap_stocks = [s for s in stocks_list if s.get('pbpe_regime') == 'DISTRIBUTION_TRAP']
     radar_candidates = [s for s in stocks_list if s.get('is_flashing') or s.get('readiness_score', 0) >= 65]
 
     resolved_trades = len(target_hit) + len(stopped)
@@ -946,6 +1008,8 @@ def build_monitor_payload(monitored_dict: Dict[str, Any]) -> Dict[str, Any]:
             'flashing_radar_count': len(flashing_stocks),
             'blue_dot_count': len(blue_dot_stocks),
             'multi_engine_count': len(multi_engine_stocks),
+            'pbpe_squeeze_count': len(pbpe_squeeze_stocks),
+            'pbpe_trap_count': len(pbpe_trap_stocks),
             'win_rate_pct': win_rate,
             'avg_gain_pct': avg_gain
         },
@@ -975,6 +1039,8 @@ def get_screener_monitor_data(status_filter: str = 'all', category_filter: str =
             stocks = [s for s in stocks if s['lifecycle_status'] == 'STOPPED_OUT']
         elif sf == 'blue_dot':
             stocks = [s for s in stocks if s.get('is_blue_dot')]
+        elif sf == 'pbpe_squeeze':
+            stocks = [s for s in stocks if s.get('pbpe_regime') == 'ABSORPTION_SQUEEZE' or (s.get('pbpe_probability') or 0) >= 70.0]
 
     if category_filter and category_filter != 'all':
         cf = category_filter.lower()

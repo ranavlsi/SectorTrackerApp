@@ -6,9 +6,24 @@ import xml.etree.ElementTree as ET
 import os
 import sys
 import math
+import time
+import hashlib
 import sqlite3
 from datetime import datetime
 from typing import Dict, Any, List
+import market_hours
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None
+try:
+    import pytz
+except ImportError:
+    pytz = None
+try:
+    import holidays
+except ImportError:
+    holidays = None
 
 try:
     import yfinance as yf
@@ -221,7 +236,70 @@ def fetch_unusual_options(ticker: str, spot_price: float = 100.0) -> list:
     return sorted(unusual_options, key=lambda x: x['vol'], reverse=True)[:10]
 
 
-def broadcast_telegram_alert(ticker: str, synthesis: str):
+_TG_DEDUP_CACHE: Dict[str, float] = {}
+_TG_DEDUP_COOLDOWN_SEC = 3600.0
+
+
+def _now_et() -> datetime:
+    if ZoneInfo is not None:
+        return datetime.now(ZoneInfo("America/New_York"))
+    if pytz is not None:
+        return datetime.now(pytz.timezone("America/New_York"))
+    return datetime.now()
+
+
+def _is_nyse_regular_market_open(now_dt: datetime = None) -> bool:
+    """Strictly True only during regular NYSE hours: 08:30 <= t < 15:00 America/Chicago."""
+    try:
+        return market_hours.is_regular_session(now_dt)
+    except Exception:
+        now_et = now_dt if now_dt is not None else _now_et()
+        if now_et.weekday() >= 5:
+            return False
+        if holidays is not None:
+            try:
+                if now_et.date() in holidays.NYSE():
+                    return False
+            except Exception:
+                pass
+        mins = now_et.hour * 60 + now_et.minute
+        return (9 * 60 + 30) <= mins < (16 * 60)
+
+
+_ALLOWED_DIRECT_TG_CATEGORIES = {
+    "INTRADAY_RADAR",
+    "MORNING_BRIEFING",
+    "PREMARKET",
+    "MACRO",
+    "MACRO_DATA",
+    "FINANCE_NEWS",
+}
+
+
+def broadcast_telegram_alert(
+    ticker: str,
+    synthesis: str,
+    allow_after_hours: bool = False,
+    category: str = "",
+) -> bool:
+    """Strictly allow only Intraday Radar, Morning Briefing, Premarket, Macro Data, or Finance News."""
+    cat_key = str(category or "").upper().strip()
+    tkr_key = str(ticker or "").upper().strip()
+    if cat_key not in _ALLOWED_DIRECT_TG_CATEGORIES and tkr_key not in _ALLOWED_DIRECT_TG_CATEGORIES:
+        logger.info(f"[TELEGRAM GATE] Blocked disallowed category/ticker '{category or ticker}' from Telegram.")
+        return False
+
+    if not allow_after_hours and not _is_nyse_regular_market_open():
+        logger.info(f"[TELEGRAM GATE] Suppressed off-hours alert for {ticker}")
+        return False
+
+    dedup_key = f"{str(ticker).upper().strip()}:{hashlib.sha1(str(synthesis).encode('utf-8')).hexdigest()[:12]}"
+    now_ts = time.time()
+    last_ts = _TG_DEDUP_CACHE.get(dedup_key)
+    if last_ts is not None and (now_ts - last_ts) < _TG_DEDUP_COOLDOWN_SEC:
+        logger.info(f"[TELEGRAM GATE] Suppressed duplicate alert within cooldown for {ticker}")
+        return False
+
     message = f"🚨 AI AGENT ALERT: {ticker} 🚨\n\n{synthesis}"
     if TELEGRAM_BOT_TOKEN != "YOUR_TELEGRAM_BOT_TOKEN":
         try:
@@ -230,8 +308,11 @@ def broadcast_telegram_alert(ticker: str, synthesis: str):
             req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
             with urllib.request.urlopen(req, timeout=2.5):
                 pass
+            _TG_DEDUP_CACHE[dedup_key] = now_ts
+            return True
         except Exception as e:
             logger.error(f"Failed to send Telegram alert: {e}")
+    return False
 
 
 # ==============================================================================

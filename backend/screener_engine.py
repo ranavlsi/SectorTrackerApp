@@ -1262,32 +1262,7 @@ def run_screener(custom_universe=None):
     except Exception as enrich_err:
         print(f"Warning: expert_screener_enricher skipped: {enrich_err}")
     
-    # Send Telegram Alert with top picks
-    try:
-        import sys
-        sys.path.append('/Users/amitkumar/Desktop/SectorTrackerApp/backend')
-        from agents_engine import broadcast_telegram_alert
-        
-        msg = f"🟢 **MASTER SCREENER COMPLETE** 🟢\n\n"
-        
-        has_alerts = False
-        if results.get("darvas_strong") or results.get("darvas_about_to"):
-            msg += f"📦 **Darvas Setups:**\n" + "\n".join([f"• {r['ticker']}: {r['metric']}" for r in (results.get("darvas_strong", []) + results.get("darvas_about_to", []))[:5]]) + "\n\n"
-            has_alerts = True
-            
-        if results.get("hve_consolidation"):
-            msg += f"💥 **Post-HVE Consolidations:**\n" + "\n".join([f"• {r['ticker']}: {r['metric']}" for r in results["hve_consolidation"][:5]]) + "\n\n"
-            has_alerts = True
-            
-        if results.get("medium_base_breakout"):
-            msg += f"🏗️ **Medium Base Coils:**\n" + "\n".join([f"• {r['ticker']}: {r['metric']}" for r in results["medium_base_breakout"][:5]]) + "\n\n"
-            has_alerts = True
-            
-        if has_alerts:
-            broadcast_telegram_alert("MASTER_SCAN", msg)
-    except Exception as e:
-        print(f"Failed to send telegram alert: {e}")
-        
+    # Telegram disabled per policy (only Intraday Radar, Morning Briefing, Premarket, Macro & Finance News)
     return results
 
 if __name__ == "__main__":

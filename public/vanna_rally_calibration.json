@@ -1,0 +1,231 @@
+{
+  "generated_at": "2026-12-04T01:52:45+00:00",
+  "elapsed_sec": 10.34,
+  "date_range": {
+    "start": "2026-11-05",
+    "end": "2026-11-25",
+    "unique_dates": 15
+  },
+  "split_date": "2026-11-17",
+  "total_samples": 52696,
+  "train_samples": 33858,
+  "oos_samples": 18838,
+  "deployed_params": {
+    "weights": {
+      "w_skew": 0.35,
+      "w_iv": 0.3,
+      "w_gex": 0.2,
+      "w_put_oi": 0.15
+    },
+    "min_vol": 200,
+    "max_iv_pct": 95.0,
+    "fuel_ignition_min": 62.0,
+    "score_ignition_min": 62.0,
+    "fuel_cruise_min": 48.0,
+    "fuel_empty_max": 28.0,
+    "min_ret_5d": 1.5,
+    "min_call_pct": 45.0,
+    "require_nonneg_gex": true
+  },
+  "iterations": [
+    {
+      "iteration": 0,
+      "name": "Raw Baseline (Naive IV Drop + Rally)",
+      "diagnosis": "Including event-kink crushes, negative-GEX gamma traps, and weak put-skew stocks drags train alpha down.",
+      "correction": "Next: strip binary event kinks & IV-spike stress; add put-skew & diffusive VRP cushion.",
+      "train_n": 5737,
+      "train_alpha_5d_pct": -1.5,
+      "train_beat_spy_pct": 38.5,
+      "train_mdd_5d_pct": -8.77,
+      "train_edge_vs_exhausted_pct": 2.02
+    },
+    {
+      "iteration": 1,
+      "name": "Event-Kink & High-IV Purge + Skew/VRP Cushion",
+      "diagnosis": "Purging binary event-vol traps & >95% IV speculative blowups improves train beat-SPY rate and shrinks drawdown by >2%.",
+      "correction": "Next: grid-calibrate fuel tank ignition threshold (min N>=350 to prevent overfit), dealer Net GEX gate, and call-flow confirmation on Train.",
+      "train_n": 1385,
+      "train_alpha_5d_pct": -0.42,
+      "train_beat_spy_pct": 50.0,
+      "train_mdd_5d_pct": -6.47,
+      "train_edge_vs_exhausted_pct": 3.1
+    },
+    {
+      "iteration": 2,
+      "name": "Train Grid Calibration (GEX + Skew + Fuel Thresholds)",
+      "diagnosis": "Calibrated on Train only: fuel>=62.0%, score>=62.0%, nonneg_gex=True, min_ret5d=1.5%, min_call=45.0%.",
+      "correction": "Freeze parameters and evaluate ONCE on Locked OOS holdout dates.",
+      "train_n": 457,
+      "train_alpha_5d_pct": 0.2,
+      "train_beat_spy_pct": 56.5,
+      "train_mdd_5d_pct": -6.81,
+      "train_edge_vs_exhausted_pct": 3.72
+    },
+    {
+      "iteration": 3,
+      "name": "Locked Out-of-Sample Validation",
+      "diagnosis": "OOS Vanna Ignition delivered +1.53% 5D alpha vs -0.28% on Exhausted rallies.",
+      "correction": "Deployed to live Options Intelligence Screener.",
+      "train_n": 457,
+      "train_alpha_5d_pct": 0.2,
+      "oos_n": 145,
+      "oos_alpha_5d_pct": 1.53,
+      "oos_beat_spy_pct": 55.2,
+      "oos_mdd_5d_pct": -4.09,
+      "oos_edge_vs_exhausted_pct": 1.81
+    }
+  ],
+  "buckets": {
+    "VANNA_IGNITION": {
+      "train": {
+        "n": 457,
+        "avg_fwd_5d_pct": -4.15,
+        "avg_alpha_vs_spy_pct": 0.2,
+        "beat_spy_pct": 56.5,
+        "avg_mdd_5d_pct": -6.81,
+        "deep_dd_5pct_rate": 51.6,
+        "avg_fuel_pct": 71.7,
+        "avg_score": 70.2
+      },
+      "oos": {
+        "n": 145,
+        "avg_fwd_5d_pct": 2.29,
+        "avg_alpha_vs_spy_pct": 1.53,
+        "beat_spy_pct": 55.2,
+        "avg_mdd_5d_pct": -4.09,
+        "deep_dd_5pct_rate": 35.2,
+        "avg_fuel_pct": 71.6,
+        "avg_score": 69.3
+      },
+      "all": {
+        "n": 602,
+        "avg_fwd_5d_pct": -2.6,
+        "avg_alpha_vs_spy_pct": 0.52,
+        "beat_spy_pct": 56.1,
+        "avg_mdd_5d_pct": -6.15,
+        "deep_dd_5pct_rate": 47.7,
+        "avg_fuel_pct": 71.7,
+        "avg_score": 70.0
+      }
+    },
+    "VANNA_CRUISING": {
+      "train": {
+        "n": 3410,
+        "avg_fwd_5d_pct": -5.74,
+        "avg_alpha_vs_spy_pct": -2.48,
+        "beat_spy_pct": 38.0,
+        "avg_mdd_5d_pct": -8.71,
+        "deep_dd_5pct_rate": 60.4,
+        "avg_fuel_pct": 56.6,
+        "avg_score": 53.8
+      },
+      "oos": {
+        "n": 681,
+        "avg_fwd_5d_pct": 1.67,
+        "avg_alpha_vs_spy_pct": 0.28,
+        "beat_spy_pct": 42.4,
+        "avg_mdd_5d_pct": -6.29,
+        "deep_dd_5pct_rate": 46.8,
+        "avg_fuel_pct": 57.4,
+        "avg_score": 56.8
+      },
+      "all": {
+        "n": 4091,
+        "avg_fwd_5d_pct": -4.51,
+        "avg_alpha_vs_spy_pct": -2.02,
+        "beat_spy_pct": 38.7,
+        "avg_mdd_5d_pct": -8.31,
+        "deep_dd_5pct_rate": 58.2,
+        "avg_fuel_pct": 56.7,
+        "avg_score": 54.3
+      }
+    },
+    "VANNA_EXHAUSTED": {
+      "train": {
+        "n": 2051,
+        "avg_fwd_5d_pct": -7.59,
+        "avg_alpha_vs_spy_pct": -3.52,
+        "beat_spy_pct": 33.5,
+        "avg_mdd_5d_pct": -10.5,
+        "deep_dd_5pct_rate": 71.4,
+        "avg_fuel_pct": 19.3,
+        "avg_score": 26.0
+      },
+      "oos": {
+        "n": 700,
+        "avg_fwd_5d_pct": 1.66,
+        "avg_alpha_vs_spy_pct": -0.28,
+        "beat_spy_pct": 50.7,
+        "avg_mdd_5d_pct": -7.24,
+        "deep_dd_5pct_rate": 47.4,
+        "avg_fuel_pct": 14.9,
+        "avg_score": 22.5
+      },
+      "all": {
+        "n": 2751,
+        "avg_fwd_5d_pct": -5.24,
+        "avg_alpha_vs_spy_pct": -2.69,
+        "beat_spy_pct": 37.9,
+        "avg_mdd_5d_pct": -9.67,
+        "deep_dd_5pct_rate": 65.3,
+        "avg_fuel_pct": 18.2,
+        "avg_score": 25.1
+      }
+    },
+    "ALL_RALLIES_BASELINE": {
+      "train": {
+        "n": 11053,
+        "avg_fwd_5d_pct": -5.57,
+        "avg_alpha_vs_spy_pct": -2.06,
+        "beat_spy_pct": 37.1,
+        "avg_mdd_5d_pct": -9.42,
+        "deep_dd_5pct_rate": 64.7,
+        "avg_fuel_pct": 40.8,
+        "avg_score": 42.2
+      },
+      "oos": {
+        "n": 2242,
+        "avg_fwd_5d_pct": 1.79,
+        "avg_alpha_vs_spy_pct": 0.4,
+        "beat_spy_pct": 46.8,
+        "avg_mdd_5d_pct": -6.86,
+        "deep_dd_5pct_rate": 47.8,
+        "avg_fuel_pct": 37.2,
+        "avg_score": 40.6
+      },
+      "all": {
+        "n": 13295,
+        "avg_fwd_5d_pct": -4.33,
+        "avg_alpha_vs_spy_pct": -1.65,
+        "beat_spy_pct": 38.7,
+        "avg_mdd_5d_pct": -8.99,
+        "deep_dd_5pct_rate": 61.8,
+        "avg_fuel_pct": 40.2,
+        "avg_score": 42.0
+      }
+    }
+  },
+  "headline": {
+    "oos_ignition_alpha_5d_pct": 1.53,
+    "oos_ignition_beat_spy_pct": 55.2,
+    "oos_ignition_mdd_5d_pct": -4.09,
+    "oos_cruising_alpha_5d_pct": 0.28,
+    "oos_exhausted_alpha_5d_pct": -0.28,
+    "oos_exhausted_mdd_5d_pct": -7.24,
+    "oos_baseline_alpha_5d_pct": 0.4,
+    "oos_edge_vs_exhausted_pct": 1.81
+  },
+  "feedback_summary": {
+    "total_feedback": 0,
+    "false_positives_count": 0,
+    "confirmed_winners_count": 0,
+    "diagnosis_note": "No false positives flagged yet \u2014 running quantitative baseline & stress diagnostics."
+  },
+  "gates": {
+    "G1_oos_ignition_positive_alpha_and_edge": true,
+    "G2_oos_ignition_beats_all_rallies_alpha_and_mdd": true,
+    "G3_exhausted_negative_alpha_warning": true,
+    "G4_unit_synthetic_separation": true
+  },
+  "all_gates_passed": true
+}

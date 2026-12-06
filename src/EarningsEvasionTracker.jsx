@@ -3,7 +3,7 @@ import {
   Loader2, Calendar, Target, Crosshair, BarChart2, Search,
   Activity, TrendingUp, Zap, Sparkles, CheckCircle,
   ArrowUpRight, ArrowDownRight, Compass, Sun, Snowflake,
-  Shield, Layers, Flame, ExternalLink, Award, Filter
+  Shield, Layers, Flame, ExternalLink, Award, Filter, RefreshCw
 } from 'lucide-react';
 
 /**
@@ -150,6 +150,21 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
   const [searchLoading, setSearchLoading] = useState(false);
   const [activeFilter, setActiveFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('PEDP');
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const applyRadarPayload = (payload) => {
+    const items = Array.isArray(payload) ? payload : (Array.isArray(payload?.items) ? payload.items : []);
+    if (items.length > 0) {
+      setData(items);
+      const initSym = (initialTicker || ticker || '').toUpperCase();
+      const hasInit = initSym && items.some(item => item.ticker === initSym);
+      setSelectedTicker(hasInit ? initSym : items[0].ticker);
+    }
+    if (payload?.last_updated) {
+      setLastUpdated(payload.last_updated);
+    }
+  };
 
   useEffect(() => {
     const target = (initialTicker || ticker || '').toUpperCase();
@@ -159,26 +174,41 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
   }, [initialTicker, ticker]);
 
   useEffect(() => {
-    fetch('/earnings_data.json?t=' + new Date().getTime())
-      .then(res => res.json())
-      .then(d => {
-        if (Array.isArray(d) && d.length > 0) {
-          setData(d);
-          const initSym = (initialTicker || ticker || '').toUpperCase();
-          const hasInit = initSym && d.some(item => item.ticker === initSym);
-          if (hasInit) {
-            setSelectedTicker(initSym);
-          } else {
-            setSelectedTicker(d[0].ticker);
-          }
-        }
+    fetch('/api/earnings_radar')
+      .then(res => (res.ok ? res.json() : fetch('/earnings_data.json?t=' + Date.now()).then(r => r.json())))
+      .then(payload => {
+        applyRadarPayload(payload);
         setLoading(false);
       })
-      .catch(e => {
-        console.error("Failed to load earnings data", e);
-        setLoading(false);
+      .catch(() => {
+        fetch('/earnings_data.json?t=' + Date.now())
+          .then(r => r.json())
+          .then(d => {
+            applyRadarPayload(d);
+            setLoading(false);
+          })
+          .catch(e => {
+            console.error("Failed to load earnings data", e);
+            setLoading(false);
+          });
       });
   }, []);
+
+  const handleLiveRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const res = await fetch('/api/earnings_radar?refresh=1', { method: 'POST' });
+      if (res.ok) {
+        const payload = await res.json();
+        applyRadarPayload(payload);
+      }
+    } catch (err) {
+      console.error("Failed to refresh earnings radar:", err);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleSearch = async (e) => {
     e.preventDefault();
@@ -214,6 +244,10 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
     let list = [...data];
     if (activeFilter === 'A_PLUS') {
       list = list.filter(s => (s.ai_intelligence?.pedp_score || 0) >= 75);
+    } else if (activeFilter === 'NEXT_7D') {
+      list = list.filter(s => typeof s.days_to_earnings === 'number' && s.days_to_earnings >= 0 && s.days_to_earnings <= 7);
+    } else if (activeFilter === 'SCANNER') {
+      list = list.filter(s => (s.scanner_hits?.length || 0) > 0 || (s.rs_and_confluence?.confluence_count || 0) >= 2);
     } else if (activeFilter === 'COILED') {
       list = list.filter(s => s.pre_earnings_30d?.runup_state === 'COILED_ACCUMULATION');
     } else if (activeFilter === 'CHEAP_IV') {
@@ -234,6 +268,12 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
     }
 
     list.sort((a, b) => {
+      if (sortBy === 'DATE_ASC') {
+        const da = typeof a.days_to_earnings === 'number' ? a.days_to_earnings : 999;
+        const db = typeof b.days_to_earnings === 'number' ? b.days_to_earnings : 999;
+        if (da !== db) return da - db;
+        return (b.ai_intelligence?.pedp_score || 50) - (a.ai_intelligence?.pedp_score || 50);
+      }
       if (sortBy === 'IMPLIED_MOVE') {
         return (b.volatility_crush_intel?.implied_move_pct || b.options_data?.implied_move_pct || 0) -
                (a.volatility_crush_intel?.implied_move_pct || a.options_data?.implied_move_pct || 0);
@@ -422,6 +462,8 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.75rem' }}>
           {[
             { id: 'ALL', label: `All (${data.length})` },
+            { id: 'NEXT_7D', label: '📅 Next 7D' },
+            { id: 'SCANNER', label: '🎯 Scanner Hits' },
             { id: 'A_PLUS', label: '🔥 A+ PEAD' },
             { id: 'COILED', label: '⚡ Coiled 30D' },
             { id: 'CHEAP_IV', label: '💎 Cheap IV' },
@@ -450,29 +492,62 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
           })}
         </div>
 
-        {/* Radar Header + Sort Selector */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
-          <h4 style={{ margin: 0, color: '#60a5fa', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.86rem' }}>
-            <Calendar size={14} /> AI Earnings Radar ({filteredAndSortedList.length})
+        {/* Radar Header + Live Scan + Sort Selector */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem', gap: '0.35rem' }}>
+          <h4 style={{ margin: 0, color: '#60a5fa', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.84rem' }}>
+            <Calendar size={14} /> 21D Radar ({filteredAndSortedList.length})
           </h4>
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value)}
-            style={{
-              background: 'rgba(2, 6, 23, 0.7)',
-              color: '#cbd5e1',
-              border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: '5px',
-              padding: '0.2rem 0.4rem',
-              fontSize: '0.7rem'
-            }}
-          >
-            <option value="PEDP">Sort: PEDP Score</option>
-            <option value="IMPLIED_MOVE">Sort: Implied ±%</option>
-            <option value="ALPHA_30D">Sort: 30D Alpha</option>
-            <option value="RS">Sort: RS Rating</option>
-          </select>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <button
+              type="button"
+              data-testid="earnings-refresh-btn"
+              onClick={handleLiveRefresh}
+              disabled={refreshing}
+              title={lastUpdated ? `Last synced ${lastUpdated}. Click to re-scan upcoming earnings calendar.` : 'Re-scan live upcoming earnings calendar'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.25rem',
+                padding: '0.2rem 0.45rem',
+                fontSize: '0.68rem',
+                fontWeight: 700,
+                borderRadius: '5px',
+                border: '1px solid rgba(56, 189, 248, 0.4)',
+                background: refreshing ? 'rgba(56, 189, 248, 0.2)' : 'rgba(56, 189, 248, 0.1)',
+                color: '#38bdf8',
+                cursor: refreshing ? 'wait' : 'pointer',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              <RefreshCw size={11} className={refreshing ? 'spin' : ''} />
+              {refreshing ? 'Scanning...' : 'Live Scan'}
+            </button>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              style={{
+                background: 'rgba(2, 6, 23, 0.7)',
+                color: '#cbd5e1',
+                border: '1px solid rgba(255,255,255,0.12)',
+                borderRadius: '5px',
+                padding: '0.2rem 0.35rem',
+                fontSize: '0.68rem'
+              }}
+            >
+              <option value="PEDP">Sort: PEDP Score</option>
+              <option value="DATE_ASC">Sort: Soonest Date</option>
+              <option value="IMPLIED_MOVE">Sort: Implied ±%</option>
+              <option value="ALPHA_30D">Sort: 30D Alpha</option>
+              <option value="RS">Sort: RS Rating</option>
+            </select>
+          </div>
         </div>
+        {lastUpdated && (
+          <div style={{ fontSize: '0.64rem', color: '#64748b', marginBottom: '0.55rem', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Synced {lastUpdated.slice(5, 16)}</span>
+            <span>Nasdaq 21D + Scanners</span>
+          </div>
+        )}
 
         {/* Watchlist Items */}
         <div style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.45rem', paddingRight: '0.25rem' }}>
@@ -501,52 +576,77 @@ const EarningsDashboard = ({ initialTicker, ticker, onSelectTicker, onOpenFundam
                   transition: 'all 0.15s ease'
                 }}
               >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                    <strong style={{ color: 'white', fontSize: '0.92rem' }}>{stock.ticker}</strong>
-                    <span style={{ fontSize: '0.76rem', color: '#cbd5e1', fontFamily: 'monospace' }}>${stock.current_price}</span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                    <strong style={{ color: 'white', fontSize: '0.9rem' }}>{stock.ticker}</strong>
+                    <span style={{ fontSize: '0.74rem', color: '#cbd5e1', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>${stock.current_price}</span>
                     <span
                       style={{
-                        fontSize: '0.64rem',
+                        fontSize: '0.62rem',
                         padding: '1px 5px',
                         borderRadius: '4px',
                         background: isBlueDot ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255,255,255,0.06)',
                         color: isBlueDot ? '#38bdf8' : '#94a3b8',
-                        fontWeight: 700
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap'
                       }}
                     >
                       {isBlueDot ? '🔵 ' : ''}RS {rsRating}
                     </span>
+                    {Array.isArray(stock.scanner_hits) && stock.scanner_hits.length > 0 && (
+                      <span
+                        title={`Scanner Hits: ${stock.scanner_hits.join(', ')}`}
+                        style={{
+                          fontSize: '0.58rem',
+                          padding: '1px 4px',
+                          borderRadius: '4px',
+                          background: 'rgba(16, 185, 129, 0.16)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          color: '#34d399',
+                          fontWeight: 800,
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        SCAN
+                      </span>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '3px', fontSize: '0.7rem' }}>
-                    <span style={{ color: '#64748b' }}>
-                      {stock.next_earnings_date !== 'Unknown' ? stock.next_earnings_date : 'TBD'}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginTop: '3px', fontSize: '0.68rem', flexWrap: 'wrap' }}>
+                    <span style={{ color: typeof stock.days_to_earnings === 'number' && stock.days_to_earnings <= 3 ? '#38bdf8' : '#94a3b8', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      {typeof stock.days_to_earnings === 'number'
+                        ? (stock.days_to_earnings === 0
+                          ? `TODAY ${stock.earnings_timing || ''}`.trim()
+                          : stock.days_to_earnings > 0
+                            ? `T-${stock.days_to_earnings}d ${stock.earnings_timing || ''}`.trim()
+                            : `${stock.next_earnings_date}`)
+                        : (stock.next_earnings_date !== 'Unknown' ? stock.next_earnings_date : 'TBD')}
                     </span>
-                    <span style={{ color: ret30 >= 0 ? '#10b981' : '#f43f5e', fontWeight: 600 }}>
-                      30D: {ret30 >= 0 ? `+${ret30}%` : `${ret30}%`}
+                    <span style={{ color: ret30 >= 0 ? '#10b981' : '#f43f5e', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      30D {ret30 >= 0 ? `+${ret30}%` : `${ret30}%`}
                     </span>
                     {impMove > 0 && (
-                      <span style={{ color: '#fbbf24' }}>±{impMove}%</span>
+                      <span style={{ color: '#fbbf24', whiteSpace: 'nowrap' }}>±{impMove}%</span>
                     )}
                   </div>
                 </div>
 
-                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0, marginLeft: '0.4rem' }}>
                   <span
                     style={{
-                      fontSize: '0.73rem',
+                      fontSize: '0.72rem',
                       fontWeight: '800',
                       color: scoreColor,
                       background: `${scoreColor}22`,
                       border: `1px solid ${scoreColor}44`,
                       padding: '0.12rem 0.45rem',
-                      borderRadius: '4px'
+                      borderRadius: '4px',
+                      whiteSpace: 'nowrap'
                     }}
                   >
                     PEDP {stockScore}
                   </span>
-                  <span style={{ fontSize: '0.66rem', color: '#94a3b8', marginTop: '2px' }}>
-                    {stock.ai_intelligence?.setup_tier || 'B'} Tier • {stock.six_domain_matrix?.pass_count ?? 4}/6 Gates
+                  <span style={{ fontSize: '0.64rem', color: '#94a3b8', marginTop: '2px', whiteSpace: 'nowrap' }}>
+                    {stock.ai_intelligence?.setup_tier || 'B'} • {stock.six_domain_matrix?.pass_count ?? 4}/6
                   </span>
                 </div>
               </div>

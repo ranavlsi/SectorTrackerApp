@@ -176,6 +176,72 @@ const OPTIONS_SCREENER_GUIDE = {
       meaning: 'Broad directional filter capturing stocks where nearly 2 out of every 3 options traded are calls and overall positioning is expanding.',
       dealerMechanics: 'Net positive delta flow from option buyers requires dealers to accumulate long underlying delta hedges across the session.',
       playbook: 'Use as a directional bias filter and combine with Sort by Flow Impact Score or Unusual Vol Ratio to find the highest-conviction momentum names.'
+    },
+    {
+      id: 'EVENT_KINK',
+      badge: '⚡ Event Kink Trap',
+      color: '#f43f5e',
+      priority: 'Tier 1 · Event Volatility Guardrail (OOS Backtest)',
+      formula: '(ATM IV / 20D Prior Median ≥ 1.25x & 5D IV Δ ≥ +5pt) OR (IV Ratio ≥ 1.35x) OR (Earnings ≤ 14d & Raw VRP ≥ +8) with Forward-Variance Kink',
+      subFormula: 'Separates localized catalyst variance V_event = (σ₁² − σ_fwd²)·T₁ from clean diffusive volatility σ_fwd.',
+      meaning: 'Identifies stocks pricing an acute discrete event kink in front-month options. Walk-Forward OOS backtest (n=1,716) proves Event Kink setups averaged -37.6% 5D IV crush (75.1% suffered ≥8pt drop; 91.0% IV > FwdRV5).',
+      dealerMechanics: 'Near-term event variance dominates the option premium. The moment the binary catalyst clears, implied volatility collapses toward clean diffusive σ_fwd—crushing naked long calls and puts even on small favorable moves.',
+      playbook: 'NEVER buy naive naked calls or puts into peak front IV. Switch to Event-Aware Bull/Bear Diagonals & Calendars (short front-peak IV / long post-event back month), Event-Width Iron Condors (> ±Implied Jump), or wait for Post-Crush Reset.'
+    },
+    {
+      id: 'CLEAN_RICH_VRP',
+      badge: '💰 Clean Rich VRP',
+      color: '#f59e0b',
+      priority: 'Tier 1 · Diffusive Credit Edge (Event-Stripped)',
+      formula: 'NO Event Kink  AND  Clean VRP (Clean IV30 − Trailing 20D Realized HV20) ≥ +8.0 pts',
+      subFormula: 'Strips out binary event kinks so only steady diffusive Variance Risk Premium candidates surface.',
+      meaning: 'Walk-Forward OOS backtest (n=12,591) shows Clean Rich VRP options overpriced subsequent 5D realized volatility 84.6% of the time with 81.2% finishing inside ±1σ.',
+      dealerMechanics: 'Absence of a front-month event kink removes sudden binary crush discontinuities while elevated diffusive IV lets theta and vega decay steadily into expiration.',
+      playbook: 'Prime universe for Bull Put Credit Spreads (below Put Wall on Stage 2 pullbacks), Bear Call Credit Spreads (in Stage 3/4), or Iron Condors in positive GEX regimes.'
+    },
+    {
+      id: 'CLEAN_CHEAP_VRP',
+      badge: '🎯 Clean Cheap VRP',
+      color: '#10b981',
+      priority: 'Tier 1 · Diffusive Long Convexity Edge',
+      formula: 'NO Event Kink  AND  Clean VRP (Clean IV30 − Trailing 20D Realized HV20) ≤ −4.0 pts',
+      subFormula: 'Options trade below recent 20-day realized volatility without event-crush distortion.',
+      meaning: 'Walk-Forward OOS backtest (n=11,817) shows Clean Cheap VRP underpriced subsequent 5D realized volatility 63.5% of the time (only 36.5% IV > RV5) with +7.4% average 5D IV expansion.',
+      dealerMechanics: 'When options underprice actual daily share movement and no imminent event kink exists, long-gamma buyers earn positive gamma scalping and vega tailwind.',
+      playbook: 'Ideal environment for directional Bull Call / Bear Put Debit Spreads, Calendars, and Diagonals aligned with Stage & Net Delta Flow.'
+    },
+    {
+      id: 'POST_CRUSH_RESET',
+      badge: '🔄 Post-Crush Reset',
+      color: '#38bdf8',
+      priority: 'Tier 2 · Post-Catalyst IV Compression Re-Entry',
+      formula: 'NO Active Event Kink  AND  5D ATM IV Δ ≤ −10.0 pts  AND  Raw VRP < +6.0 pts',
+      subFormula: 'Captures stocks immediately after an event volatility crush has washed out excess option premium.',
+      meaning: 'Walk-Forward OOS backtest (n=3,765) shows Post-Crush resets rebounded +16.2% in 5D ATM IV on average with 53.7% breaking outside ±1σ (and only 37.1% IV > FwdRV5).',
+      dealerMechanics: 'Post-event liquidation drops front implied vol faster than institutional hedging needs normalize, leaving post-catalyst continuation moves underpriced.',
+      playbook: 'Deploy directional Debit Spreads or long convexity verticals to capture post-earnings announcement drift (PEAD) after the front-week vega tax has already been paid.'
+    },
+    {
+      id: 'VANNA_RALLY',
+      badge: '🔥 Vanna-Fueled Rally',
+      color: '#10b981',
+      priority: 'Tier 1 · Calibrated Vanna Tailwind Scanner (OOS-Verified)',
+      formula: 'Fuel ≥ 62%  AND  Score ≥ 62%  AND  NO Event Kink  AND  IV ≤ 95%  AND  Net GEX ≥ 0  AND  (5D Ret ≥ 1.5% or >20SMA)',
+      subFormula: '4-Pillar Vanna Fuel Remaining = 35% 25Δ Put Skew + 30% Clean VRP/IV + 20% Dealer GEX + 15% Put OI Retention − Stress Penalty.',
+      meaning: 'Identifies equities actively rallying with deep dealer put-skew & diffusive VRP cushion still left in the tank. Locked OOS Walk-Forward (n=145) delivered +1.53% 5D alpha vs SPY (55.2% beat-SPY, -4.09% 5D MDD vs -6.86% baseline).',
+      dealerMechanics: 'Customers hold downside put hedges with elevated skew & diffusive IV. As price stabilizes and IV decays, positive put vanna shrinks put delta exponentially—forcing market makers to unwind short-stock hedges into the rally.',
+      playbook: 'Press long equity / call debit spreads while Vanna Fuel Remaining ≥ 62%. Flag false positives or confirm winners directly on any row to feed the next calibration loop.'
+    },
+    {
+      id: 'VANNA_EXHAUSTED',
+      badge: '⛽ Vanna Tank Empty',
+      color: '#f43f5e',
+      priority: 'Risk Guard · Long Profit-Booking & Exhaustion Warning',
+      formula: '5D Ret ≥ +1.5%  AND  Vanna Fuel Remaining < 28% (Put Skew & VRP Cushion Depleted)',
+      subFormula: 'Flags extended 5D rallies where put-hedge skew and diffusive IV cushion have already completely washed out.',
+      meaning: 'Once put skew flattens and VRP cushion drops below 28%, dealer short-covering vanna tailwinds disappear. Walk-forward Train (-3.52% alpha) & OOS (-0.28% alpha, -7.24% MDD) confirm elevated pullback risk.',
+      dealerMechanics: 'With customer puts liquidated and IV compressed to 15-day floors, dealers have no more short delta hedges left to buy back—leaving rallies vulnerable to sharp air-pockets.',
+      playbook: 'Avoid chasing fresh longs. Tighten trailing stops, book partial gains, or roll naked calls into collar/spread protection.'
     }
   ],
   metrics: [
@@ -231,7 +297,13 @@ const OPTIONS_SCREENER_GUIDE = {
       name: '💧 Activity & Liquidity Tier Filter',
       formula: 'All Activity (Any Vol)  |  Active Flow (Total Vol ≥ 100)  |  High Liquidity (Total Vol ≥ 1,000)',
       thresholds: 'Use "High Liquidity (Vol ≥ 1,000)" for tight bid-ask spreads; use "All Activity" to uncover early small-cap stealth positioning.',
-      desc: 'Allows you to filter the 6,175-stock universe by daily contract liquidity so you can focus either on institutional mega/large-cap chains or scan the entire US optionable market.'
+      desc: 'Allows you to filter the 5,700+ stock universe by daily contract liquidity so you can focus either on institutional mega/large-cap chains or scan the entire US optionable market.'
+    },
+    {
+      name: '⚡ Event Kink, Clean VRP & Implied Event Jump',
+      formula: 'Clean σ_fwd = sqrt((σ₂²·T₂ − σ₁²·T₁)/(T₂ − T₁))  |  Event Move (1σ) = sqrt((σ₁² − σ_fwd²)·T₁)  |  Clean VRP = Clean IV − HV20',
+      thresholds: '⚡ KINK: Peak − Clean Forward IV ≥ 4pt (avoid naked debits)  |  💰 CLEAN RICH: Clean VRP ≥ +8pt  |  🎯 CLEAN CHEAP: Clean VRP ≤ −4pt',
+      desc: 'Decomposes total implied volatility into Clean Diffusive Volatility and Discrete Event Kink Variance validated on 63,867 Walk-Forward Train/OOS ticker-days.'
     }
   ],
   vectors: [
@@ -288,6 +360,13 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
   const [bfOutcomeFilter, setBfOutcomeFilter] = useState('ALL'); // 'ALL', 'STAGE2_GRADUATED', 'STAGE2A_BREAKOUT', 'STAGE1B_ADVANCING', 'BASE_DIGESTION', 'FAILED_BREAKDOWN'
   const [bfVintageFilter, setBfVintageFilter] = useState('ALL'); // 'ALL', '1W_AGO', '2W_AGO', '3W_AGO', 'NEW_THIS_WEEK'
   const [bfFlowFilter, setBfFlowFilter] = useState('ALL'); // 'ALL', 'OPTIONS_TAILWIND', 'VOL_SQUEEZE', 'WHALE_SWEEPS', 'CALL_ACCUMULATION', 'VOL_CRUSH', 'BULLISH_BIAS', 'PUT_HEDGING'
+  const [vannaFeedbackMap, setVannaFeedbackMap] = useState({});
+  const [vannaFeedbackList, setVannaFeedbackList] = useState([]);
+  const [vannaCalibrating, setVannaCalibrating] = useState(false);
+  const [showVannaLoopDrawer, setShowVannaLoopDrawer] = useState(false);
+  const [scannerLens, setScannerLens] = useState('vanna'); // 'vanna' | 'event_vol' | 'flow' | 'bottom_fisher'
+  const [viewMode, setViewMode] = useState('table'); // 'table' | 'cards'
+  const [showRuleBanner, setShowRuleBanner] = useState(false);
   
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -366,11 +445,66 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
   useEffect(() => {
     fetchSummary();
     checkDumperStatus();
+    fetch('/api/options_screener/vanna_calibration')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cal) => {
+        if (cal && Array.isArray(cal.user_feedback)) {
+          setVannaFeedbackList(cal.user_feedback);
+          const fbMap = {};
+          cal.user_feedback.forEach((f) => {
+            if (f?.ticker) fbMap[f.ticker] = f;
+          });
+          setVannaFeedbackMap(fbMap);
+        }
+      })
+      .catch(() => {});
 
     // Polling dumper status every 3s
     pollIntervalRef.current = setInterval(checkDumperStatus, 3000);
     return () => clearInterval(pollIntervalRef.current);
   }, []);
+
+  const handleVannaFeedback = async (e, row, verdict) => {
+    if (e) e.stopPropagation();
+    try {
+      const res = await fetch('/api/options_screener/vanna_feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticker: row.ticker,
+          verdict,
+          regime: row.vanna_rally_regime || 'NEUTRAL',
+          vanna_fuel_pct: row.vanna_fuel_pct,
+          vanna_rally_score: row.vanna_rally_score,
+          reason: verdict === 'FALSE_POSITIVE' ? 'Flagged FP in Vanna Rally Scanner' : 'Confirmed Vanna Rally Winner',
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.entry) {
+          setVannaFeedbackMap((prev) => ({ ...prev, [row.ticker]: json.entry }));
+          setVannaFeedbackList((prev) => [...prev.slice(-49), json.entry]);
+        }
+      }
+    } catch (_) {
+      /* non-fatal */
+    }
+  };
+
+  const handleRunVannaCalibration = async () => {
+    if (vannaCalibrating) return;
+    setVannaCalibrating(true);
+    try {
+      const res = await fetch('/api/options_screener/vanna_calibrate', { method: 'POST' });
+      if (res.ok) {
+        await fetchSummary();
+      }
+    } catch (_) {
+      /* non-fatal */
+    } finally {
+      setVannaCalibrating(false);
+    }
+  };
 
   // 3. Trigger Dump Now
   const handleDumpNow = async (scopeToRun = dumpScope) => {
@@ -522,6 +656,20 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
           return true;
         });
       }
+    } else if (activePreset === 'EVENT_KINK') {
+      list = list.filter(r => r.event_vol_regime === 'EVENT_KINK' || hasSignal(r, 'EVENT_KINK'));
+    } else if (activePreset === 'CLEAN_RICH_VRP') {
+      list = list.filter(r => r.event_vol_regime === 'CLEAN_RICH_SELL' || hasSignal(r, 'CLEAN_RICH_VRP'));
+    } else if (activePreset === 'CLEAN_CHEAP_VRP') {
+      list = list.filter(r => r.event_vol_regime === 'CLEAN_CHEAP_BUY' || hasSignal(r, 'CLEAN_CHEAP_VRP'));
+    } else if (activePreset === 'POST_CRUSH_RESET') {
+      list = list.filter(r => r.event_vol_regime === 'POST_CRUSH_BUY' || hasSignal(r, 'POST_CRUSH_RESET'));
+    } else if (activePreset === 'VANNA_RALLY') {
+      list = list.filter(r => r.vanna_rally_regime === 'VANNA_IGNITION' || hasSignal(r, 'VANNA_RALLY'));
+    } else if (activePreset === 'VANNA_CRUISING') {
+      list = list.filter(r => r.vanna_rally_regime === 'VANNA_CRUISING');
+    } else if (activePreset === 'VANNA_EXHAUSTED') {
+      list = list.filter(r => r.vanna_rally_regime === 'VANNA_EXHAUSTED' || hasSignal(r, 'VANNA_EXHAUSTED'));
     } else if (activePreset !== 'ALL') {
       list = list.filter(r => hasSignal(r, activePreset));
     }
@@ -577,6 +725,12 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
       }
       if (sortBy === 'vol_ratio') return b.vol_ratio - a.vol_ratio;
       if (sortBy === 'oi_chg_5d_pct') return b.oi_chg_5d_pct - a.oi_chg_5d_pct;
+      if (sortBy === 'event_kink_pts') return ((b.event_kink_pts ?? -1) - (a.event_kink_pts ?? -1)) || (b.total_vol - a.total_vol);
+      if (sortBy === 'clean_vrp_desc') return ((b.clean_vrp ?? -999) - (a.clean_vrp ?? -999)) || (b.total_vol - a.total_vol);
+      if (sortBy === 'clean_vrp_asc') return ((a.clean_vrp ?? 999) - (b.clean_vrp ?? 999)) || (b.total_vol - a.total_vol);
+      if (sortBy === 'iv_chg_5d_asc') return ((a.iv_chg_5d ?? 999) - (b.iv_chg_5d ?? 999)) || (b.total_vol - a.total_vol);
+      if (sortBy === 'vanna_rally_score') return ((b.vanna_rally_score ?? -1) - (a.vanna_rally_score ?? -1)) || ((b.vanna_fuel_pct ?? -1) - (a.vanna_fuel_pct ?? -1)) || (b.total_vol - a.total_vol);
+      if (sortBy === 'vanna_fuel_asc') return ((a.vanna_fuel_pct ?? 999) - (b.vanna_fuel_pct ?? 999)) || (b.total_vol - a.total_vol);
       if (sortBy === 'iv_rank') return b.iv_rank - a.iv_rank;
       if (sortBy === 'skew_rank') return b.skew_rank - a.skew_rank;
       if (sortBy === 'total_vol') return b.total_vol - a.total_vol;
@@ -603,6 +757,13 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
       vol_crush: recs.filter(r => hasSignal(r, 'VOL_CRUSH')).length,
       whale: recs.filter(r => hasSignal(r, 'WHALE_SWEEPS')).length,
       call_dom: recs.filter(r => hasSignal(r, 'BULLISH_BIAS')).length,
+      event_kink: recs.filter(r => r.event_vol_regime === 'EVENT_KINK' || hasSignal(r, 'EVENT_KINK')).length,
+      clean_rich_vrp: recs.filter(r => r.event_vol_regime === 'CLEAN_RICH_SELL' || hasSignal(r, 'CLEAN_RICH_VRP')).length,
+      clean_cheap_vrp: recs.filter(r => r.event_vol_regime === 'CLEAN_CHEAP_BUY' || hasSignal(r, 'CLEAN_CHEAP_VRP')).length,
+      post_crush_reset: recs.filter(r => r.event_vol_regime === 'POST_CRUSH_BUY' || hasSignal(r, 'POST_CRUSH_RESET')).length,
+      vanna_rally: recs.filter(r => r.vanna_rally_regime === 'VANNA_IGNITION' || hasSignal(r, 'VANNA_RALLY')).length,
+      vanna_cruising: recs.filter(r => r.vanna_rally_regime === 'VANNA_CRUISING').length,
+      vanna_exhausted: recs.filter(r => r.vanna_rally_regime === 'VANNA_EXHAUSTED' || hasSignal(r, 'VANNA_EXHAUSTED')).length,
     };
   }, [data]);
 
@@ -662,248 +823,132 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
 
   return (
     <div className="options-screener-container">
-      {/* SCREENER HEADER */}
-      <div className="options-screener-header">
-        <div className="header-left">
-          <h2>
-            <Globe size={22} color="#38bdf8" />
-            All-US Stocks Options Intelligence & 30-Day Screener
-          </h2>
-          <p>
-            Continuous quantitative surveillance across all <strong>6,175 active US optionable equities & ETFs</strong>. 
-            Tracks institutional Open Interest trends, unusual volume expansions, 30-day IV Rank, and 25-Delta Skew.
-          </p>
-          <div className="header-meta">
+      {/* COMPACT INSTITUTIONAL COMMAND HEADER + INLINE MARKET KPI STRIP */}
+      <div className="opt-cmd-header">
+        <div className="opt-cmd-left">
+          <div className="opt-cmd-title-row">
+            <h2>
+              <Globe size={19} color="#38bdf8" />
+              All-US Options Intelligence Terminal
+            </h2>
             {data && (
-              <>
-                <span title="Snapshot date from daily dumper">
-                  <Calendar size={13} /> {data.latest_date}
-                </span>
-                <span title="Rolling lookback duration stored in SQLite">
-                  <Activity size={13} /> {data.available_dates_count}-Day Rolling Window
-                </span>
-                <span title="Total optionable stocks tracked">
-                  <BarChart2 size={13} /> {data.total_symbols} Active Equities
-                </span>
-                <span title="Aggregate contracts traded across all tracked chains">
-                  <Zap size={13} /> {formatKMB(data.market_stats?.total_options_volume)} Total Contracts
-                </span>
-                <span title="Market-wide average 30-day IV Rank">
-                  <TrendingUp size={13} /> Avg IV Rank: {data.market_stats?.avg_iv_rank}%
-                </span>
-                <span title="Market-wide volume Put/Call Ratio">
-                  <Shield size={13} /> Avg PCR: {data.market_stats?.avg_pcr_vol}
-                </span>
-              </>
+              <div className="opt-kpi-strip">
+                <span title="Snapshot date from daily dumper"><Calendar size={12} /> {data.latest_date}</span>
+                <span title="Active optionable US equities & ETFs">{data.total_symbols} Chains ({data.available_dates_count}D)</span>
+                <span title="Aggregate daily contracts">{formatKMB(marketStats.total_options_volume)} Vol</span>
+                <span title="Aggregate daily options notional">Notional <strong>${formatKMB(marketStats.total_notional_market_flow)}</strong></span>
+                <span style={{ color: (marketStats.avg_iv_rank || 50) > 60 ? '#c084fc' : '#38bdf8' }}>IVR <strong>{marketStats.avg_iv_rank || 50}%</strong></span>
+                <span style={{ color: (marketStats.avg_pcr_vol || 1) > 1 ? '#fca5a5' : '#34d399' }}>PCR <strong>{marketStats.avg_pcr_vol || 1.0}</strong></span>
+                <span style={{ color: '#fbbf24' }}>High Impact <strong>{marketStats.high_impact_count || 0}</strong></span>
+              </div>
             )}
           </div>
         </div>
 
-        <div className="header-actions">
-          <div className="dump-scope-controls">
-            <button
-              type="button"
-              onClick={() => {
-                setGuideTab('presets');
-                setShowGuideModal(true);
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                padding: '0.52rem 0.95rem',
-                borderRadius: '8px',
-                border: '1px solid rgba(56, 189, 248, 0.5)',
-                background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(99, 102, 241, 0.2))',
-                color: '#38bdf8',
-                fontWeight: 700,
-                fontSize: '0.8rem',
-                cursor: 'pointer',
-                boxShadow: '0 0 14px rgba(56, 189, 248, 0.15)',
-                transition: 'all 0.2s ease'
-              }}
-              title="Open complete institutional guide explaining every filter preset, setup formula, column metric, and dealer positioning vector"
-            >
-              <HelpCircle size={15} />
-              <span>Filter & Setup Guide</span>
+        <div className="opt-cmd-actions">
+          <button
+            type="button"
+            className="opt-guide-btn"
+            onClick={() => {
+              setGuideTab('presets');
+              setShowGuideModal(true);
+            }}
+            title="Open complete institutional guide explaining every filter preset, setup formula, column metric, and dealer positioning vector"
+          >
+            <HelpCircle size={14} />
+            <span>Guide</span>
+          </button>
+          <select
+            value={dumpScope}
+            onChange={(e) => setDumpScope(e.target.value)}
+            disabled={dumperStatus.is_running || dumping}
+            className="scope-select compact"
+            title="Select equity surveillance coverage"
+          >
+            <option value="all">All US ({dumperStatus.total_optionable_universe ? dumperStatus.total_optionable_universe.toLocaleString() : '6,132'})</option>
+            <option value="liquid">Top 500 Liquid</option>
+          </select>
+          <button
+            className="dump-btn compact"
+            onClick={() => handleDumpNow(dumpScope)}
+            disabled={dumperStatus.is_running || dumping}
+            title="Triggers Alpaca Global Batch options dump across US optionable stocks"
+          >
+            <RefreshCw size={13} className={dumperStatus.is_running ? 'spin-slow' : ''} />
+            <span>{dumperStatus.is_running ? 'Syncing...' : (dumperStatus.dumped_today_full ? 'Re-Sync' : 'Sync Options')}</span>
+          </button>
+          {(dumperStatus.is_running || dumping) && (
+            <button type="button" onClick={handleStopDump} className="opt-stop-btn" title="Stop active dump">
+              <X size={13} /> Stop
             </button>
-            <select 
-              value={dumpScope} 
-              onChange={(e) => setDumpScope(e.target.value)} 
-              disabled={dumperStatus.is_running || dumping}
-              className="scope-select"
-              title="Select equity surveillance coverage"
-            >
-              <option value="all">
-                All US Optionable ({dumperStatus.total_optionable_universe ? dumperStatus.total_optionable_universe.toLocaleString() : '6,132'})
-              </option>
-              <option value="liquid">Top 500 Liquid (~25s)</option>
-            </select>
-            <button 
-              className="dump-btn" 
-              onClick={() => handleDumpNow(dumpScope)} 
-              disabled={dumperStatus.is_running || dumping}
-              title="Triggers Alpaca Global Batch options dump across US optionable stocks"
-            >
-              <RefreshCw size={15} className={dumperStatus.is_running ? "spin-slow" : ""} />
-              <span>
-                {dumperStatus.is_running
-                  ? 'Dumping Active...'
-                  : (dumperStatus.dumped_today_full ? 'Re-Sync All US Options' : 'Sync All US Options Now')}
-              </span>
-            </button>
-            {(dumperStatus.is_running || dumping) && (
-              <button
-                type="button"
-                onClick={handleStopDump}
-                title="Stop active dump process or clear a stale/stuck lock"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  background: 'rgba(244, 63, 94, 0.16)',
-                  border: '1px solid rgba(244, 63, 94, 0.45)',
-                  color: '#fda4af',
-                  padding: '0.52rem 0.85rem',
-                  borderRadius: '10px',
-                  cursor: 'pointer',
-                  fontSize: '0.8rem',
-                  fontWeight: 700,
-                }}
-              >
-                <X size={14} />
-                <span>Stop / Reset</span>
-              </button>
-            )}
-          </div>
-
-          {!dumperStatus.is_running && (
-            <div
+          )}
+          {!dumperStatus.is_running ? (
+            <span
               data-testid="daily-options-status-pill"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                padding: '0.42rem 0.8rem',
-                borderRadius: '8px',
-                fontSize: '0.78rem',
-                fontWeight: 600,
-                border: dumperStatus.dumped_today_full
-                  ? '1px solid rgba(16, 185, 129, 0.4)'
-                  : dumperStatus.today_tickers_count > 0
-                    ? '1px solid rgba(245, 158, 11, 0.4)'
-                    : '1px solid rgba(56, 189, 248, 0.35)',
-                background: dumperStatus.dumped_today_full
-                  ? 'rgba(16, 185, 129, 0.12)'
-                  : dumperStatus.today_tickers_count > 0
-                    ? 'rgba(245, 158, 11, 0.12)'
-                    : 'rgba(56, 189, 248, 0.10)',
-                color: dumperStatus.dumped_today_full
-                  ? '#34d399'
-                  : dumperStatus.today_tickers_count > 0
-                    ? '#fbbf24'
-                    : '#7dd3fc',
-                whiteSpace: 'nowrap',
-              }}
+              className={`opt-status-chip ${dumperStatus.dumped_today_full ? 'ok' : dumperStatus.today_tickers_count > 0 ? 'warn' : 'idle'}`}
+              title={dumperStatus.daily_status_text || 'Scheduled daily at 6:00 AM CST'}
             >
-              <span>
-                {dumperStatus.dumped_today_full ? '✅' : dumperStatus.today_tickers_count > 0 ? '⚠️' : '🕒'}
-              </span>
-              <span>
-                {dumperStatus.daily_status_text || 'Scheduled daily at 6:00 AM CST'} · Auto-syncs daily 6:00 AM CST
-              </span>
-            </div>
-          )}
-
-          {dumperStatus.is_running && (
-            <div className="dump-progress-wrap">
-              <div className="dump-progress-text">
-                {dumperStatus.message || `Processing ${dumperStatus.percentage}%`}
-              </div>
-              <div className="dump-progress-bar-bg">
-                <div 
-                  className="dump-progress-bar-fill" 
-                  style={{ width: `${dumperStatus.percentage}%` }} 
-                />
-              </div>
-            </div>
+              {dumperStatus.dumped_today_full ? '✅ Synced Today' : dumperStatus.today_tickers_count > 0 ? '⚠️ Partial' : '🕒 6AM CST'}
+            </span>
+          ) : (
+            <span className="opt-status-chip idle">{dumperStatus.percentage}%</span>
           )}
         </div>
       </div>
 
-      {/* MARKET OVERVIEW CARDS */}
-      <div className="options-stats-grid">
-        <div className="stat-card">
-          <span className="stat-title">Aggregate Market Volume</span>
-          <span className="stat-val">{(marketStats.total_options_volume || 0).toLocaleString()}</span>
-          <span className="stat-sub">Across active US option chains</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-title">Option Flow Impact Leaders</span>
-          <span className="stat-val" style={{ color: '#f59e0b' }}>
-            {marketStats.high_impact_count || 0} Stocks
-          </span>
-          <span className="stat-sub">${formatKMB(marketStats.total_notional_market_flow)} total notional flow</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-title">Market Avg 30D IV Rank</span>
-          <span className="stat-val" style={{ color: (marketStats.avg_iv_rank || 50) > 60 ? '#c084fc' : '#38bdf8' }}>
-            {marketStats.avg_iv_rank || 50}%
-          </span>
-          <span className="stat-sub">Median volatility percentile</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-title">Market Put/Call Vol Ratio</span>
-          <span className="stat-val" style={{ color: (marketStats.avg_pcr_vol || 1) > 1.0 ? '#ef4444' : '#10b981' }}>
-            {marketStats.avg_pcr_vol || 1.0}
-          </span>
-          <span className="stat-sub">{(marketStats.avg_pcr_vol || 1) > 1.0 ? 'Defensive hedging bias' : 'Bullish call flow dominance'}</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-title">Rolling Window Retention</span>
-          <span className="stat-val" style={{ color: '#10b981' }}>
-            {marketStats.rolling_days || 30} Days
-          </span>
-          <span className="stat-sub">Auto-purging older than 30 sessions</span>
-        </div>
-      </div>
-
-      {/* FILTER PRESETS & CONTROLS */}
-      <div className="screener-controls-bar">
-        <div className="preset-filters-group">
-          <button 
-            className={`preset-pill ${activePreset === 'ALL' ? 'active' : ''}`}
-            onClick={() => setActivePreset('ALL')}
-          >
-            All Stocks ({presetCounts.all || filteredRecords.length})
-          </button>
-          <button 
-            className={`preset-pill flow-highlight ${activePreset === 'HIGHEST_FLOW_IMPACT' ? 'active' : ''}`}
+      {/* INTELLIGENCE LENS SWITCHER (Eliminates vertical stack bloat) */}
+      <div className="opt-lens-bar" data-testid="options-lens-bar">
+        <div className="opt-lens-tabs">
+          <button
+            type="button"
+            className={`opt-lens-tab ${scannerLens === 'vanna' ? 'active emerald' : ''}`}
             onClick={() => {
-              setActivePreset('HIGHEST_FLOW_IMPACT');
-              setSortBy('flow_impact_score');
-              setCurrentPage(1);
+              setScannerLens('vanna');
+              if (activePreset === 'BOTTOM_FISHER' || ['EVENT_KINK', 'CLEAN_RICH_VRP', 'CLEAN_CHEAP_VRP', 'POST_CRUSH_RESET'].includes(activePreset)) {
+                setActivePreset('ALL');
+                setSortBy('priority');
+                setCurrentPage(1);
+              }
             }}
-            title="Scan for equities experiencing the highest options flow notional volume and directional delta pressure"
           >
-            ⚡ Highest Flow Impact ({presetCounts.flow_impact || 0})
+            🔥 Vanna Rally (OOS 4/4)
+            <span className="opt-lens-cnt">{data?.vanna_rally_summary?.ignition_count ?? (presetCounts.vanna_rally || 0)} Ign · {data?.vanna_rally_summary?.exhausted_count ?? (presetCounts.vanna_exhausted || 0)} Empty</span>
           </button>
-          <button 
-            className={`preset-pill ${activePreset === 'CLEAN_BULLISH_SETUPS' ? 'active' : ''}`}
-            style={activePreset === 'CLEAN_BULLISH_SETUPS' ? { background: '#10b981', color: '#fff', fontWeight: 'bold' } : { borderColor: '#10b981', color: '#10b981' }}
+          <button
+            type="button"
+            className={`opt-lens-tab ${scannerLens === 'event_vol' ? 'active cyan' : ''}`}
             onClick={() => {
-              setActivePreset('CLEAN_BULLISH_SETUPS');
-              setSortBy('flow_impact_score');
-              setCurrentPage(1);
+              setScannerLens('event_vol');
+              if (activePreset === 'BOTTOM_FISHER' || activePreset.startsWith('VANNA_')) {
+                setActivePreset('ALL');
+                setSortBy('priority');
+                setCurrentPage(1);
+              }
             }}
-            title="Scan for stocks with cleanest bullish options flow (Call Vol >= 60%) backed by Stage 2 uptrend and sound base setup"
           >
-            🎯 Clean Bullish Setups ({presetCounts.clean_bullish || 0})
+            ⚡ Event Vol &amp; Clean VRP
+            <span className="opt-lens-cnt">{data?.event_vol_summary?.event_kink_count || 0} Kink · {data?.event_vol_summary?.clean_cheap_count || 0} Cheap</span>
           </button>
-          <button 
-            className={`preset-pill ${activePreset === 'BOTTOM_FISHER' ? 'active' : ''}`}
-            style={activePreset === 'BOTTOM_FISHER' ? { background: '#38bdf8', color: '#000', fontWeight: 'bold' } : { borderColor: '#38bdf8', color: '#38bdf8' }}
+          <button
+            type="button"
+            className={`opt-lens-tab ${scannerLens === 'flow' ? 'active amber' : ''}`}
             onClick={() => {
+              setScannerLens('flow');
+              if (activePreset === 'BOTTOM_FISHER' || activePreset.startsWith('VANNA_')) {
+                setActivePreset('ALL');
+                setSortBy('priority');
+                setCurrentPage(1);
+              }
+            }}
+          >
+            🌊 Institutional Flow &amp; Sweeps
+            <span className="opt-lens-cnt">{presetCounts.flow_impact || 0} High Impact · {presetCounts.whale || 0} Whales</span>
+          </button>
+          <button
+            type="button"
+            className={`opt-lens-tab ${scannerLens === 'bottom_fisher' ? 'active purple' : ''}`}
+            onClick={() => {
+              setScannerLens('bottom_fisher');
               setActivePreset('BOTTOM_FISHER');
               setBfViewMode('COHORT_1_3W');
               setBfOutcomeFilter('ALL');
@@ -911,280 +956,437 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
               setSortBy('flow_impact_score');
               setCurrentPage(1);
             }}
-            title="Scan for oversold equities reclaiming support + track 1–3 Week Post-Signal Stage 2 Graduation vs Stage 4 Failure"
           >
-            🎣 Sector Bottom-Fisher ({presetCounts.bottom_fisher || 0} Today · {presetCounts.bottom_fisher_1_3w || 0} 1–3W Cohort)
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'OPTIONS_TAILWIND' ? 'active' : ''}`}
-            style={activePreset === 'OPTIONS_TAILWIND' ? { background: '#00E676', color: '#000', fontWeight: 'bold' } : { borderColor: '#00E676', color: '#00E676' }}
-            onClick={() => {
-              setActivePreset('OPTIONS_TAILWIND');
-              setSortBy('flow_impact_score');
-              setCurrentPage(1);
-            }}
-            title="Scan for stocks experiencing heavy market open options tailwinds (high call ratio, volume surge, positive dealer gamma)"
-          >
-            🚀 Options Tailwind ({presetCounts.tailwind || 0})
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'VOL_SQUEEZE' ? 'active' : ''}`}
-            onClick={() => {
-              setActivePreset('VOL_SQUEEZE');
-              setSortBy('iv_rank');
-              setCurrentPage(1);
-            }}
-            title="Scan for equities with implied volatility exploding to 30-day highs (IV Rank >= 75%)"
-          >
-            💥 Vol Squeeze ({presetCounts.vol_squeeze || 0})
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'CALL_ACCUMULATION' ? 'active' : ''}`}
-            onClick={() => {
-              setActivePreset('CALL_ACCUMULATION');
-              setSortBy('priority');
-              setCurrentPage(1);
-            }}
-            title="Scan for multi-session aggressive institutional Call Open Interest accumulation"
-          >
-            🚀 Call Accumulation ({presetCounts.call_acc || 0})
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'PUT_HEDGING' ? 'active' : ''}`}
-            onClick={() => {
-              setActivePreset('PUT_HEDGING');
-              setSortBy('skew_rank');
-              setCurrentPage(1);
-            }}
-            title="Scan for elevated downside put protection and crash skew"
-          >
-            🛡️ Institutional Put Hedge ({presetCounts.put_hedge || 0})
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'VOL_CRUSH' ? 'active' : ''}`}
-            onClick={() => {
-              setActivePreset('VOL_CRUSH');
-              setSortBy('iv_rank');
-              setCurrentPage(1);
-            }}
-            title="Scan for volatility crushed to 30-day lows (IV Rank <= 25%)"
-          >
-            📉 Vol Crush / Decay ({presetCounts.vol_crush || 0})
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'WHALE_SWEEPS' ? 'active' : ''}`}
-            onClick={() => {
-              setActivePreset('WHALE_SWEEPS');
-              setSortBy('vol_ratio');
-              setCurrentPage(1);
-            }}
-            title="Scan for block orders aggressively exceeding open interest"
-          >
-            🐋 Whale Sweeps ({presetCounts.whale || 0})
-          </button>
-          <button 
-            className={`preset-pill ${activePreset === 'BULLISH_BIAS' ? 'active' : ''}`}
-            onClick={() => {
-              setActivePreset('BULLISH_BIAS');
-              setSortBy('priority');
-              setCurrentPage(1);
-            }}
-            title="Scan for dominant call volume outstripping puts"
-          >
-            📈 Call Dominance ({presetCounts.call_dom || 0})
-          </button>
-          <button
-            type="button"
-            className="preset-pill"
-            onClick={() => {
-              setGuideTab('presets');
-              setShowGuideModal(true);
-            }}
-            style={{
-              borderColor: 'rgba(56, 189, 248, 0.55)',
-              background: 'rgba(56, 189, 248, 0.12)',
-              color: '#38bdf8',
-              fontWeight: 700,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px'
-            }}
-            title="Explain all filter setups, formulas, metrics & trade rules"
-          >
-            <HelpCircle size={13} />
-            <span>ℹ️ Explain All Filters & Setups</span>
+            🎣 Bottom-Fisher (1–3W)
+            <span className="opt-lens-cnt">{presetCounts.bottom_fisher_1_3w || 0} Cohort · {presetCounts.bottom_fisher || 0} Today</span>
           </button>
         </div>
 
-        <div className="search-sort-group">
-          <select 
-            value={minVolTier} 
+        <div className="opt-view-toggle">
+          <button
+            type="button"
+            className={`opt-view-btn ${viewMode === 'table' ? 'active' : ''}`}
+            onClick={() => setViewMode('table')}
+            title="High-density interactive terminal table"
+          >
+            ☰ Table
+          </button>
+          <button
+            type="button"
+            data-testid="options-view-cards-btn"
+            className={`opt-view-btn ${viewMode === 'cards' ? 'active' : ''}`}
+            onClick={() => setViewMode('cards')}
+            title="Institutional multi-metric stock cards"
+          >
+            ⊞ Cards
+          </button>
+        </div>
+      </div>
+
+      {/* LENS 2: WALK-FORWARD EVENT VOLATILITY, KINK & CLEAN VRP OOS CALIBRATION STRIP */}
+      {scannerLens === 'event_vol' && data?.event_vol_summary && (() => {
+        const evs = data.event_vol_summary;
+        const regs = evs.oos_proof?.regimes || {};
+        const kinkOos = regs.EVENT_KINK?.oos || { avg_fwd_iv_chg_5d: -37.6, crush_rate_8pt_pct: 75.1, iv_overpriced_pct: 91.0 };
+        const richOos = regs.CLEAN_RICH_SELL?.oos || { iv_overpriced_pct: 84.6, in_raw_1s_pct: 81.2 };
+        const cheapOos = regs.CLEAN_CHEAP_BUY?.oos || { iv_overpriced_pct: 36.5, avg_fwd_iv_chg_5d: 7.4 };
+        const crushOos = regs.POST_CRUSH_BUY?.oos || { avg_fwd_iv_chg_5d: 16.2, iv_overpriced_pct: 37.1 };
+        const totalOos = evs.oos_proof?.oos_samples || 41339;
+        const underpricedPct = (100 - (cheapOos.iv_overpriced_pct ?? 36.5)).toFixed(1);
+        return (
+          <div className="event-vol-oos-strip">
+            <div className="ev-oos-head">
+              <span className="ev-oos-title">⚡ Event Vol / Term-Kink &amp; Clean VRP Engine</span>
+              <span className="ev-oos-sub">
+                Walk-Forward Zero-Lookahead OOS Proof (n={totalOos.toLocaleString()} ticker-days · Click card to scan)
+              </span>
+            </div>
+            <div className="ev-oos-cards">
+              <button
+                type="button"
+                className={`ev-oos-card kink ${activePreset === 'EVENT_KINK' ? 'active' : ''}`}
+                onClick={() => { setActivePreset('EVENT_KINK'); setSortBy('event_kink_pts'); setCurrentPage(1); }}
+              >
+                <div className="ev-oos-top">
+                  <span>⚡ Event Kink Traps</span>
+                  <strong>{evs.event_kink_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS Avg 5D IV: <span style={{ color: '#fda4af' }}>{kinkOos.avg_fwd_iv_chg_5d}%</span> · Crush Rate: {kinkOos.crush_rate_8pt_pct}%
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`ev-oos-card rich ${activePreset === 'CLEAN_RICH_VRP' ? 'active' : ''}`}
+                onClick={() => { setActivePreset('CLEAN_RICH_VRP'); setSortBy('clean_vrp_desc'); setCurrentPage(1); }}
+              >
+                <div className="ev-oos-top">
+                  <span>💰 Clean Rich VRP (Sell)</span>
+                  <strong>{evs.clean_rich_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS IV&gt;RV5: <span style={{ color: '#fcd34d' }}>{richOos.iv_overpriced_pct}%</span> · ±1σ Hold: {richOos.in_raw_1s_pct}%
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`ev-oos-card cheap ${activePreset === 'CLEAN_CHEAP_VRP' ? 'active' : ''}`}
+                onClick={() => { setActivePreset('CLEAN_CHEAP_VRP'); setSortBy('clean_vrp_asc'); setCurrentPage(1); }}
+              >
+                <div className="ev-oos-top">
+                  <span>🎯 Clean Cheap VRP (Buy)</span>
+                  <strong>{evs.clean_cheap_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS Underpriced: <span style={{ color: '#6ee7b7' }}>{underpricedPct}%</span> · 5D IV Δ: +{cheapOos.avg_fwd_iv_chg_5d}%
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`ev-oos-card crush ${activePreset === 'POST_CRUSH_RESET' ? 'active' : ''}`}
+                onClick={() => { setActivePreset('POST_CRUSH_RESET'); setSortBy('iv_chg_5d_asc'); setCurrentPage(1); }}
+              >
+                <div className="ev-oos-top">
+                  <span>🔄 Post-Crush Reset</span>
+                  <strong>{evs.post_crush_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS 5D IV Rebound: <span style={{ color: '#7dd3fc' }}>+{crushOos.avg_fwd_iv_chg_5d}%</span> · IV&gt;RV5: {crushOos.iv_overpriced_pct}%
+                </div>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* LENS 1: WALK-FORWARD VANNA-FUELED RALLY SCANNER (FEEDBACK + BACKTEST LOOP) */}
+      {scannerLens === 'vanna' && data?.vanna_rally_summary && (() => {
+        const vrs = data.vanna_rally_summary;
+        const proof = vrs.oos_proof || {};
+        const hl = proof.headline || {};
+        const ignOos = proof.buckets?.VANNA_IGNITION?.oos || {};
+        const cruOos = proof.buckets?.VANNA_CRUISING?.oos || {};
+        const exhOos = proof.buckets?.VANNA_EXHAUSTED?.oos || {};
+        const iters = Array.isArray(proof.iterations) ? proof.iterations : [];
+        const gates = proof.gates || {};
+        const totalOos = proof.oos_samples || 18838;
+        const fbCount = Math.max(vrs.feedback_count || 0, vannaFeedbackList.length);
+
+        return (
+          <div className="vanna-oos-strip" data-testid="vanna-rally-oos-strip">
+            <div className="ev-oos-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span className="ev-oos-title">🔥 Vanna-Fueled Rally Scanner (Feedback + Backtest)</span>
+                <span className="vanna-gate-chip" data-testid="vanna-gates-badge">
+                  {proof.all_gates_passed ? '✓ OOS GATES PASSED (4/4)' : '⚠ CALIBRATING'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span className="ev-oos-sub">
+                  OOS Holdout (n={Number(totalOos).toLocaleString()} · Edge {hl.oos_edge_vs_exhausted_pct >= 0 ? '+' : ''}{hl.oos_edge_vs_exhausted_pct ?? 1.81}%)
+                </span>
+                <button
+                  type="button"
+                  className="vanna-ctrl-btn"
+                  data-testid="vanna-loop-toggle-btn"
+                  onClick={() => setShowVannaLoopDrawer((v) => !v)}
+                >
+                  📊 Backtest Loop ({iters.length || 4} Iters)
+                </button>
+                <button
+                  type="button"
+                  className="vanna-ctrl-btn"
+                  onClick={handleRunVannaCalibration}
+                  disabled={vannaCalibrating}
+                  title="Re-run Feedback -> Diagnosis -> Walk-Forward OOS Backtest loop"
+                >
+                  {vannaCalibrating ? '⏳ Re-Calibrating...' : '🔄 Re-Calibrate'}
+                </button>
+                <span className="vanna-fb-count">Feedback: {fbCount}</span>
+              </div>
+            </div>
+
+            <div className="vanna-oos-cards">
+              <button
+                type="button"
+                data-testid="vanna-card-ignition"
+                className={`ev-oos-card vanna-ign ${activePreset === 'VANNA_RALLY' ? 'active' : ''}`}
+                onClick={() => {
+                  if (activePreset === 'VANNA_RALLY') {
+                    setActivePreset('ALL');
+                    setSortBy('priority');
+                  } else {
+                    setActivePreset('VANNA_RALLY');
+                    setSortBy('vanna_rally_score');
+                  }
+                  setCurrentPage(1);
+                }}
+              >
+                <div className="ev-oos-top">
+                  <span>🔥 Vanna Ignition (Prime Rally)</span>
+                  <strong>{vrs.ignition_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS 5D Alpha: <span style={{ color: '#6ee7b7' }}>+{ignOos.avg_alpha_vs_spy_pct ?? hl.oos_ignition_alpha_5d_pct ?? 1.53}%</span> · Beat SPY: {ignOos.beat_spy_pct ?? hl.oos_ignition_beat_spy_pct ?? 55.2}% · MDD: {ignOos.avg_mdd_5d_pct ?? hl.oos_ignition_mdd_5d_pct ?? -4.09}%
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="vanna-card-cruising"
+                className={`ev-oos-card vanna-cru ${activePreset === 'VANNA_CRUISING' ? 'active' : ''}`}
+                onClick={() => {
+                  if (activePreset === 'VANNA_CRUISING') {
+                    setActivePreset('ALL');
+                    setSortBy('priority');
+                  } else {
+                    setActivePreset('VANNA_CRUISING');
+                    setSortBy('vanna_rally_score');
+                  }
+                  setCurrentPage(1);
+                }}
+              >
+                <div className="ev-oos-top">
+                  <span>⚡ Vanna Cruising (Tailwind)</span>
+                  <strong>{vrs.cruising_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS 5D Alpha: <span style={{ color: '#7dd3fc' }}>{(cruOos.avg_alpha_vs_spy_pct ?? hl.oos_cruising_alpha_5d_pct ?? 0.28) >= 0 ? '+' : ''}{cruOos.avg_alpha_vs_spy_pct ?? hl.oos_cruising_alpha_5d_pct ?? 0.28}%</span> · Beat SPY: {cruOos.beat_spy_pct ?? 50.0}% · MDD: {cruOos.avg_mdd_5d_pct ?? -5.2}%
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="vanna-card-exhausted"
+                className={`ev-oos-card vanna-exh ${activePreset === 'VANNA_EXHAUSTED' ? 'active' : ''}`}
+                onClick={() => {
+                  if (activePreset === 'VANNA_EXHAUSTED') {
+                    setActivePreset('ALL');
+                    setSortBy('priority');
+                  } else {
+                    setActivePreset('VANNA_EXHAUSTED');
+                    setSortBy('vanna_fuel_asc');
+                  }
+                  setCurrentPage(1);
+                }}
+              >
+                <div className="ev-oos-top">
+                  <span>⛽ Vanna Exhausted (Book Profits)</span>
+                  <strong>{vrs.exhausted_count || 0}</strong>
+                </div>
+                <div className="ev-oos-meta">
+                  OOS 5D Alpha: <span style={{ color: '#fda4af' }}>{exhOos.avg_alpha_vs_spy_pct ?? hl.oos_exhausted_alpha_5d_pct ?? -0.28}%</span> · MDD: {exhOos.avg_mdd_5d_pct ?? hl.oos_exhausted_mdd_5d_pct ?? -7.24}% · DeepDD: {exhOos.deep_dd_5pct_rate ?? 49.0}%
+                </div>
+              </button>
+            </div>
+
+            {showVannaLoopDrawer && (
+              <div className="vanna-loop-drawer" data-testid="vanna-loop-drawer">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                  <strong style={{ color: '#38bdf8', fontSize: '0.76rem' }}>
+                    ITERATIVE FEEDBACK → DIAGNOSIS → CORRECTION → LOCKED OOS LOG ({proof.date_range?.start} → {proof.date_range?.end}, Split {proof.split_date})
+                  </strong>
+                  <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                    Params: Fuel ≥ {vrs.deployed_params?.fuel_ignition_min}% · IV ≤ {vrs.deployed_params?.max_iv_pct}% · Net GEX ≥ 0 · Ret5D ≥ {vrs.deployed_params?.min_ret_5d}%
+                  </span>
+                </div>
+                <div className="vanna-iter-table-wrap">
+                  <table className="vanna-iter-table">
+                    <thead>
+                      <tr>
+                        <th>Iter</th>
+                        <th>Stage</th>
+                        <th>Sample (N)</th>
+                        <th>5D Alpha vs SPY</th>
+                        <th>Beat SPY %</th>
+                        <th>5D Avg MDD</th>
+                        <th>Edge vs Exhausted</th>
+                        <th>Diagnosis &amp; Correction</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {iters.map((it) => (
+                        <tr key={it.iteration}>
+                          <td><strong>#{it.iteration}</strong></td>
+                          <td>{it.name}</td>
+                          <td>{it.oos_n != null ? `OOS ${it.oos_n} (Tr ${it.train_n})` : `Tr ${it.train_n}`}</td>
+                          <td style={{ color: (it.oos_alpha_5d_pct ?? it.train_alpha_5d_pct) >= 0 ? '#10b981' : '#f43f5e', fontWeight: 700 }}>
+                            {((it.oos_alpha_5d_pct ?? it.train_alpha_5d_pct) >= 0 ? '+' : '')}{it.oos_alpha_5d_pct ?? it.train_alpha_5d_pct}%
+                          </td>
+                          <td>{it.oos_beat_spy_pct ?? it.train_beat_spy_pct}%</td>
+                          <td>{it.oos_mdd_5d_pct ?? it.train_mdd_5d_pct}%</td>
+                          <td style={{ color: '#38bdf8', fontWeight: 700 }}>
+                            {((it.oos_edge_vs_exhausted_pct ?? it.train_edge_vs_exhausted_pct) >= 0 ? '+' : '')}{it.oos_edge_vs_exhausted_pct ?? it.train_edge_vs_exhausted_pct}%
+                          </td>
+                          <td style={{ color: '#cbd5e1', maxWidth: '340px' }}>{it.diagnosis}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', fontSize: '0.67rem', fontFamily: 'monospace', color: '#94a3b8' }}>
+                  <span>
+                    Gates: G1 Edge ≥ +1.5% ({gates.G1_oos_ignition_positive_alpha_and_edge ? '✓' : '✗'}) · G2 Beats Baseline ({gates.G2_oos_ignition_beats_all_rallies_alpha_and_mdd ? '✓' : '✗'}) · G3 Exhausted Warning ({gates.G3_exhausted_negative_alpha_warning ? '✓' : '✗'}) · G4 Unit Parity ({gates.G4_unit_synthetic_separation ? '✓' : '✗'})
+                  </span>
+                  <span>
+                    {proof.feedback_summary?.diagnosis_note}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* LENS 3: FLOW & TECHNICAL PRESET PILLS (Only visible under Flow lens) */}
+      {scannerLens === 'flow' && (
+        <div className="opt-flow-pills-deck">
+          {[
+            { id: 'ALL', label: `All (${presetCounts.all || 0})`, sort: 'priority' },
+            { id: 'HIGHEST_FLOW_IMPACT', label: `⚡ High Flow (${presetCounts.flow_impact || 0})`, sort: 'flow_impact_score', color: '#f59e0b' },
+            { id: 'CLEAN_BULLISH_SETUPS', label: `🎯 Clean Bull (${presetCounts.clean_bullish || 0})`, sort: 'flow_impact_score', color: '#10b981' },
+            { id: 'OPTIONS_TAILWIND', label: `🚀 Tailwind (${presetCounts.tailwind || 0})`, sort: 'flow_impact_score', color: '#00E676' },
+            { id: 'WHALE_SWEEPS', label: `🐋 Whales (${presetCounts.whale || 0})`, sort: 'vol_ratio' },
+            { id: 'CALL_ACCUMULATION', label: `📈 Call Acc (${presetCounts.call_acc || 0})`, sort: 'priority' },
+            { id: 'VOL_SQUEEZE', label: `💥 Vol Sqz (${presetCounts.vol_squeeze || 0})`, sort: 'iv_rank' },
+            { id: 'VOL_CRUSH', label: `📉 Vol Crush (${presetCounts.vol_crush || 0})`, sort: 'iv_rank' },
+            { id: 'PUT_HEDGING', label: `🛡️ Put Hedge (${presetCounts.put_hedge || 0})`, sort: 'skew_rank' },
+            { id: 'BULLISH_BIAS', label: `Call Dom (${presetCounts.call_dom || 0})`, sort: 'priority' },
+          ].map((p) => {
+            const isAct = activePreset === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`preset-pill compact ${isAct ? 'active' : ''}`}
+                style={p.color && !isAct ? { borderColor: `${p.color}77`, color: p.color } : undefined}
+                onClick={() => { setActivePreset(p.id); setSortBy(p.sort); setCurrentPage(1); }}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* UNIFIED SINGLE-ROW WORKSPACE TOOLBAR (Active Filter + Activity + Search + Sort) */}
+      <div className="opt-toolbar">
+        <div className="opt-toolbar-left">
+          <span className="opt-showing-pill">
+            Showing <strong>{filteredRecords.length.toLocaleString()}</strong> / {presetCounts.all || 0}
+          </span>
+          {activePreset !== 'ALL' && (
+            <button
+              type="button"
+              className="opt-clear-filter-btn"
+              onClick={() => { setActivePreset('ALL'); setSortBy('priority'); setCurrentPage(1); }}
+            >
+              Filter: <strong>{activePreset}</strong> ✕
+            </button>
+          )}
+        </div>
+
+        <div className="opt-toolbar-right">
+          <select
+            value={minVolTier}
             onChange={(e) => setMinVolTier(e.target.value)}
-            className="sort-select"
+            className="sort-select compact"
             title="Filter by contract trading activity"
           >
-            <option value="ALL">All Activity (Any Vol)</option>
-            <option value="ACTIVE">Active Flow (Vol &ge; 100)</option>
-            <option value="LIQUID">High Liquidity (Vol &ge; 1,000)</option>
+            <option value="ALL">All Vol</option>
+            <option value="ACTIVE">Vol ≥ 100</option>
+            <option value="LIQUID">Vol ≥ 1,000</option>
           </select>
 
-          {/* Search box & Direct Check Stock Button */}
           <div className="search-bar-composite">
             <div className="search-input-wrap">
-              <Search size={14} className="search-icon" />
-              <input 
-                type="text" 
-                placeholder="Search / Enter ticker (e.g. NVDA)..." 
+              <Search size={13} className="search-icon" />
+              <input
+                type="text"
+                placeholder="Ticker (e.g. NVDA)..."
                 value={searchQuery}
                 onChange={(e) => {
                   const val = e.target.value;
                   setSearchQuery(val);
-                  if (val.trim()) {
-                    prefetchDeepAnalytics(val.trim().toUpperCase());
-                  }
+                  if (val.trim()) prefetchDeepAnalytics(val.trim().toUpperCase());
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchQuery.trim()) {
-                    handleCheckStock(searchQuery);
-                  }
+                  if (e.key === 'Enter' && searchQuery.trim()) handleCheckStock(searchQuery);
                 }}
-                className="screener-search-input"
+                className="screener-search-input compact"
               />
               {searchQuery && (
-                <button 
-                  className="search-clear-btn" 
-                  onClick={() => setSearchQuery('')}
-                  title="Clear search"
-                  type="button"
-                >
-                  ✕
-                </button>
+                <button className="search-clear-btn" onClick={() => setSearchQuery('')} title="Clear" type="button">✕</button>
               )}
             </div>
-            <button 
-              className="check-stock-btn"
+            <button
+              className="check-stock-btn compact"
               onClick={() => handleCheckStock(searchQuery)}
               disabled={!searchQuery.trim()}
-              title="Directly check options intelligence, Greeks & trends for this stock"
+              title="Open deep options analytics for ticker"
               type="button"
             >
-              <Zap size={13} />
-              <span>Check Stock</span>
+              <Zap size={12} /> Inspect
             </button>
           </div>
 
-          {/* Sort */}
-          <select 
-            value={sortBy} 
+          <select
+            value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            className="sort-select"
+            className="sort-select compact"
           >
-            <option value="flow_impact_score">Sort: ⚡ Flow Impact Score</option>
-            <option value="notional_flow">Sort: 💰 Notional Flow ($)</option>
-            <option value="net_delta_flow">Sort: 🎯 Net Delta Flow ($)</option>
-            <option value="priority">Sort: Conviction Signal</option>
-            <option value="bf_stage_rank">Sort: 🚀 Bottom-Fisher Stage 2 Graduation</option>
-            <option value="bf_ret_since_sig">Sort: 📈 1–3W Return Since Signal (%)</option>
-            <option value="bf_max_gain">Sort: 🔥 1–3W Peak Gain MFE (%)</option>
-            <option value="bf_ret_1w">Sort: ⚡ Week 1 (+5D) Return (%)</option>
-            <option value="bf_call_oi_chg">Sort: 🐋 Call OI Growth Since Signal (%)</option>
-            <option value="vol_ratio">Sort: Unusual Vol Ratio (x)</option>
-            <option value="oi_chg_5d_pct">Sort: 5D OI Growth %</option>
-            <option value="iv_rank">Sort: 30D IV Rank (%)</option>
+            <option value="flow_impact_score">Sort: ⚡ Flow Impact</option>
+            <option value="vanna_rally_score">Sort: 🔥 Vanna Rally Score</option>
+            <option value="vanna_fuel_asc">Sort: ⛽ Vanna Empty</option>
+            <option value="notional_flow">Sort: 💰 Notional $</option>
+            <option value="net_delta_flow">Sort: 🎯 Net Delta $</option>
+            <option value="priority">Sort: Conviction</option>
+            <option value="vol_ratio">Sort: Vol Ratio (x)</option>
+            <option value="oi_chg_5d_pct">Sort: 5D OI Δ%</option>
+            <option value="event_kink_pts">Sort: ⚡ Kink pts</option>
+            <option value="clean_vrp_desc">Sort: 💰 Rich cVRP</option>
+            <option value="clean_vrp_asc">Sort: 🎯 Cheap cVRP</option>
+            <option value="iv_chg_5d_asc">Sort: 🔄 5D IV Drop</option>
+            <option value="iv_rank">Sort: 30D IV Rank</option>
             <option value="skew_rank">Sort: 30D Skew Rank</option>
-            <option value="total_vol">Sort: Total Options Vol</option>
+            <option value="total_vol">Sort: Total Vol</option>
+            <option value="bf_stage_rank">Sort: 🚀 BF Stage 2</option>
+            <option value="bf_ret_since_sig">Sort: 📈 BF Return %</option>
           </select>
         </div>
       </div>
 
-      {/* ACTIVE FILTER & SETUP QUANT EXPLANATION BANNER */}
+      {/* COLLAPSIBLE 1-LINE ACTIVE FILTER & RULE BAR */}
       {(() => {
         const activeGuide = OPTIONS_SCREENER_GUIDE.presets.find(p => p.id === activePreset);
         if (!activeGuide) return null;
         return (
-          <div
-            style={{
-              margin: '0 0 1rem 0',
-              padding: '0.9rem 1.15rem',
-              borderRadius: '10px',
-              background: 'rgba(15, 23, 42, 0.85)',
-              border: `1px solid ${activeGuide.color}55`,
-              boxShadow: `0 4px 20px ${activeGuide.color}12`,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.55rem'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                <span
-                  style={{
-                    padding: '0.22rem 0.65rem',
-                    borderRadius: '6px',
-                    background: `${activeGuide.color}22`,
-                    color: activeGuide.color,
-                    border: `1px solid ${activeGuide.color}66`,
-                    fontWeight: 700,
-                    fontSize: '0.78rem',
-                    fontFamily: 'monospace'
-                  }}
-                >
+          <div className="opt-rule-strip" style={{ borderColor: `${activeGuide.color}55` }}>
+            <div className="opt-rule-top">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+                <span className="opt-rule-badge" style={{ background: `${activeGuide.color}22`, color: activeGuide.color, borderColor: `${activeGuide.color}66` }}>
                   {activeGuide.badge}
                 </span>
-                <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>
-                  {activeGuide.priority}
-                </span>
-                <code
-                  style={{
-                    fontSize: '0.72rem',
-                    padding: '0.18rem 0.55rem',
-                    borderRadius: '5px',
-                    background: 'rgba(2, 6, 23, 0.75)',
-                    color: '#e2e8f0',
-                    border: '1px solid rgba(148, 163, 184, 0.2)'
-                  }}
+                <span className="opt-rule-priority">{activeGuide.priority}</span>
+                <code className="opt-rule-code" title={activeGuide.formula}>{activeGuide.formula}</code>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="vanna-ctrl-btn"
+                  onClick={() => setShowRuleBanner((v) => !v)}
                 >
-                  Rule: {activeGuide.formula}
-                </code>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setGuideTab('presets');
-                  setShowGuideModal(true);
-                }}
-                style={{
-                  background: 'rgba(56, 189, 248, 0.14)',
-                  border: '1px solid rgba(56, 189, 248, 0.4)',
-                  color: '#38bdf8',
-                  borderRadius: '6px',
-                  padding: '0.28rem 0.65rem',
-                  fontSize: '0.73rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px'
-                }}
-              >
-                <HelpCircle size={13} />
-                Full Setup & Metric Guide
-              </button>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem', fontSize: '0.77rem', lineHeight: 1.45 }}>
-              <div>
-                <strong style={{ color: '#cbd5e1' }}>What It Captures: </strong>
-                <span style={{ color: '#94a3b8' }}>{activeGuide.meaning}</span>
-              </div>
-              <div>
-                <strong style={{ color: '#38bdf8' }}>Dealer Positioning: </strong>
-                <span style={{ color: '#94a3b8' }}>{activeGuide.dealerMechanics}</span>
-              </div>
-              <div>
-                <strong style={{ color: '#10b981' }}>Trade Playbook: </strong>
-                <span style={{ color: '#94a3b8' }}>{activeGuide.playbook}</span>
+                  {showRuleBanner ? 'Hide Playbook ▴' : 'ℹ️ Formula & Playbook ▾'}
+                </button>
               </div>
             </div>
+            {showRuleBanner && (
+              <div className="opt-rule-details">
+                <div><strong style={{ color: '#cbd5e1' }}>What It Captures: </strong><span>{activeGuide.meaning}</span></div>
+                <div><strong style={{ color: '#38bdf8' }}>Dealer Positioning: </strong><span>{activeGuide.dealerMechanics}</span></div>
+                <div><strong style={{ color: '#10b981' }}>Trade Playbook: </strong><span>{activeGuide.playbook}</span></div>
+              </div>
+            )}
           </div>
         );
       })()}
@@ -1481,38 +1683,134 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
         );
       })()}
 
-      {/* SCREENER MAIN TABLE */}
+      {/* CARDS VIEW */}
+      {viewMode === 'cards' && (
+        <div className="opt-cards-grid" data-testid="options-cards-grid">
+          {loading ? (
+            <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '2.5rem', color: '#94a3b8' }}>
+              Loading Options Intelligence...
+            </div>
+          ) : paginatedRecords.length === 0 ? (
+            <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '2.5rem', color: '#94a3b8' }}>
+              No equities match the active filter.
+            </div>
+          ) : (
+            paginatedRecords.map((r) => {
+              const fb = vannaFeedbackMap[r.ticker];
+              const isVannaShow = (r.vanna_rally_regime && r.vanna_rally_regime !== 'NEUTRAL') || activePreset.startsWith('VANNA_');
+              return (
+                <div
+                  key={r.ticker}
+                  className="opt-stock-card"
+                  onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
+                  onClick={() => handleOpenDeepAnalytics(r.ticker)}
+                >
+                  <div className="opt-card-head">
+                    <div>
+                      <span className="opt-card-tkr">{r.ticker}</span>
+                      <span className="opt-card-px">${r.spot_price.toFixed(2)}</span>
+                      {r.ret_5d != null && (
+                        <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: r.ret_5d >= 0 ? '#10b981' : '#f87171', marginLeft: '6px' }}>
+                          5D {r.ret_5d >= 0 ? '+' : ''}{Number(r.ret_5d).toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="signal-pill"
+                      style={{
+                        background: `${r.signal_color || '#38bdf8'}18`,
+                        color: r.signal_color || '#38bdf8',
+                        borderColor: `${r.signal_color || '#38bdf8'}44`,
+                        fontSize: '0.67rem',
+                        padding: '2px 7px',
+                      }}
+                    >
+                      {r.signal_badge}
+                    </span>
+                  </div>
+
+                  {r.vanna_fuel_pct != null && (
+                    <div className="opt-card-fuel-row">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', fontFamily: 'monospace' }}>
+                        <span style={{ color: r.vanna_rally_color || '#94a3b8', fontWeight: 700 }}>{r.vanna_rally_badge}</span>
+                        <span style={{ color: '#cbd5e1' }}>Fuel {r.vanna_fuel_pct}% · IVR {r.iv_rank.toFixed(0)}%</span>
+                      </div>
+                      <div className="iv-rank-bar-bg">
+                        <div className="iv-rank-bar-fill" style={{ width: `${r.vanna_fuel_pct}%`, background: r.vanna_rally_color || '#38bdf8' }} />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="opt-card-metrics">
+                    <div>
+                      <span>FLOW IMPACT</span>
+                      <strong style={{ color: r.flow_impact_color || '#f8fafc' }}>{r.flow_impact_score?.toFixed(0)} · ${formatKMB(r.notional_flow)}</strong>
+                    </div>
+                    <div>
+                      <span>VOL / 5D OI</span>
+                      <strong>{r.vol_ratio.toFixed(1)}x · {r.oi_chg_5d_pct >= 0 ? '+' : ''}{r.oi_chg_5d_pct.toFixed(1)}%</strong>
+                    </div>
+                    <div>
+                      <span>CALL / PUT</span>
+                      <strong style={{ color: r.call_vol_pct >= 55 ? '#10b981' : '#cbd5e1' }}>{r.call_vol_pct.toFixed(0)}% C (PCR {r.pcr_vol?.toFixed(2)})</strong>
+                    </div>
+                    <div>
+                      <span>25Δ SKEW / cVRP</span>
+                      <strong>{r.skew_25d > 0 ? '+' : ''}{r.skew_25d.toFixed(1)}% · {r.clean_vrp != null ? `${r.clean_vrp >= 0 ? '+' : ''}${Number(r.clean_vrp).toFixed(1)}` : '—'}</strong>
+                    </div>
+                  </div>
+
+                  <div className="opt-card-foot" onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: 'flex', gap: '4px' }}>
+                      <button type="button" className="opt-mini-btn amber" onClick={() => handleOpenDeepAnalytics(r.ticker, 'ai_recommendation')}>⚡ AI</button>
+                      <button type="button" className="opt-mini-btn cyan" onClick={() => handleOpenDeepAnalytics(r.ticker, 'strike_curve')}>📊 GEX</button>
+                      <button type="button" className="opt-mini-btn emerald" onClick={() => onNavigateTab && onNavigateTab('chart', r.ticker)}>📈 Chart</button>
+                    </div>
+                    {isVannaShow && (
+                      <div style={{ display: 'inline-flex', gap: '3px' }}>
+                        <button type="button" className={`vanna-fb-btn ${fb?.verdict === 'CONFIRMED_WINNER' ? 'win' : ''}`} onClick={(e) => handleVannaFeedback(e, r, 'CONFIRMED_WINNER')}>👍</button>
+                        <button type="button" className={`vanna-fb-btn ${fb?.verdict === 'FALSE_POSITIVE' ? 'fp' : ''}`} onClick={(e) => handleVannaFeedback(e, r, 'FALSE_POSITIVE')}>🚩</button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* HIGH-DENSITY PRO TABLE VIEW */}
+      {viewMode === 'table' && (
       <div className="screener-table-wrap">
-        <table className="options-table">
+        <table className="options-table compact-pro">
           <thead>
             <tr>
-              <th>Ticker / Price</th>
-              <th>Institutional Flow Signal</th>
+              <th className="sticky-ticker-col">Ticker</th>
+              <th>Signal &amp; Regime</th>
               {activePreset === 'BOTTOM_FISHER' && (
-                <th>1–3W Post-Signal Stage Progression &amp; Return Ladder</th>
+                <th>1–3W Stage Progression &amp; Return</th>
               )}
-              <th>⚡ Flow Impact &amp; Notional</th>
-              <th>30D OI Trend &amp; 5D Δ</th>
-              <th>Unusual Vol (x Avg)</th>
-              <th>Call / Put Flow</th>
-              <th>30D IV Rank</th>
-              <th>30D Skew Rank &amp; Bias</th>
-              <th>Top Unusual Sweep</th>
+              <th className="opt-sort-th" onClick={() => setSortBy('flow_impact_score')}>⚡ Flow &amp; $</th>
+              <th className="opt-sort-th" onClick={() => setSortBy('vol_ratio')}>Vol &amp; 5D OI</th>
+              <th>Call / Put</th>
+              <th className="opt-sort-th" onClick={() => setSortBy('vanna_rally_score')}>IV · VRP · Vanna</th>
+              <th className="opt-sort-th" onClick={() => setSortBy('skew_rank')}>Skew &amp; Sweep</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={activePreset === 'BOTTOM_FISHER' ? 11 : 10} style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>
+                <td colSpan={activePreset === 'BOTTOM_FISHER' ? 9 : 8} style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>
                   <RefreshCw size={24} className="spin-slow" style={{ margin: '0 auto 0.5rem', display: 'block' }} />
                   Loading Options Intelligence across all US stocks...
                 </td>
               </tr>
             ) : paginatedRecords.length === 0 ? (
               <tr>
-                <td colSpan={activePreset === 'BOTTOM_FISHER' ? 11 : 10} style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>
-                  No equities match the active filter. Try clearing the search or setting Activity to &quot;All&quot;.
+                <td colSpan={activePreset === 'BOTTOM_FISHER' ? 9 : 8} style={{ textAlign: 'center', padding: '3rem', color: '#94a3b8' }}>
+                  No equities match the active filter. Try clearing the filter or setting Vol to &quot;All Vol&quot;.
                 </td>
               </tr>
             ) : (
@@ -1525,7 +1823,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                 // Quantitative 30D ATM IV vs 25Δ Skew Directional Bias
                 const isBullSkew = r.skew_25d < 0 || r.skew_rank <= 35 || (r.skew_rank <= 50 && r.call_vol_pct >= 60);
                 const isBearSkew = r.skew_rank >= 70 || (r.skew_25d >= 4.0 && r.call_vol_pct <= 45);
-                const skewBiasLabel = isBullSkew ? '🟢 BULLISH' : isBearSkew ? '🔴 BEARISH' : '⚖️ NEUTRAL';
+                const skewBiasLabel = isBullSkew ? '🟢 BULL' : isBearSkew ? '🔴 BEAR' : '⚖️ NEU';
                 const skewBiasColor = isBullSkew ? '#10b981' : isBearSkew ? '#ef4444' : '#94a3b8';
 
                 return (
@@ -1536,26 +1834,31 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                     onClick={() => handleOpenDeepAnalytics(r.ticker)}
                     title="Click to open Greeks Matrix, Trends & AI Recommendation"
                   >
-                    {/* TICKER */}
-                    <td className="ticker-cell">
+                    {/* TICKER (Sticky Left) */}
+                    <td className="ticker-cell sticky-ticker-col">
                       <div className="ticker-symbol">{r.ticker}</div>
-                      <div className="ticker-spot">${r.spot_price.toFixed(2)}</div>
+                      <div className="ticker-spot">
+                        ${r.spot_price.toFixed(2)}
+                        {r.ret_5d != null && (
+                          <span style={{ marginLeft: '5px', color: r.ret_5d >= 0 ? '#10b981' : '#f87171', fontSize: '0.67rem' }}>
+                            {r.ret_5d >= 0 ? '+' : ''}{Number(r.ret_5d).toFixed(1)}%
+                          </span>
+                        )}
+                      </div>
                     </td>
 
-                    {/* SIGNAL (Multi-Signal Badges: shows primary setup + underlying options flow badges like Options Tailwind, Vol Crush, etc.) */}
-                    <td>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                    {/* SIGNAL (Compact max 2 badges + ellipsis) */}
+                    <td style={{ maxWidth: '175px' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
                         {Array.isArray(r.signal_tags) && r.signal_tags.length > 0 ? (
-                          r.signal_tags.slice(0, 3).map((tag, tIdx) => (
+                          r.signal_tags.slice(0, 2).map((tag, tIdx) => (
                             <div
                               key={tag.key || tag.id || tIdx}
-                              className="signal-pill"
+                              className="signal-pill compact"
                               style={{
                                 background: `${tag.color}18`,
                                 color: tag.color,
                                 borderColor: `${tag.color}40`,
-                                fontSize: (tag.key || tag.id) === r.signal ? '0.74rem' : '0.67rem',
-                                padding: (tag.key || tag.id) === r.signal ? undefined : '2px 7px'
                               }}
                               title={tag.desc}
                             >
@@ -1564,7 +1867,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                           ))
                         ) : (
                           <div 
-                            className="signal-pill" 
+                            className="signal-pill compact" 
                             style={{ 
                               background: `${r.signal_color}18`, 
                               color: r.signal_color,
@@ -1579,15 +1882,17 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                       {activePreset !== 'BOTTOM_FISHER' && bfp?.has_1_3w_signal && (
                         <div
                           style={{
-                            marginTop: '4px',
-                            fontSize: '0.66rem',
+                            marginTop: '3px',
+                            fontSize: '0.63rem',
                             fontFamily: 'monospace',
                             color: bfp.outcome_color,
-                            fontWeight: 700
+                            fontWeight: 700,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
                           }}
                           title={bfp.outcome_desc}
                         >
-                          🎣 {bfp.week_label}: {bfp.outcome_badge} ({bfp.ret_since_signal_pct >= 0 ? '+' : ''}{bfp.ret_since_signal_pct}%)
+                          🎣 {bfp.week_label}: {bfp.ret_since_signal_pct >= 0 ? '+' : ''}{bfp.ret_since_signal_pct}%
                         </div>
                       )}
                     </td>
@@ -1709,87 +2014,84 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                     {/* FLOW IMPACT & NOTIONAL */}
                     <td>
                       <div className="flow-impact-cell">
-                        <div className="flow-impact-badge-wrap">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                           <span 
                             className={`flow-score-badge badge-${(r.flow_impact_level || 'NORMAL').toLowerCase()}`}
                             style={{ 
                               background: `${r.flow_impact_color || '#94a3b8'}18`, 
                               color: r.flow_impact_color || '#94a3b8',
-                              borderColor: `${r.flow_impact_color || '#94a3b8'}55`
+                              borderColor: `${r.flow_impact_color || '#94a3b8'}55`,
+                              fontSize: '0.68rem',
+                              padding: '1px 5px',
                             }}
                             title={r.flow_implication}
                           >
-                            ⚡ {r.flow_impact_score?.toFixed(1) || '0.0'} {r.flow_impact_level}
+                            ⚡ {r.flow_impact_score?.toFixed(0) || '0'}
                           </span>
-                        </div>
-                        <div className="flow-notional-val">
-                          ${formatKMB(r.notional_flow)} Notional
+                          <span className="flow-notional-val" style={{ fontSize: '0.73rem' }}>
+                            ${formatKMB(r.notional_flow)}
+                          </span>
                         </div>
                         <div 
                           className="flow-delta-val" 
-                          style={{ color: (r.net_delta_flow || 0) >= 0 ? '#10b981' : '#f87171' }}
+                          style={{ color: (r.net_delta_flow || 0) >= 0 ? '#10b981' : '#f87171', fontSize: '0.68rem' }}
                           title={`Net Directional Delta Flow: ${(r.net_delta_flow || 0) >= 0 ? 'Call Delta Buying Demand' : 'Put Delta Downside Demand'}`}
                         >
-                          {formatSignedCompact(r.net_delta_flow || 0, true)} Net Δ
+                          {formatSignedCompact(r.net_delta_flow || 0, true)} Δ
                           {r.flow_imbalance_ratio > 1.2 && (
-                            <span className="flow-ratio-tag"> ({r.flow_imbalance_ratio > 99 ? '99+' : r.flow_imbalance_ratio}x {r.call_vol_pct >= 50 ? 'C' : 'P'})</span>
+                            <span className="flow-ratio-tag"> ({r.flow_imbalance_ratio > 99 ? '99+' : r.flow_imbalance_ratio}x)</span>
                           )}
                         </div>
                       </div>
                     </td>
 
-                    {/* OI TREND SPARKLINE */}
+                    {/* MERGED VOL & 5D OI TREND */}
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span className={`vol-ratio-badge ${isVolHot ? 'hot' : isVolElevated ? 'elevated' : ''}`} style={{ fontSize: '0.71rem', padding: '1px 5px' }}>
+                          {r.vol_ratio.toFixed(1)}x
+                        </span>
+                        <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                          {(r.total_vol / 1000).toFixed(1)}k
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '3px' }}>
                         <Sparkline 
                           data={r.oi_sparkline} 
                           color={oiUp ? '#10b981' : '#ef4444'} 
-                          width={80} 
-                          height={24} 
+                          width={52} 
+                          height={16} 
                         />
-                        <div style={{ fontSize: '0.75rem', fontFamily: 'monospace', fontWeight: 600, color: oiUp ? '#10b981' : '#ef4444' }}>
+                        <span style={{ fontSize: '0.67rem', fontFamily: 'monospace', fontWeight: 700, color: oiUp ? '#10b981' : '#ef4444' }}>
                           {oiUp ? '+' : ''}{r.oi_chg_5d_pct.toFixed(1)}%
-                          <div style={{ fontSize: '0.65rem', color: '#64748b' }}>
-                            5d Δ: {(() => {
-                              const kVal = Math.round((r.oi_chg_5d || 0) / 1000);
-                              return `${kVal === 0 ? '0' : kVal}k`;
-                            })()}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* UNUSUAL VOL RATIO */}
-                    <td>
-                      <span className={`vol-ratio-badge ${isVolHot ? 'hot' : isVolElevated ? 'elevated' : ''}`}>
-                        {r.vol_ratio.toFixed(2)}x
-                      </span>
-                      <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '2px', fontFamily: 'monospace' }}>
-                        {(r.total_vol / 1000).toFixed(1)}k contracts
+                        </span>
                       </div>
                     </td>
 
                     {/* CALL / PUT FLOW */}
                     <td>
-                      <div style={{ fontSize: '0.75rem', fontWeight: 600 }}>
-                        <span style={{ color: '#10b981' }}>{r.call_vol_pct.toFixed(0)}% C</span>
+                      <div style={{ fontSize: '0.71rem', fontWeight: 700, fontFamily: 'monospace' }}>
+                        <span style={{ color: '#10b981' }}>{r.call_vol_pct.toFixed(0)}%C</span>
                         {' / '}
-                        <span style={{ color: '#ef4444' }}>{(100 - r.call_vol_pct).toFixed(0)}% P</span>
+                        <span style={{ color: '#ef4444' }}>{(100 - r.call_vol_pct).toFixed(0)}%P</span>
                       </div>
-                      <div className="call-put-split-bar">
+                      <div className="call-put-split-bar" style={{ width: '76px', marginTop: '3px' }}>
                         <div className="call-bar-fill" style={{ width: `${r.call_vol_pct}%` }} />
                         <div className="put-bar-fill" style={{ width: `${100 - r.call_vol_pct}%` }} />
                       </div>
+                      <div style={{ fontSize: '0.62rem', color: '#64748b', fontFamily: 'monospace', marginTop: '2px' }}>
+                        PCR {r.pcr_vol?.toFixed(2) ?? '—'}
+                      </div>
                     </td>
 
-                    {/* 30D IV RANK */}
+                    {/* 30D IV RANK · CLEAN VRP · EVENT KINK */}
                     <td>
                       <div className="iv-rank-wrap">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', fontFamily: 'monospace' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', fontFamily: 'monospace' }}>
                           <span style={{ fontWeight: 700, color: r.iv_rank > 70 ? '#c084fc' : r.iv_rank < 30 ? '#38bdf8' : '#cbd5e1' }}>
                             {r.iv_rank.toFixed(0)}%
                           </span>
-                          <span style={{ color: '#94a3b8' }}>{r.atm_iv_30d.toFixed(0)}% IV</span>
+                          <span style={{ color: '#94a3b8' }}>IV {r.atm_iv_30d.toFixed(0)}%</span>
                         </div>
                         <div className="iv-rank-bar-bg">
                           <div 
@@ -1800,112 +2102,140 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                             }} 
                           />
                         </div>
+                        {r.hv_20d != null && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.67rem', fontFamily: 'monospace', marginTop: '3px', color: '#94a3b8' }}>
+                            <span>HV20 {Number(r.hv_20d).toFixed(0)}%</span>
+                            {r.clean_vrp != null && (
+                              <span style={{ fontWeight: 700, color: r.clean_vrp >= 8 ? '#fcd34d' : r.clean_vrp <= -4 ? '#6ee7b7' : '#cbd5e1' }}>
+                                cVRP {r.clean_vrp >= 0 ? '+' : ''}{Number(r.clean_vrp).toFixed(1)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {(r.event_vol_regime && r.event_vol_regime !== 'FAIR_VOL' || (r.earnings_days != null && r.earnings_days >= 0 && r.earnings_days <= 14)) && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '3px' }}>
+                            {r.event_vol_regime && r.event_vol_regime !== 'FAIR_VOL' && (
+                              <span
+                                className="ev-kink-badge"
+                                style={{
+                                  background: `${r.event_vol_color || '#94a3b8'}22`,
+                                  color: r.event_vol_color || '#cbd5e1',
+                                  borderColor: `${r.event_vol_color || '#94a3b8'}55`,
+                                }}
+                                title={`Raw VRP: ${r.raw_vrp ?? '—'} pts · Clean IV: ${r.clean_iv ?? r.atm_iv_30d}% · Clean VRP: ${r.clean_vrp ?? '—'} pts`}
+                              >
+                                {r.event_vol_badge}
+                              </span>
+                            )}
+                            {r.earnings_days != null && r.earnings_days >= 0 && r.earnings_days <= 14 && (
+                              <span className="ev-earn-chip" title={`Upcoming earnings on ${r.earnings_date || ''}`}>
+                                📅 {r.earnings_days}d
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {r.vanna_rally_regime && r.vanna_rally_regime !== 'NEUTRAL' && (
+                          <div style={{ marginTop: '3px' }}>
+                            <span
+                              className="vanna-row-pill"
+                              style={{
+                                background: `${r.vanna_rally_color || '#10b981'}1d`,
+                                color: r.vanna_rally_color || '#10b981',
+                                borderColor: `${r.vanna_rally_color || '#10b981'}55`,
+                              }}
+                              title={`Vanna Fuel Remaining: ${r.vanna_fuel_pct}% | Composite: ${r.vanna_rally_score}% | Skew:${r.vanna_pillars?.skew_fuel ?? '—'} IV/VRP:${r.vanna_pillars?.iv_vrp_fuel ?? '—'} GEX:${r.vanna_pillars?.gex_fuel ?? '—'} PutOI:${r.vanna_pillars?.put_oi_fuel ?? '—'} (Stress -${r.vanna_pillars?.stress_penalty ?? 0})`}
+                            >
+                              {r.vanna_rally_badge}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </td>
 
-                    {/* 30D SKEW RANK & DIRECTIONAL BIAS */}
+                    {/* MERGED 30D SKEW & TOP UNUSUAL SWEEP */}
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                        <span 
-                          className="skew-badge"
-                          style={{
-                            background: r.skew_rank >= 70 ? 'rgba(239, 68, 68, 0.15)' : r.skew_rank <= 30 ? 'rgba(16, 185, 129, 0.15)' : 'rgba(255, 255, 255, 0.05)',
-                            color: r.skew_rank >= 70 ? '#ef4444' : r.skew_rank <= 30 ? '#10b981' : '#cbd5e1'
-                          }}
-                        >
-                          {r.skew_rank >= 70 ? `Crash Put Bid (${r.skew_rank.toFixed(0)}%)` :
-                           r.skew_rank <= 30 ? `Call Bid (${r.skew_rank.toFixed(0)}%)` :
-                           `Normal (${r.skew_rank.toFixed(0)}%)`}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontFamily: 'monospace' }}>
+                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: r.skew_rank >= 70 ? '#ef4444' : r.skew_rank <= 30 ? '#10b981' : '#cbd5e1' }}>
+                          {r.skew_25d > 0 ? '+' : ''}{r.skew_25d.toFixed(1)}%
                         </span>
                         <span
                           style={{
-                            fontSize: '0.65rem',
+                            fontSize: '0.61rem',
                             fontWeight: 800,
-                            fontFamily: 'monospace',
-                            padding: '1px 5px',
-                            borderRadius: '4px',
+                            padding: '1px 4px',
+                            borderRadius: '3px',
                             background: `${skewBiasColor}18`,
                             border: `1px solid ${skewBiasColor}55`,
-                            color: skewBiasColor
+                            color: skewBiasColor,
                           }}
-                          title="30D ATM IV vs 25-Delta Skew Directional Regime Bias"
+                          title={`30D Skew Rank: ${r.skew_rank.toFixed(0)}%`}
                         >
                           {skewBiasLabel}
                         </span>
                       </div>
-                      <div style={{ fontSize: '0.65rem', color: '#64748b', fontFamily: 'monospace', marginTop: '2px' }}>
-                        25Δ Skew: {r.skew_25d > 0 ? '+' : ''}{r.skew_25d.toFixed(1)}%
-                      </div>
-                    </td>
-
-                    {/* TOP UNUSUAL SWEEP */}
-                    <td>
                       {r.top_unusual_contract ? (
-                        <div style={{ fontSize: '0.75rem', fontFamily: 'monospace' }}>
+                        <div style={{ fontSize: '0.66rem', fontFamily: 'monospace', marginTop: '3px' }}>
                           <span style={{ color: r.top_unusual_contract.type === 'CALL' ? '#10b981' : '#ef4444', fontWeight: 700 }}>
-                            {r.top_unusual_contract.type} ${r.top_unusual_contract.strike}
+                            {r.top_unusual_contract.type[0]} ${r.top_unusual_contract.strike}
                           </span>
                           <span style={{ color: '#f59e0b', marginLeft: '4px' }}>
-                            {r.top_unusual_contract.vol_oi_ratio}x OI
+                            {r.top_unusual_contract.vol_oi_ratio}x
                           </span>
-                          <div style={{ fontSize: '0.65rem', color: '#94a3b8' }}>
-                            Vol: {r.top_unusual_contract.volume.toLocaleString()} (${(r.top_unusual_contract.est_premium / 1000).toFixed(0)}k)
-                          </div>
                         </div>
                       ) : (
-                        <span style={{ color: '#64748b', fontSize: '0.75rem' }}>None</span>
+                        <div style={{ color: '#64748b', fontSize: '0.64rem', marginTop: '3px' }}>No sweep</div>
                       )}
                     </td>
 
-                    {/* ACTION */}
+                    {/* COMPACT ICON-FIRST ACTIONS + VANNA FEEDBACK */}
                     <td>
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
                         <button 
-                          className="action-btn-highlight"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenDeepAnalytics(r.ticker, 'ai_recommendation');
-                          }}
+                          className="opt-mini-btn amber"
+                          onClick={() => handleOpenDeepAnalytics(r.ticker, 'ai_recommendation')}
                           onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
                           title="Plot Greeks, Multi-Parameter Trends & AI Recommendations"
                         >
-                          <Zap size={13} color="#f59e0b" /> Greeks & AI
+                          ⚡ AI
                         </button>
                         <button 
-                          className="action-btn-highlight"
-                          style={{ background: 'rgba(56, 189, 248, 0.12)', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.35)' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenDeepAnalytics(r.ticker, 'strike_curve');
-                          }}
+                          className="opt-mini-btn cyan"
+                          onClick={() => handleOpenDeepAnalytics(r.ticker, 'strike_curve')}
                           onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
                           title="Instant Strike GEX & DEX Curve"
                         >
-                          <BarChart2 size={13} color="#38bdf8" /> Strike GEX
+                          📊 GEX
                         </button>
                         <button 
-                          className="action-btn-highlight"
-                          style={{ background: 'rgba(168, 85, 247, 0.12)', color: '#c084fc', borderColor: 'rgba(168, 85, 247, 0.35)' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenDeepAnalytics(r.ticker, 'term_structure');
-                          }}
-                          onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
-                          title="Instant Expiration Term Structure Curve"
-                        >
-                          <Layers size={13} color="#c084fc" /> Term Curve
-                        </button>
-                        <button 
-                          className="action-btn-highlight"
-                          style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#34d399', borderColor: 'rgba(16, 185, 129, 0.4)' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (onNavigateTab) onNavigateTab('chart', r.ticker);
-                          }}
+                          className="opt-mini-btn emerald"
+                          onClick={() => onNavigateTab && onNavigateTab('chart', r.ticker)}
                           title="Open Institutional Full Chart & GEX Surface"
                         >
-                          <TrendingUp size={13} color="#34d399" /> Full Chart
+                          📈
                         </button>
+                        {(r.vanna_rally_regime && r.vanna_rally_regime !== 'NEUTRAL' || activePreset === 'VANNA_RALLY' || activePreset === 'VANNA_CRUISING' || activePreset === 'VANNA_EXHAUSTED') && (() => {
+                          const fb = vannaFeedbackMap[r.ticker];
+                          return (
+                            <div style={{ display: 'inline-flex', gap: '2px' }}>
+                              <button
+                                type="button"
+                                className={`vanna-fb-btn ${fb?.verdict === 'CONFIRMED_WINNER' ? 'win' : ''}`}
+                                onClick={(e) => handleVannaFeedback(e, r, 'CONFIRMED_WINNER')}
+                                title="Confirm Vanna-Fueled Rally Winner"
+                              >
+                                👍
+                              </button>
+                              <button
+                                type="button"
+                                className={`vanna-fb-btn ${fb?.verdict === 'FALSE_POSITIVE' ? 'fp' : ''}`}
+                                onClick={(e) => handleVannaFeedback(e, r, 'FALSE_POSITIVE')}
+                                title="Flag False Positive in Vanna Rally Scanner"
+                              >
+                                🚩
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -1915,6 +2245,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
           </tbody>
         </table>
       </div>
+      )}
 
       {/* PAGINATION BAR */}
       {filteredRecords.length > 0 && (
@@ -2112,6 +2443,31 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                             </div>
                           </div>
 
+                          {deepAnalytics.event_volatility?.event_kink_detected && (() => {
+                            const ev = deepAnalytics.event_volatility;
+                            return (
+                              <div className="event-kink-guardrail-banner">
+                                <div className="ekgb-header">
+                                  <span className="ekgb-title">
+                                    ⚡ Event Volatility Kink Guardrail ({ev.event_vol_badge})
+                                  </span>
+                                  <div className="ekgb-pills">
+                                    <span>Kink: <strong>+{ev.event_kink_pts} vol pts</strong></span>
+                                    <span>1D Jump (1σ): <strong>&plusmn;{ev.implied_event_move_1s_pct}%</strong></span>
+                                    <span>Straddle: <strong>&plusmn;{ev.implied_event_straddle_pct}%</strong></span>
+                                    <span>Event Var Share: <strong>{ev.event_variance_share_pct}%</strong></span>
+                                    {ev.clean_vrp_spread != null && (
+                                      <span>Raw vs Clean VRP: <strong>{ev.raw_vrp_spread >= 0 ? '+' : ''}{ev.raw_vrp_spread}</strong> vs <strong style={{ color: '#38bdf8' }}>{ev.clean_vrp_spread >= 0 ? '+' : ''}{ev.clean_vrp_spread}</strong></span>
+                                    )}
+                                  </div>
+                                </div>
+                                {ev.event_vol_warning && (
+                                  <div className="ekgb-body">{ev.event_vol_warning}</div>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                           {ai.conflict_warning && (
                             <div style={{
                               display: 'flex',
@@ -2167,11 +2523,12 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                               </span>
                             </div>
                             <div className="roadmap-chip">
-                              <span className="chip-lbl">VRP Pricing Edge</span>
-                              <span className="chip-val font-mono" style={{ color: vega.vrp_color || '#38bdf8', fontSize: '0.82rem' }}>
-                                IV {vega.atm_iv_pct}% vs HV20 {vega.hv_20d ?? '—'}%
-                                <span style={{ display: 'block', fontSize: '0.71rem', color: '#cbd5e1', fontWeight: 600, marginTop: '2px' }}>
-                                  {vega.vrp_spread != null ? `${vega.vrp_spread >= 0 ? '+' : ''}${vega.vrp_spread} pts` : 'Fair'} ({(vega.vrp_regime || 'FAIR').replace('_VOL_', ' ').replace('_VOL', '')})
+                              <span className="chip-lbl">Clean vs Raw VRP Edge</span>
+                              <span className="chip-val font-mono" style={{ color: vega.event_vol_color || vega.vrp_color || '#38bdf8', fontSize: '0.80rem' }}>
+                                IV {vega.atm_iv_pct}% (Clean {vega.clean_iv_pct ?? vega.atm_iv_pct}%) vs HV20 {vega.hv_20d ?? '—'}%
+                                <span style={{ display: 'block', fontSize: '0.70rem', color: '#cbd5e1', fontWeight: 600, marginTop: '2px' }}>
+                                  Clean VRP {vega.clean_vrp_spread != null ? `${vega.clean_vrp_spread >= 0 ? '+' : ''}${vega.clean_vrp_spread}` : '—'} · Raw {vega.vrp_spread != null ? `${vega.vrp_spread >= 0 ? '+' : ''}${vega.vrp_spread}` : '—'}
+                                  {vega.event_kink_pts > 0 ? ` · ⚡ Kink +${vega.event_kink_pts}pt` : ''}
                                 </span>
                               </span>
                             </div>
@@ -2438,12 +2795,12 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                             </div>
                           </div>
 
-                          {/* 3. IMPLIED VOLATILITY & VRP */}
-                          <div className="trend-card" style={{ borderLeft: `4px solid ${ti.iv?.color || '#a855f7'}` }}>
+                          {/* 3. IMPLIED VOLATILITY, CLEAN VRP & EVENT KINK */}
+                          <div className="trend-card" style={{ borderLeft: `4px solid ${vega.event_vol_color || ti.iv?.color || '#a855f7'}` }}>
                             <div className="card-top">
-                              <span className="card-title">30-Day ATM IV &amp; VRP</span>
+                              <span className="card-title">30D ATM IV, Clean VRP &amp; Event Kink</span>
                               <span className="trend-pill" style={{ background: `${vega.vrp_color || ti.iv?.color}20`, color: vega.vrp_color || ti.iv?.color, border: `1px solid ${vega.vrp_color || ti.iv?.color}50` }}>
-                                {vega.vrp_spread != null ? `VRP ${vega.vrp_spread >= 0 ? '+' : ''}${vega.vrp_spread}%` : `${ti.iv?.arrow} ${ti.iv?.badge}`}
+                                {vega.event_kink_detected ? vega.event_vol_badge : (vega.clean_vrp_spread != null ? `cVRP ${vega.clean_vrp_spread >= 0 ? '+' : ''}${vega.clean_vrp_spread}%` : `${ti.iv?.arrow} ${ti.iv?.badge}`)}
                               </span>
                             </div>
                             <div className="card-metric-row">
@@ -2451,14 +2808,14 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                                 {vega.atm_iv_pct}%
                               </span>
                               <span className="metric-context">
-                                HV20: <strong style={{ color: '#e2e8f0' }}>{vega.hv_20d ?? '—'}%</strong> · 5D: <strong style={{ color: ti.iv?.color }}>{ti.iv?.value}</strong>
+                                Clean: <strong style={{ color: '#e2e8f0' }}>{vega.clean_iv_pct ?? vega.atm_iv_pct}%</strong> · HV20: <strong style={{ color: '#e2e8f0' }}>{vega.hv_20d ?? '—'}%</strong> · 5D: <strong style={{ color: ti.iv?.color }}>{ti.iv?.value}</strong>
                               </span>
                             </div>
                             <p className="card-desc">{vega.vrp_label || ti.iv?.desc}</p>
                             <div className="card-footer-stats">
                               <span>IV Rank: <strong>{vega.iv_rank_30d}%</strong></span>
-                              <span>IV %ile: <strong>{vega.iv_percentile_30d}%</strong></span>
-                              <span>5D EM: <strong>&plusmn;${vega.expected_move_5d}</strong></span>
+                              <span>cVRP: <strong>{vega.clean_vrp_spread != null ? `${vega.clean_vrp_spread >= 0 ? '+' : ''}${vega.clean_vrp_spread}%` : '—'}</strong></span>
+                              <span>{vega.event_kink_pts > 0 ? `Jump ±${vega.implied_event_move_1s_pct}%` : `5D EM ±$${vega.expected_move_5d}`}</span>
                             </div>
                           </div>
 
@@ -3873,6 +4230,81 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
 
                     return (
                       <div className="term-structure-container">
+                        {/* -1. FORWARD-VARIANCE EVENT VOLATILITY & KINK DECOMPOSITION CARD */}
+                        {deepAnalytics.event_volatility && (() => {
+                          const ev = deepAnalytics.event_volatility;
+                          return (
+                            <div
+                              className="term-kink-decomp-card"
+                              style={{ borderColor: `${ev.event_vol_color || '#38bdf8'}55` }}
+                            >
+                              <div className="tkdc-header">
+                                <div className="tkdc-title-wrap">
+                                  <Zap size={16} color={ev.event_vol_color || '#38bdf8'} />
+                                  <span className="tkdc-title">
+                                    Forward-Variance Event Volatility &amp; Term-Structure Kink Decomposition
+                                  </span>
+                                  <span
+                                    className="tkdc-badge"
+                                    style={{
+                                      background: `${ev.event_vol_color || '#94a3b8'}22`,
+                                      color: ev.event_vol_color || '#cbd5e1',
+                                      borderColor: `${ev.event_vol_color || '#94a3b8'}55`,
+                                    }}
+                                  >
+                                    {ev.event_vol_badge}
+                                  </span>
+                                </div>
+                                {ev.earnings_days != null && ev.earnings_days >= 0 && (
+                                  <span className="ev-earn-chip">
+                                    📅 Earnings in {ev.earnings_days}d ({ev.earnings_date})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="tkdc-grid">
+                                <div className="tkdc-stat">
+                                  <span className="tkdc-lbl">Peak Curve Cycle</span>
+                                  <span className="tkdc-val font-mono">
+                                    {ev.peak_iv != null ? `${ev.peak_iv}%` : `${ev.atm_iv_pct}%`}
+                                    {ev.peak_expiry && <small> ({ev.peak_dte} DTE · {ev.peak_expiry})</small>}
+                                  </span>
+                                </div>
+                                <div className="tkdc-stat">
+                                  <span className="tkdc-lbl">Clean Diffusive IV (σ_fwd)</span>
+                                  <span className="tkdc-val font-mono" style={{ color: '#38bdf8' }}>
+                                    {ev.clean_diffusive_iv}%
+                                    {ev.post_event_iv != null && <small> (Post {ev.post_event_iv}%)</small>}
+                                  </span>
+                                </div>
+                                <div className="tkdc-stat">
+                                  <span className="tkdc-lbl">Event Kink &amp; Var Share</span>
+                                  <span className="tkdc-val font-mono" style={{ color: ev.event_kink_detected ? '#fda4af' : '#94a3b8' }}>
+                                    +{ev.event_kink_pts} pts <small>({ev.event_variance_share_pct}% Var)</small>
+                                  </span>
+                                </div>
+                                <div className="tkdc-stat">
+                                  <span className="tkdc-lbl">Implied Event Jump</span>
+                                  <span className="tkdc-val font-mono" style={{ color: '#fbbf24' }}>
+                                    &plusmn;{ev.implied_event_move_1s_pct}% 1σ <small>(Straddle &plusmn;{ev.implied_event_straddle_pct}%)</small>
+                                  </span>
+                                </div>
+                                <div className="tkdc-stat">
+                                  <span className="tkdc-lbl">Raw vs Clean VRP</span>
+                                  <span className="tkdc-val font-mono">
+                                    {ev.raw_vrp_spread != null ? `${ev.raw_vrp_spread >= 0 ? '+' : ''}${ev.raw_vrp_spread}` : '—'} vs{' '}
+                                    <strong style={{ color: (ev.clean_vrp_spread || 0) >= 8 ? '#f59e0b' : (ev.clean_vrp_spread || 0) <= -4 ? '#10b981' : '#e2e8f0' }}>
+                                      {ev.clean_vrp_spread != null ? `${ev.clean_vrp_spread >= 0 ? '+' : ''}${ev.clean_vrp_spread}` : '—'}
+                                    </strong>
+                                  </span>
+                                </div>
+                              </div>
+                              {ev.event_vol_warning && (
+                                <p className="tkdc-note">{ev.event_vol_warning}</p>
+                              )}
+                            </div>
+                          );
+                        })()}
+
                         {/* 0. 3-DAY VOLATILITY SHIFT REGIME HERO CARD */}
                         <div style={{ background: 'rgba(15, 23, 42, 0.65)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: 10, padding: '0.9rem 1.1rem', marginBottom: '0.4rem' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>

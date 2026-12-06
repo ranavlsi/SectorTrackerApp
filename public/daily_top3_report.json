@@ -1,0 +1,583 @@
+{
+  "schema_version": 1,
+  "report_date": "2026-12-06",
+  "generated_at": "2026-12-06 13:52:40",
+  "generation_sec": 3.39,
+  "macro_posture": {
+    "score": 40.8,
+    "regime_code": "CAUTIOUS",
+    "regime_label": "Cautious (Selective / Choppy)",
+    "regime_color": "#f59e0b",
+    "recommended_sizing": "Cautious Choppy Regime (25\u201350% pilot size \u2022 tight invalidation)",
+    "historical_context": "Conditions are highly mixed. Expect choppy, range-bound price action.",
+    "issues": [
+      "10-day MA of New Highs/Lows is below zero",
+      "SMH/SPY ratio is falling (Semiconductors lagging)",
+      "Only 33.0% of stocks > 50 SMA",
+      "HYG/IEF Z-Score is highly negative (-1.53) - Liquidity crisis warning"
+    ],
+    "strengths": [
+      "VIX in Contango"
+    ]
+  },
+  "scan_funnel": {
+    "scanners_fused": 12,
+    "unique_stocks_evaluated": 557,
+    "multi_engine_candidates": 171,
+    "clean_candidates": 503,
+    "traps_vetoed": 29,
+    "scanner_counts": {
+      "wyckoff": 127,
+      "swing_1_3w": 11,
+      "rrg_emerging": 28,
+      "squeeze": 30,
+      "rs_scanner": 3118,
+      "clean_uptrend": 10,
+      "best_acting": 50,
+      "ignition": 142,
+      "intraday": 60,
+      "elliott_wave": 101,
+      "seasonality": 36,
+      "options_intel": 5795
+    }
+  },
+  "picks": [
+    {
+      "rank": 1,
+      "ticker": "V",
+      "name": "Visa Inc.",
+      "sector": "Financial Services",
+      "industry": "Credit Services",
+      "market_cap_b": 808.1,
+      "avg_vol_20_m": 6.75,
+      "price": 430.97,
+      "pct_change": 0.15,
+      "conviction_score": 95.3,
+      "engine_count": 6,
+      "stage_code": "Stage 2B",
+      "stage_label": "Stage 2B \u2014 Primary Advancing Markup (Power Trend)",
+      "tt_score": 8,
+      "adr_20_pct": 1.95,
+      "atr_14": 8.64,
+      "executive_thesis": "Rank #1 conviction equity scoring 95.3/100 across 6 independent engines (Wyckoff, RS Blue Dot, Best Acting, Elliott Wave, Seasonality). Structurally aligned in Stage 2B \u2014 Primary Advancing Markup (Power Trend) (8/8 Trend Template) with clean 10Y DNA (Shakeout & Reclaim Specialist), 74.7% call flow & 55% Vanna fuel, and a verified trap-free setup yielding 3.2:1 R/R.",
+      "confluence_badges": [
+        {
+          "engine": "Wyckoff",
+          "label": "Phase E (Unfolded Markup) \u00b7 Phase E Markup Trend (89)",
+          "tone": "emerald",
+          "detail": "Creek $421.79 \u00b7 Vol Flow 0.81x"
+        },
+        {
+          "engine": "RS Blue Dot",
+          "label": "\ud83d\udd35 12M RS High",
+          "tone": "blue",
+          "detail": "IBD Perf 0.1%"
+        },
+        {
+          "engine": "Best Acting",
+          "label": "\ud83c\udfaf Momentum Leader (ADX 27.4, Score 90)",
+          "tone": "cyan",
+          "detail": "RS Alpha +21.1%"
+        },
+        {
+          "engine": "Elliott Wave",
+          "label": "\ud83c\udf0a 5-Wave Motive Impulse",
+          "tone": "blue",
+          "detail": "Wave (5) [Terminal Motive Thrust]"
+        },
+        {
+          "engine": "Seasonality",
+          "label": "\ud83d\udcc5 Dec 70% Win (+1.4% avg)",
+          "tone": "cyan",
+          "detail": "A+ SEASONAL BREAKOUT CONFLUENCE"
+        },
+        {
+          "engine": "Options & Vanna",
+          "label": "\u26a1 Vanna 55% \u00b7 Calls 75%",
+          "tone": "purple",
+          "detail": "Net GEX $108.17M \u00b7 NEUTRAL"
+        }
+      ],
+      "reasoning_pillars": {
+        "structure_wyckoff": {
+          "title": "Wyckoff & Base Structure",
+          "bullets": [
+            "Classified as Phase E (Unfolded Markup) (Phase E Markup Trend, Score 89/100) with 197b institutional cause.",
+            "The Creek $421.79 / The Ice $303.37 \u00b7 Up/Down Vol Flow 0.81x.",
+            "Phase E Playbook: \u26a1 Healthy Phase E Markup (Early) | JAC-AVWAP $427.92 \u00b7 Last Candle: \u2705 CLEAN BAR."
+          ]
+        },
+        "trend_rs_sr": {
+          "title": "Trend, RS & Key S/R Levels",
+          "bullets": [
+            "Stage & RS: Stage 2B \u2014 Primary Advancing Markup (Power Trend) \u00b7 Mansfield RS 22.62 \u00b7 Confluence 70/100.",
+            "Nearest Structural Supply (R1): Blue-Sky / 52W High | Nearest Demand Support (S1): $421.47.",
+            "RS Line Blue Dot active: 12M RS High."
+          ]
+        },
+        "options_gex_vanna": {
+          "title": "Options Flow, GEX & Vanna",
+          "bullets": [
+            "Call Flow Dominance: 74.7% calls \u00b7 Vanna Rally Fuel 54.8% (Score 51.2).",
+            "Dealer GEX Posture: Net GEX $108.17M \u00b7 Call Wall $N/A \u00b7 Put Wall $N/A.",
+            "Event-Vol Safety: FAIR_VOL \u00b7 No imminent <=5D binary earnings trap."
+          ]
+        },
+        "dna_seasonality": {
+          "title": "10Y Personality DNA & Seasonality",
+          "bullets": [
+            "10Y DNA Archetype: Shakeout & Reclaim Specialist | Historical best strategy: Undercut & Reclaim.",
+            "Ross Haber ADR Personality: Effective ADR 1.91% \u00b7 Guardian MA: 50-SMA \u00b7 Regime: Orderly.",
+            "Seasonality Tailwind: Dec 70% historical win rate (+1.35% avg)."
+          ]
+        },
+        "risk_execution": {
+          "title": "Execution & Risk Protocol",
+          "bullets": [
+            "Entry $430.97 | Hard Invalidation Stop $421.47 (-2.20% risk) | Targets $448.25 / $461.21 (3.2:1 R/R).",
+            "Position Sizing: 100% Standard Size \u2022 Trail 10 EMA | Macro Score 40.8/100 (CAUTIOUS).",
+            "Trailing Protocol: Trail behind 50-SMA or fast 8/10 EMA; trim 25\u201350% if price reaches +3.5 ATR above 20 SMA."
+          ]
+        }
+      },
+      "trade_plan": {
+        "entry": 430.97,
+        "stop_loss": 421.47,
+        "risk_pct": 2.2,
+        "target_1": 448.25,
+        "target_2": 461.21,
+        "rr_ratio": 3.18,
+        "trail_ma": "50-SMA",
+        "sizing_guidance": "100% Standard Size \u2022 Trail 10 EMA",
+        "invalidation_rule": "Close below $421.47 or breach of $421.47",
+        "key_risks": [
+          "Macro Market Health is 40.8/100 (Cautious (Selective / Choppy)) \u2014 respect smaller sizing."
+        ]
+      },
+      "wyckoff_summary": {
+        "phase": "Phase E (Unfolded Markup)",
+        "setup_name": "Phase E Markup Trend",
+        "score": 89,
+        "playbook": "\u26a1 Healthy Phase E Markup (Early)",
+        "last_candle": "\u2705 CLEAN BAR"
+      },
+      "intraday_smc": null
+    },
+    {
+      "rank": 2,
+      "ticker": "LYV",
+      "name": "Live Nation Entertainment, Inc.",
+      "sector": "Communication Services",
+      "industry": "Entertainment",
+      "market_cap_b": 44.9,
+      "avg_vol_20_m": 2.92,
+      "price": 191.65,
+      "pct_change": 1.19,
+      "conviction_score": 89.5,
+      "engine_count": 5,
+      "stage_code": "Stage 2B",
+      "stage_label": "Stage 2B \u2014 Primary Advancing Markup (Power Trend)",
+      "tt_score": 8,
+      "adr_20_pct": 2.68,
+      "atr_14": 4.62,
+      "executive_thesis": "Rank #2 conviction equity scoring 89.5/100 across 5 independent engines (Wyckoff, Squeeze Radar, Clean Uptrend, Intraday Tape, Options & Vanna). Structurally aligned in Stage 2B \u2014 Primary Advancing Markup (Power Trend) (8/8 Trend Template) with clean 10Y DNA (Pullback / Dip Buyer), 75.7% call flow & 45% Vanna fuel, and a verified trap-free setup yielding 2.4:1 R/R.",
+      "confluence_badges": [
+        {
+          "engine": "Wyckoff",
+          "label": "Phase E (Unfolded Markup) \u00b7 Phase E Markup Trend (94)",
+          "tone": "emerald",
+          "detail": "Creek $187.81 \u00b7 Vol Flow 2.53x"
+        },
+        {
+          "engine": "Squeeze Radar",
+          "label": "\u26a1 Recent Fire (0D Coil) (83)",
+          "tone": "amber",
+          "detail": "Grade A+ \u00b7 Squeeze Bars 0"
+        },
+        {
+          "engine": "Clean Uptrend",
+          "label": "\ud83d\udcc8 Untangled 9/13 SMA Uptrend",
+          "tone": "emerald",
+          "detail": "AvgVol 2.92M/d"
+        },
+        {
+          "engine": "Intraday Tape",
+          "label": "\ud83d\udc51 Bear Sweep + IFVG Flip (94)",
+          "tone": "purple",
+          "detail": "\ud83e\udea4 Bear BSL Sweep $192.03 (5M_SWING) \u00b7 \ud83d\udfe5 Bear FVG $191.75\u2013$191.94 (TAPPING) \u00b7 \ud83d\udd04 Bear IFVG $191.65\u2013$191.83 (RETESTING)"
+        },
+        {
+          "engine": "Options & Vanna",
+          "label": "\u26a1 Vanna 45% \u00b7 Calls 76%",
+          "tone": "purple",
+          "detail": "Net GEX $28.31M \u00b7 BULLISH_BIAS"
+        }
+      ],
+      "reasoning_pillars": {
+        "structure_wyckoff": {
+          "title": "Wyckoff & Base Structure",
+          "bullets": [
+            "Classified as Phase E (Unfolded Markup) (Phase E Markup Trend, Score 94/100) with 179b institutional cause.",
+            "The Creek $187.81 / The Ice $152.26 \u00b7 Up/Down Vol Flow 2.53x.",
+            "Phase E Playbook: \u26a1 Healthy Phase E Markup (Early) | JAC-AVWAP $189.48 \u00b7 Last Candle: \u2705 CLEAN BAR."
+          ]
+        },
+        "trend_rs_sr": {
+          "title": "Trend, RS & Key S/R Levels",
+          "bullets": [
+            "Stage & RS: Stage 2B \u2014 Primary Advancing Markup (Power Trend) \u00b7 Mansfield RS 15.44 \u00b7 Confluence 65/100.",
+            "Nearest Structural Supply (R1): Blue-Sky / 52W High | Nearest Demand Support (S1): $184.99.",
+            "Qualified for Clean Untangled Uptrend (9/13 SMA institutional smoothness)."
+          ]
+        },
+        "options_gex_vanna": {
+          "title": "Options Flow, GEX & Vanna",
+          "bullets": [
+            "Call Flow Dominance: 75.7% calls \u00b7 Vanna Rally Fuel 44.8% (Score 46.6).",
+            "Dealer GEX Posture: Net GEX $28.31M \u00b7 Call Wall $N/A \u00b7 Put Wall $N/A.",
+            "Event-Vol Safety: FAIR_VOL \u00b7 No imminent <=5D binary earnings trap."
+          ]
+        },
+        "dna_seasonality": {
+          "title": "10Y Personality DNA & Seasonality",
+          "bullets": [
+            "10Y DNA Archetype: Pullback / Dip Buyer | Historical best strategy: 50-SMA Deep Dip.",
+            "Ross Haber ADR Personality: Effective ADR 2.56% \u00b7 Guardian MA: 50-SMA \u00b7 Regime: Orderly."
+          ]
+        },
+        "risk_execution": {
+          "title": "Execution & Risk Protocol",
+          "bullets": [
+            "Entry $191.65 | Hard Invalidation Stop $184.99 (-3.48% risk) | Targets $200.89 / $207.82 (2.4:1 R/R).",
+            "Position Sizing: 100% Standard Size \u2022 Trail 10 EMA | Macro Score 40.8/100 (CAUTIOUS).",
+            "Trailing Protocol: Trail behind 50-SMA or fast 8/10 EMA; trim 25\u201350% if price reaches +3.5 ATR above 20 SMA."
+          ]
+        }
+      },
+      "trade_plan": {
+        "entry": 191.65,
+        "stop_loss": 184.99,
+        "risk_pct": 3.48,
+        "target_1": 200.89,
+        "target_2": 207.82,
+        "rr_ratio": 2.43,
+        "trail_ma": "50-SMA",
+        "sizing_guidance": "100% Standard Size \u2022 Trail 10 EMA",
+        "invalidation_rule": "Close below $184.99 or breach of $184.99",
+        "key_risks": [
+          "Macro Market Health is 40.8/100 (Cautious (Selective / Choppy)) \u2014 respect smaller sizing."
+        ]
+      },
+      "wyckoff_summary": {
+        "phase": "Phase E (Unfolded Markup)",
+        "setup_name": "Phase E Markup Trend",
+        "score": 94,
+        "playbook": "\u26a1 Healthy Phase E Markup (Early)",
+        "last_candle": "\u2705 CLEAN BAR"
+      },
+      "intraday_smc": "\ud83e\udea4 Bear BSL Sweep $192.03 (5M_SWING) \u00b7 \ud83d\udfe5 Bear FVG $191.75\u2013$191.94 (TAPPING) \u00b7 \ud83d\udd04 Bear IFVG $191.65\u2013$191.83 (RETESTING)"
+    },
+    {
+      "rank": 3,
+      "ticker": "TSLA",
+      "name": "Tesla, Inc.",
+      "sector": "Consumer Cyclical",
+      "industry": "Auto Manufacturers",
+      "market_cap_b": 1678.3,
+      "avg_vol_20_m": 32.23,
+      "price": 410.65,
+      "pct_change": -3.32,
+      "conviction_score": 83.0,
+      "engine_count": 5,
+      "stage_code": "Stage 2A",
+      "stage_label": "Stage 2A \u2014 Early Trend Ignition (Fresh Breakout)",
+      "tt_score": 6,
+      "adr_20_pct": 4.3,
+      "atr_14": 17.97,
+      "executive_thesis": "Rank #3 conviction equity scoring 83.0/100 across 5 independent engines (Wyckoff, Clean Uptrend, Elliott Wave, Seasonality, Options & Vanna). Structurally aligned in Stage 2A \u2014 Early Trend Ignition (Fresh Breakout) (6/8 Trend Template) with clean 10Y DNA (Breakout Momentum Runner), 74.8% call flow & 34% Vanna fuel, and a verified trap-free setup yielding 1.8:1 R/R.",
+      "confluence_badges": [
+        {
+          "engine": "Wyckoff",
+          "label": "Phase D (BUEC / LPS Retest) \u00b7 Back-Up to Creek (BUEC / LPS) (89)",
+          "tone": "emerald",
+          "detail": "Creek $412.14 \u00b7 Vol Flow 1.44x"
+        },
+        {
+          "engine": "Clean Uptrend",
+          "label": "\ud83d\udcc8 Untangled 9/13 SMA Uptrend",
+          "tone": "emerald",
+          "detail": "AvgVol 32.23M/d"
+        },
+        {
+          "engine": "Elliott Wave",
+          "label": "\ud83c\udf0a \ud83d\udca5 W3 Breakout",
+          "tone": "blue",
+          "detail": "Wave (3) Breakout in Progress [Targeting 161.8%]"
+        },
+        {
+          "engine": "Seasonality",
+          "label": "\ud83d\udcc5 Dec 70% Win (+3.0% avg)",
+          "tone": "cyan",
+          "detail": "STRONG SEASONAL TAILWIND"
+        },
+        {
+          "engine": "Options & Vanna",
+          "label": "\u26a1 Vanna 34% \u00b7 Calls 75%",
+          "tone": "purple",
+          "detail": "Net GEX $261.03M \u00b7 NEUTRAL"
+        }
+      ],
+      "reasoning_pillars": {
+        "structure_wyckoff": {
+          "title": "Wyckoff & Base Structure",
+          "bullets": [
+            "Classified as Phase D (BUEC / LPS Retest) (Back-Up to Creek (BUEC / LPS), Score 89/100) with 90b institutional cause.",
+            "The Creek $412.14 / The Ice $321.83 \u00b7 Up/Down Vol Flow 1.44x."
+          ]
+        },
+        "trend_rs_sr": {
+          "title": "Trend, RS & Key S/R Levels",
+          "bullets": [
+            "Stage & RS: Stage 2A \u2014 Early Trend Ignition (Fresh Breakout) \u00b7 Mansfield RS 3.35 \u00b7 Confluence 38/100.",
+            "Nearest Structural Supply (R1): Blue-Sky / 52W High | Nearest Demand Support (S1): $374.71.",
+            "Qualified for Clean Untangled Uptrend (9/13 SMA institutional smoothness)."
+          ]
+        },
+        "options_gex_vanna": {
+          "title": "Options Flow, GEX & Vanna",
+          "bullets": [
+            "Call Flow Dominance: 74.8% calls \u00b7 Vanna Rally Fuel 33.9% (Score 34.9).",
+            "Dealer GEX Posture: Net GEX $261.03M \u00b7 Call Wall $N/A \u00b7 Put Wall $N/A.",
+            "Event-Vol Safety: CLEAN_CHEAP_BUY \u00b7 No imminent <=5D binary earnings trap."
+          ]
+        },
+        "dna_seasonality": {
+          "title": "10Y Personality DNA & Seasonality",
+          "bullets": [
+            "10Y DNA Archetype: Breakout Momentum Runner | Historical best strategy: 20D Breakout.",
+            "Ross Haber ADR Personality: Effective ADR 4.49% \u00b7 Guardian MA: 10-SMA \u00b7 Regime: Orderly.",
+            "Seasonality Tailwind: Dec 70% historical win rate (+3.01% avg)."
+          ]
+        },
+        "risk_execution": {
+          "title": "Execution & Risk Protocol",
+          "bullets": [
+            "Entry $410.65 | Hard Invalidation Stop $374.71 (-8.75% risk) | Targets $446.59 / $473.54 (1.8:1 R/R).",
+            "Position Sizing: Cautious Choppy Regime (25\u201350% pilot size \u2022 tight invalidation) | Macro Score 40.8/100 (CAUTIOUS).",
+            "Trailing Protocol: Trail behind 10-SMA or fast 8/10 EMA; trim 25\u201350% if price reaches +3.5 ATR above 20 SMA."
+          ]
+        }
+      },
+      "trade_plan": {
+        "entry": 410.65,
+        "stop_loss": 374.71,
+        "risk_pct": 8.75,
+        "target_1": 446.59,
+        "target_2": 473.54,
+        "rr_ratio": 1.75,
+        "trail_ma": "10-SMA",
+        "sizing_guidance": "Cautious Choppy Regime (25\u201350% pilot size \u2022 tight invalidation)",
+        "invalidation_rule": "Close below $374.71 or breach of $374.71",
+        "key_risks": [
+          "Macro Market Health is 40.8/100 (Cautious (Selective / Choppy)) \u2014 respect smaller sizing."
+        ]
+      },
+      "wyckoff_summary": {
+        "phase": "Phase D (BUEC / LPS Retest)",
+        "setup_name": "Back-Up to Creek (BUEC / LPS)",
+        "score": 89,
+        "playbook": null,
+        "last_candle": null
+      },
+      "intraday_smc": null
+    }
+  ],
+  "runner_ups": [
+    {
+      "rank": 4,
+      "ticker": "EXEL",
+      "name": "Exelixis, Inc.",
+      "sector": "Healthcare",
+      "price": 70.32,
+      "pct_change": 2.21,
+      "conviction_score": 75.7,
+      "engine_count": 4,
+      "stage_code": "Stage 2B",
+      "badges": [
+        {
+          "engine": "Wyckoff",
+          "label": "Phase D (Post-Spring Markup) \u00b7 Post-Spring Markup (Phase D) (88)",
+          "tone": "emerald",
+          "detail": "Creek $72.72 \u00b7 Vol Flow 1.25x"
+        },
+        {
+          "engine": "RRG_SMA Leader",
+          "label": "\u26a1 High Conviction Coiling (75)",
+          "tone": "emerald",
+          "detail": "Pivot $69.98 \u00b7 U/D 1.25x"
+        },
+        {
+          "engine": "RS Blue Dot",
+          "label": "\ud83d\udd35 12M RS High",
+          "tone": "blue",
+          "detail": "IBD Perf 0.2%"
+        },
+        {
+          "engine": "Options & Vanna",
+          "label": "\u26a1 Vanna 56% \u00b7 Calls 66%",
+          "tone": "purple",
+          "detail": "Net GEX $1.05M \u00b7 BULLISH_BIAS"
+        }
+      ]
+    },
+    {
+      "rank": 5,
+      "ticker": "BEKE",
+      "name": "KE Holdings Inc",
+      "sector": "Real Estate",
+      "price": 18.46,
+      "pct_change": 0.0,
+      "conviction_score": 74.0,
+      "engine_count": 4,
+      "stage_code": "Stage 2B",
+      "badges": [
+        {
+          "engine": "Wyckoff",
+          "label": "Phase D (Internal Markup) \u00b7 Phase D Markup Advance (82)",
+          "tone": "emerald",
+          "detail": "Creek $18.75 \u00b7 Vol Flow 2.35x"
+        },
+        {
+          "engine": "Squeeze Radar",
+          "label": "\ud83c\udf00 Low Squeeze 1.5x (6D) (82)",
+          "tone": "amber",
+          "detail": "Grade A+ \u00b7 Squeeze Bars 6"
+        },
+        {
+          "engine": "Intraday Tape",
+          "label": "\ud83d\udc51 Bull Sweep + IFVG Flip (79)",
+          "tone": "purple",
+          "detail": "\ud83e\udea4 Bull SSL Sweep $18.46 (5M_SWING) \u00b7 \ud83d\udfe9 Bull FVG $18.43\u2013$18.46 (TAPPING) \u00b7 \ud83d\udd04 Bull IFVG $18.39\u2013$18.43 (RETESTING)"
+        },
+        {
+          "engine": "Options & Vanna",
+          "label": "\u26a1 Vanna 44% \u00b7 Calls 78%",
+          "tone": "purple",
+          "detail": "Net GEX $1.88M \u00b7 VOL_CRUSH"
+        }
+      ]
+    },
+    {
+      "rank": 6,
+      "ticker": "DIS",
+      "name": "Walt Disney Company (The)",
+      "sector": "Communication Services",
+      "price": 130.03,
+      "pct_change": 0.06,
+      "conviction_score": 73.1,
+      "engine_count": 4,
+      "stage_code": "Stage 2C",
+      "badges": [
+        {
+          "engine": "Wyckoff",
+          "label": "Phase E (Unfolded Markup) \u00b7 Phase E Markup Trend (89)",
+          "tone": "emerald",
+          "detail": "Creek $122.22 \u00b7 Vol Flow 2.16x"
+        },
+        {
+          "engine": "Clean Uptrend",
+          "label": "\ud83d\udcc8 Untangled 9/13 SMA Uptrend",
+          "tone": "emerald",
+          "detail": "AvgVol 11.92M/d"
+        },
+        {
+          "engine": "Best Acting",
+          "label": "\ud83c\udfaf Momentum Leader (ADX 48.0, Score 90)",
+          "tone": "cyan",
+          "detail": "RS Alpha +26.8%"
+        },
+        {
+          "engine": "Options & Vanna",
+          "label": "\u26a1 Vanna 60% \u00b7 Calls 64%",
+          "tone": "purple",
+          "detail": "Net GEX $43.57M \u00b7 NEUTRAL"
+        }
+      ]
+    }
+  ],
+  "vetoed_traps": [
+    {
+      "ticker": "SBUX",
+      "name": "Starbucks Corporation",
+      "sector": "Consumer Cyclical",
+      "price": 109.37,
+      "engine_count": 5,
+      "raw_points": 63.3,
+      "veto_reason": "Seasonal Trap (<40% historical month win rate & negative return)"
+    },
+    {
+      "ticker": "PANW",
+      "name": "Palo Alto Networks, Inc.",
+      "sector": "Technology",
+      "price": 466.61,
+      "engine_count": 4,
+      "raw_points": 48.9,
+      "veto_reason": "Seasonal Trap (<40% historical month win rate & negative return)"
+    },
+    {
+      "ticker": "UNP",
+      "name": "UNP",
+      "sector": "Industrials & Power",
+      "price": 302.24,
+      "engine_count": 4,
+      "raw_points": 32.0,
+      "veto_reason": "Seasonal Trap (<40% historical month win rate & negative return)"
+    },
+    {
+      "ticker": "HD",
+      "name": "Home Depot, Inc. (The)",
+      "sector": "Consumer Cyclical",
+      "price": 356.79,
+      "engine_count": 3,
+      "raw_points": 38.3,
+      "veto_reason": "Seasonal Trap (<40% historical month win rate & negative return)"
+    },
+    {
+      "ticker": "PG",
+      "name": "Procter & Gamble Company (The)",
+      "sector": "Consumer Defensive",
+      "price": 175.88,
+      "engine_count": 3,
+      "raw_points": 26.0,
+      "veto_reason": "Wyckoff Phase E Last-Candle Rejection (Upper-Wick / Shooting Star Rejection UW 50.4%)"
+    },
+    {
+      "ticker": "TECH",
+      "name": "Bio-Techne Corp",
+      "sector": "Healthcare",
+      "price": 72.99,
+      "engine_count": 2,
+      "raw_points": 38.8,
+      "veto_reason": "Options Binary Earnings / Event-Vol Kink Trap (earnings_days=None, regime=EVENT_KINK)"
+    },
+    {
+      "ticker": "CPB",
+      "name": "The Campbell's Company",
+      "sector": "Consumer Defensive",
+      "price": 23.39,
+      "engine_count": 2,
+      "raw_points": 35.3,
+      "veto_reason": "Options Binary Earnings / Event-Vol Kink Trap (earnings_days=3, regime=CLEAN_RICH_SELL)"
+    },
+    {
+      "ticker": "ADT",
+      "name": "ADT Inc.",
+      "sector": "Industrials",
+      "price": 9.93,
+      "engine_count": 2,
+      "raw_points": 34.8,
+      "veto_reason": "Options Binary Earnings / Event-Vol Kink Trap (earnings_days=None, regime=EVENT_KINK)"
+    }
+  ],
+  "markdown_report": "# Daily Top 3 Conviction Stocks Report (2026-12-06)\n_Generated: 2026-12-06 13:52:40 | Macro Health: **40.8/100 (Cautious (Selective / Choppy))** | Recommended Sizing: **Cautious Choppy Regime (25\u201350% pilot size \u2022 tight invalidation)**_\n\n## Scan Funnel Summary\n- **Scanners Fused:** 12 institutional engines\n- **Unique Liquid Equities Evaluated:** 557\n- **Multi-Engine Qualified Candidates (>=2 engines):** 171\n- **Traps Vetoed (Distribution / Climax / Rejection Candle / Earnings Kink / Seasonal):** 29\n\n---\n\n## #1. $V \u2014 Visa Inc. (Financial Services)\n**Spot:** `$430.97` (+0.15%) | **Conviction:** `95.3/100` (`6` engines) | **Stage:** `Stage 2B` (`TT 8/8`) | **MCap:** `$808.1B`\n\n> **Thesis:** Rank #1 conviction equity scoring 95.3/100 across 6 independent engines (Wyckoff, RS Blue Dot, Best Acting, Elliott Wave, Seasonality). Structurally aligned in Stage 2B \u2014 Primary Advancing Markup (Power Trend) (8/8 Trend Template) with clean 10Y DNA (Shakeout & Reclaim Specialist), 74.7% call flow & 55% Vanna fuel, and a verified trap-free setup yielding 3.2:1 R/R.\n\n| Entry | Stop Loss | Risk % | Target 1 | Target 2 | R:R | Trail MA | Sizing |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| `$430.97` | `$421.47` | `2.20%` | `$448.25` | `$461.21` | `3.2:1` | `50-SMA` | 100% Standard Size \u2022 Trail 10 EMA |\n\n### Wyckoff & Base Structure\n- Classified as Phase E (Unfolded Markup) (Phase E Markup Trend, Score 89/100) with 197b institutional cause.\n- The Creek $421.79 / The Ice $303.37 \u00b7 Up/Down Vol Flow 0.81x.\n- Phase E Playbook: \u26a1 Healthy Phase E Markup (Early) | JAC-AVWAP $427.92 \u00b7 Last Candle: \u2705 CLEAN BAR.\n\n### Trend, RS & Key S/R Levels\n- Stage & RS: Stage 2B \u2014 Primary Advancing Markup (Power Trend) \u00b7 Mansfield RS 22.62 \u00b7 Confluence 70/100.\n- Nearest Structural Supply (R1): Blue-Sky / 52W High | Nearest Demand Support (S1): $421.47.\n- RS Line Blue Dot active: 12M RS High.\n\n### Options Flow, GEX & Vanna\n- Call Flow Dominance: 74.7% calls \u00b7 Vanna Rally Fuel 54.8% (Score 51.2).\n- Dealer GEX Posture: Net GEX $108.17M \u00b7 Call Wall $N/A \u00b7 Put Wall $N/A.\n- Event-Vol Safety: FAIR_VOL \u00b7 No imminent <=5D binary earnings trap.\n\n### 10Y Personality DNA & Seasonality\n- 10Y DNA Archetype: Shakeout & Reclaim Specialist | Historical best strategy: Undercut & Reclaim.\n- Ross Haber ADR Personality: Effective ADR 1.91% \u00b7 Guardian MA: 50-SMA \u00b7 Regime: Orderly.\n- Seasonality Tailwind: Dec 70% historical win rate (+1.35% avg).\n\n### Execution & Risk Protocol\n- Entry $430.97 | Hard Invalidation Stop $421.47 (-2.20% risk) | Targets $448.25 / $461.21 (3.2:1 R/R).\n- Position Sizing: 100% Standard Size \u2022 Trail 10 EMA | Macro Score 40.8/100 (CAUTIOUS).\n- Trailing Protocol: Trail behind 50-SMA or fast 8/10 EMA; trim 25\u201350% if price reaches +3.5 ATR above 20 SMA.\n\n**Key Risks:** Macro Market Health is 40.8/100 (Cautious (Selective / Choppy)) \u2014 respect smaller sizing.\n\n---\n\n## #2. $LYV \u2014 Live Nation Entertainment, Inc. (Communication Services)\n**Spot:** `$191.65` (+1.19%) | **Conviction:** `89.5/100` (`5` engines) | **Stage:** `Stage 2B` (`TT 8/8`) | **MCap:** `$44.9B`\n\n> **Thesis:** Rank #2 conviction equity scoring 89.5/100 across 5 independent engines (Wyckoff, Squeeze Radar, Clean Uptrend, Intraday Tape, Options & Vanna). Structurally aligned in Stage 2B \u2014 Primary Advancing Markup (Power Trend) (8/8 Trend Template) with clean 10Y DNA (Pullback / Dip Buyer), 75.7% call flow & 45% Vanna fuel, and a verified trap-free setup yielding 2.4:1 R/R.\n\n| Entry | Stop Loss | Risk % | Target 1 | Target 2 | R:R | Trail MA | Sizing |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| `$191.65` | `$184.99` | `3.48%` | `$200.89` | `$207.82` | `2.4:1` | `50-SMA` | 100% Standard Size \u2022 Trail 10 EMA |\n\n### Wyckoff & Base Structure\n- Classified as Phase E (Unfolded Markup) (Phase E Markup Trend, Score 94/100) with 179b institutional cause.\n- The Creek $187.81 / The Ice $152.26 \u00b7 Up/Down Vol Flow 2.53x.\n- Phase E Playbook: \u26a1 Healthy Phase E Markup (Early) | JAC-AVWAP $189.48 \u00b7 Last Candle: \u2705 CLEAN BAR.\n\n### Trend, RS & Key S/R Levels\n- Stage & RS: Stage 2B \u2014 Primary Advancing Markup (Power Trend) \u00b7 Mansfield RS 15.44 \u00b7 Confluence 65/100.\n- Nearest Structural Supply (R1): Blue-Sky / 52W High | Nearest Demand Support (S1): $184.99.\n- Qualified for Clean Untangled Uptrend (9/13 SMA institutional smoothness).\n\n### Options Flow, GEX & Vanna\n- Call Flow Dominance: 75.7% calls \u00b7 Vanna Rally Fuel 44.8% (Score 46.6).\n- Dealer GEX Posture: Net GEX $28.31M \u00b7 Call Wall $N/A \u00b7 Put Wall $N/A.\n- Event-Vol Safety: FAIR_VOL \u00b7 No imminent <=5D binary earnings trap.\n\n### 10Y Personality DNA & Seasonality\n- 10Y DNA Archetype: Pullback / Dip Buyer | Historical best strategy: 50-SMA Deep Dip.\n- Ross Haber ADR Personality: Effective ADR 2.56% \u00b7 Guardian MA: 50-SMA \u00b7 Regime: Orderly.\n\n### Execution & Risk Protocol\n- Entry $191.65 | Hard Invalidation Stop $184.99 (-3.48% risk) | Targets $200.89 / $207.82 (2.4:1 R/R).\n- Position Sizing: 100% Standard Size \u2022 Trail 10 EMA | Macro Score 40.8/100 (CAUTIOUS).\n- Trailing Protocol: Trail behind 50-SMA or fast 8/10 EMA; trim 25\u201350% if price reaches +3.5 ATR above 20 SMA.\n\n**Key Risks:** Macro Market Health is 40.8/100 (Cautious (Selective / Choppy)) \u2014 respect smaller sizing.\n\n---\n\n## #3. $TSLA \u2014 Tesla, Inc. (Consumer Cyclical)\n**Spot:** `$410.65` (-3.32%) | **Conviction:** `83.0/100` (`5` engines) | **Stage:** `Stage 2A` (`TT 6/8`) | **MCap:** `$1678.3B`\n\n> **Thesis:** Rank #3 conviction equity scoring 83.0/100 across 5 independent engines (Wyckoff, Clean Uptrend, Elliott Wave, Seasonality, Options & Vanna). Structurally aligned in Stage 2A \u2014 Early Trend Ignition (Fresh Breakout) (6/8 Trend Template) with clean 10Y DNA (Breakout Momentum Runner), 74.8% call flow & 34% Vanna fuel, and a verified trap-free setup yielding 1.8:1 R/R.\n\n| Entry | Stop Loss | Risk % | Target 1 | Target 2 | R:R | Trail MA | Sizing |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| `$410.65` | `$374.71` | `8.75%` | `$446.59` | `$473.54` | `1.8:1` | `10-SMA` | Cautious Choppy Regime (25\u201350% pilot size \u2022 tight invalidation) |\n\n### Wyckoff & Base Structure\n- Classified as Phase D (BUEC / LPS Retest) (Back-Up to Creek (BUEC / LPS), Score 89/100) with 90b institutional cause.\n- The Creek $412.14 / The Ice $321.83 \u00b7 Up/Down Vol Flow 1.44x.\n\n### Trend, RS & Key S/R Levels\n- Stage & RS: Stage 2A \u2014 Early Trend Ignition (Fresh Breakout) \u00b7 Mansfield RS 3.35 \u00b7 Confluence 38/100.\n- Nearest Structural Supply (R1): Blue-Sky / 52W High | Nearest Demand Support (S1): $374.71.\n- Qualified for Clean Untangled Uptrend (9/13 SMA institutional smoothness).\n\n### Options Flow, GEX & Vanna\n- Call Flow Dominance: 74.8% calls \u00b7 Vanna Rally Fuel 33.9% (Score 34.9).\n- Dealer GEX Posture: Net GEX $261.03M \u00b7 Call Wall $N/A \u00b7 Put Wall $N/A.\n- Event-Vol Safety: CLEAN_CHEAP_BUY \u00b7 No imminent <=5D binary earnings trap.\n\n### 10Y Personality DNA & Seasonality\n- 10Y DNA Archetype: Breakout Momentum Runner | Historical best strategy: 20D Breakout.\n- Ross Haber ADR Personality: Effective ADR 4.49% \u00b7 Guardian MA: 10-SMA \u00b7 Regime: Orderly.\n- Seasonality Tailwind: Dec 70% historical win rate (+3.01% avg).\n\n### Execution & Risk Protocol\n- Entry $410.65 | Hard Invalidation Stop $374.71 (-8.75% risk) | Targets $446.59 / $473.54 (1.8:1 R/R).\n- Position Sizing: Cautious Choppy Regime (25\u201350% pilot size \u2022 tight invalidation) | Macro Score 40.8/100 (CAUTIOUS).\n- Trailing Protocol: Trail behind 10-SMA or fast 8/10 EMA; trim 25\u201350% if price reaches +3.5 ATR above 20 SMA.\n\n**Key Risks:** Macro Market Health is 40.8/100 (Cautious (Selective / Choppy)) \u2014 respect smaller sizing.\n\n---\n\n## Runner-Up Watchlist (#4\u2013#6)\n- **$EXEL** (Healthcare) \u2014 Score `75.7/100` across 4 engines (Wyckoff, RRG_SMA Leader, RS Blue Dot, Options & Vanna)\n- **$BEKE** (Real Estate) \u2014 Score `74.0/100` across 4 engines (Wyckoff, Squeeze Radar, Intraday Tape, Options & Vanna)\n- **$DIS** (Communication Services) \u2014 Score `73.1/100` across 4 engines (Wyckoff, Clean Uptrend, Best Acting, Options & Vanna)\n\n## Notable Vetoed Traps (Filtered Out for Safety)\n- **$SBUX** (5 bullish hits blocked) \u2014 **Veto:** Seasonal Trap (<40% historical month win rate & negative return)\n- **$PANW** (4 bullish hits blocked) \u2014 **Veto:** Seasonal Trap (<40% historical month win rate & negative return)\n- **$UNP** (4 bullish hits blocked) \u2014 **Veto:** Seasonal Trap (<40% historical month win rate & negative return)\n- **$HD** (3 bullish hits blocked) \u2014 **Veto:** Seasonal Trap (<40% historical month win rate & negative return)\n- **$PG** (3 bullish hits blocked) \u2014 **Veto:** Wyckoff Phase E Last-Candle Rejection (Upper-Wick / Shooting Star Rejection UW 50.4%)\n- **$TECH** (2 bullish hits blocked) \u2014 **Veto:** Options Binary Earnings / Event-Vol Kink Trap (earnings_days=None, regime=EVENT_KINK)\n- **$CPB** (2 bullish hits blocked) \u2014 **Veto:** Options Binary Earnings / Event-Vol Kink Trap (earnings_days=3, regime=CLEAN_RICH_SELL)\n- **$ADT** (2 bullish hits blocked) \u2014 **Veto:** Options Binary Earnings / Event-Vol Kink Trap (earnings_days=None, regime=EVENT_KINK)\n"
+}

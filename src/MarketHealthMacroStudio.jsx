@@ -10,6 +10,7 @@ import {
   buildBreadthIntelligence,
   buildVolCreditIntelligence,
   buildMacroLabIntelligence,
+  buildMarketHealthGauges,
 } from './utils/marketHealthIntel';
 import './MarketHealthMacroStudio.css';
 
@@ -352,6 +353,108 @@ function IntelDeck({ domainLabel, intel, onTickerClick, collapsible = false, def
   );
 }
 
+const GAUGE_ARC_BANDS = [
+  { from: 0, to: 20 },
+  { from: 20, to: 40 },
+  { from: 40, to: 60 },
+  { from: 60, to: 80 },
+  { from: 80, to: 100 },
+];
+
+function SemiCircleGauge({
+  dialValue = 50,
+  displayText = '50.0',
+  unitText = '/ 100',
+  activeColor = '#38bdf8',
+  colors = ['#ff3366', '#f97316', '#fbbf24', '#34d399', '#00E676'],
+  scaleLabels = ['0', '50', '100'],
+}) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(Number(dialValue)) ? Number(dialValue) : 50));
+  const cx = 110;
+  const cy = 94;
+  const r = 72;
+  const needleRot = ((clamped / 100) * 180) - 90;
+
+  const toXY = (pct, radOffset = 0) => {
+    const deg = 180 - (pct / 100) * 180;
+    const rad = (deg * Math.PI) / 180;
+    const rr = r + radOffset;
+    return [cx + rr * Math.cos(rad), cy - rr * Math.sin(rad)];
+  };
+
+  const arcPath = (p1, p2) => {
+    const [x1, y1] = toXY(p1);
+    const [x2, y2] = toXY(p2);
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  };
+
+  return (
+    <svg viewBox="0 0 220 134" className="mhm-gauge-svg" role="img" aria-label={`Gauge ${displayText}`}>
+      {/* Background 5-band arcs */}
+      {GAUGE_ARC_BANDS.map((band, idx) => {
+        const isActive = clamped >= band.from && (clamped < band.to || (idx === GAUGE_ARC_BANDS.length - 1 && clamped === 100));
+        const col = colors[idx] || '#64748b';
+        return (
+          <path
+            key={band.from}
+            d={arcPath(band.from + 0.9, band.to - 0.9)}
+            fill="none"
+            stroke={col}
+            strokeWidth={isActive ? 13 : 10}
+            strokeLinecap="round"
+            opacity={isActive ? 0.98 : 0.28}
+          />
+        );
+      })}
+
+      {/* Outer minor ticks at 20, 40, 50, 60, 80 */}
+      {[0, 20, 40, 50, 60, 80, 100].map((tick) => {
+        const [tx1, ty1] = toXY(tick, -9);
+        const [tx2, ty2] = toXY(tick, -13);
+        return (
+          <line
+            key={tick}
+            x1={tx1.toFixed(1)}
+            y1={ty1.toFixed(1)}
+            x2={tx2.toFixed(1)}
+            y2={ty2.toFixed(1)}
+            stroke={tick === 50 ? 'rgba(226, 232, 240, 0.5)' : 'rgba(148, 163, 184, 0.28)'}
+            strokeWidth={tick === 50 ? 1.5 : 1}
+          />
+        );
+      })}
+
+      {/* Scale Anchor Labels */}
+      <text x="14" y="108" textAnchor="start" className="mhm-gauge-scale-lbl">{scaleLabels[0]}</text>
+      <text x="110" y="11" textAnchor="middle" className="mhm-gauge-scale-lbl">{scaleLabels[1]}</text>
+      <text x="206" y="108" textAnchor="end" className="mhm-gauge-scale-lbl">{scaleLabels[2]}</text>
+
+      {/* Tapered animated needle (sweeps purely in upper dial, never overlaps score below pivot) */}
+      <g
+        transform={`translate(${cx}, ${cy}) rotate(${needleRot.toFixed(1)})`}
+        style={{ transition: 'transform 0.45s cubic-bezier(0.22, 1, 0.36, 1)' }}
+      >
+        <polygon points="0,-64 -3.2,6 3.2,6" fill="#f8fafc" opacity="0.96" />
+        <polygon points="0,-64 -1.4,4 1.4,4" fill={activeColor} opacity="0.72" />
+      </g>
+
+      {/* Center pivot hub */}
+      <circle cx={cx} cy={cy} r="6" fill="#0b111e" stroke={activeColor} strokeWidth="2.3" />
+      <circle cx={cx} cy={cy} r="2" fill="#f8fafc" />
+
+      {/* Digital Score Readout cleanly below pivot */}
+      <text x={cx} y="119" textAnchor="middle" fill={activeColor} className="mhm-gauge-score-svg">
+        {displayText}
+      </text>
+      {unitText && (
+        <text x={cx} y="130" textAnchor="middle" className="mhm-gauge-unit-svg">
+          {unitText}
+        </text>
+      )}
+    </svg>
+  );
+}
+
 export default function MarketHealthMacroStudio({
   healthData,
   macroData,
@@ -368,8 +471,9 @@ export default function MarketHealthMacroStudio({
   const [showRegimes, setShowRegimes] = useState(true);
   const [showGuide, setShowGuide] = useState(false);
 
-  // 50-Year Cycle Tab Controls
+  // 50-Year Cycle & 10-Year Sector Flow states
   const [localCycle50y, setLocalCycle50y] = useState(cycle50yData || null);
+  const [localSectorFlow, setLocalSectorFlow] = useState(null);
   const [cycleHorizon, setCycleHorizon] = useState('50Y'); // '50Y' | '25Y' | '10Y' | '5Y'
   const [cycleLogScale, setCycleLogScale] = useState(true);
   const [show50yBottoms, setShow50yBottoms] = useState(true);
@@ -386,9 +490,12 @@ export default function MarketHealthMacroStudio({
   const [simDollarShift, setSimDollarShift] = useState(0);
   const [activePreset, setActivePreset] = useState(null);
 
-  // Live refresh & Auto 5m polling
+  // Live refresh, NAAIM manual override & Auto 5m polling
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(false);
+  const [naaimEditOpen, setNaaimEditOpen] = useState(false);
+  const [naaimInputVal, setNaaimInputVal] = useState('');
+  const [naaimSaving, setNaaimSaving] = useState(false);
 
   // Plotly readiness & responsive width
   const [plotlyReady, setPlotlyReady] = useState(Boolean(typeof window !== 'undefined' && window.Plotly));
@@ -421,14 +528,33 @@ export default function MarketHealthMacroStudio({
       .catch(() => {});
   }, [cycle50yData]);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/sector_flow_predictor')
+      .then((r) => (r.ok ? r.json() : fetch('/sector_flow_predictor.json').then((rf) => (rf.ok ? rf.json() : null))))
+      .then((d) => {
+        if (active && d?.current_snapshot) setLocalSectorFlow(d);
+      })
+      .catch(() => {
+        fetch('/sector_flow_predictor.json')
+          .then((rf) => (rf.ok ? rf.json() : null))
+          .then((d) => {
+            if (active && d?.current_snapshot) setLocalSectorFlow(d);
+          })
+          .catch(() => {});
+      });
+    return () => { active = false; };
+  }, []);
+
   const handleLiveRefresh = async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
-      const [hRes, mRes, cRes] = await Promise.allSettled([
+      const [hRes, mRes, cRes, fRes] = await Promise.allSettled([
         fetch('/api/market_health?refresh=1', { method: 'POST' }),
         fetch('/api/macro_matrix?refresh=1', { method: 'POST' }),
         fetch('/api/market_cycle_50y?refresh=1', { method: 'POST' }),
+        fetch('/api/sector_flow_predictor'),
       ]);
       if (hRes.status === 'fulfilled' && hRes.value.ok) {
         const txt = await hRes.value.text();
@@ -448,10 +574,57 @@ export default function MarketHealthMacroStudio({
           if (onRefreshCycle50y) onRefreshCycle50y(freshC);
         }
       }
+      if (fRes.status === 'fulfilled' && fRes.value.ok) {
+        const txt = await fRes.value.text();
+        const freshF = JSON.parse(txt.replace(/:\s*NaN\b/g, ': null'));
+        if (freshF?.current_snapshot) setLocalSectorFlow(freshF);
+      }
     } catch (err) {
       console.error('Market Health & Macro refresh error:', err);
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const handleSaveNaaimOverride = async (e) => {
+    if (e) e.preventDefault();
+    const num = Number(naaimInputVal);
+    if (!Number.isFinite(num) || num < -200 || num > 200 || naaimSaving) return;
+    setNaaimSaving(true);
+    try {
+      const resp = await fetch('/api/naaim_override', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exposure: num }),
+      });
+      if (resp.ok) {
+        const res = await resp.json();
+        if (res?.market_health && onRefreshHealth) onRefreshHealth(res.market_health);
+        setNaaimEditOpen(false);
+        setNaaimInputVal('');
+      }
+    } catch (err) {
+      console.error('NAAIM override save error:', err);
+    } finally {
+      setNaaimSaving(false);
+    }
+  };
+
+  const handleClearNaaimOverride = async () => {
+    if (naaimSaving) return;
+    setNaaimSaving(true);
+    try {
+      const resp = await fetch('/api/naaim_override', { method: 'DELETE' });
+      if (resp.ok) {
+        const res = await resp.json();
+        if (res?.market_health && onRefreshHealth) onRefreshHealth(res.market_health);
+        setNaaimEditOpen(false);
+        setNaaimInputVal('');
+      }
+    } catch (err) {
+      console.error('NAAIM override clear error:', err);
+    } finally {
+      setNaaimSaving(false);
     }
   };
 
@@ -582,6 +755,10 @@ export default function MarketHealthMacroStudio({
   const macroLabIntel = useMemo(
     () => buildMacroLabIntelligence(macroData, curr, allHist),
     [macroData, curr, allHist],
+  );
+  const gaugeDeck = useMemo(
+    () => buildMarketHealthGauges(curr, allHist, cycleVerdict, localSectorFlow?.current_snapshot || null),
+    [curr, allHist, cycleVerdict, localSectorFlow],
   );
 
   // =========================================================================
@@ -1846,6 +2023,205 @@ export default function MarketHealthMacroStudio({
             <span className="mhm-tile-sub">
               10Y-3M {ycBps >= 0 ? `+${ycBps}` : ycBps}bp · {Number(curr.irx_val ?? 4.0).toFixed(2)}%
             </span>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* 3-DIAL INSTITUTIONAL GAUGE DECK (Health · Fear & Greed · Top/Bot)   */}
+      {/* =================================================================== */}
+      {(viewMode === 'command' || viewMode === 'cycle_50y') && (
+        <div className="mhm-gauge-deck" data-testid="mhm-gauge-deck">
+          {/* DIAL 1: CURRENT MARKET HEALTH (0-100) */}
+          <div className="mhm-gauge-card" style={{ borderTop: `2px solid ${gaugeDeck.health.color}` }}>
+            <div className="mhm-gauge-head">
+              <span className="mhm-gauge-title">MARKET HEALTH</span>
+              <span className={`mhm-gauge-delta ${gaugeDeck.health.delta5d >= 0 ? 'up' : 'down'}`}>
+                5D {fmtSigned(gaugeDeck.health.delta5d, 1)}
+              </span>
+            </div>
+            <div className="mhm-gauge-svg-wrap">
+              <SemiCircleGauge
+                dialValue={gaugeDeck.health.score}
+                displayText={gaugeDeck.health.score.toFixed(1)}
+                unitText="/ 100 HEALTH"
+                activeColor={gaugeDeck.health.color}
+                colors={['#ff3366', '#fb7185', '#fbbf24', '#34d399', '#00E676']}
+                scaleLabels={['0 WASHOUT', '50', '100 BULL']}
+              />
+            </div>
+            <div className="mhm-gauge-zone-row">
+              <span
+                className="mhm-gauge-zone-badge"
+                style={{ color: gaugeDeck.health.color, borderColor: `${gaugeDeck.health.color}66`, background: `${gaugeDeck.health.color}1a` }}
+              >
+                {gaugeDeck.health.zoneLabel}
+              </span>
+              <span className="mhm-gauge-meta">
+                {gaugeDeck.health.percentile1y != null ? `${fmtOrdinal(gaugeDeck.health.percentile1y)} 1Y %ile` : 'Live 5-Factor'}
+              </span>
+            </div>
+            <div className="mhm-gauge-factors">
+              {gaugeDeck.health.factors.map((f) => (
+                <span key={f.label} className={`mhm-gauge-chip ${f.tone}`}>
+                  <span>{f.label}</span>
+                  <strong>{f.val}</strong>
+                </span>
+              ))}
+            </div>
+            <div className="mhm-gauge-footer" title={gaugeDeck.health.edgeText}>
+              {gaugeDeck.health.edgeText}
+            </div>
+          </div>
+
+          {/* DIAL 2: FEAR & GREED INDEX (0-100) */}
+          <div className="mhm-gauge-card" style={{ borderTop: `2px solid ${gaugeDeck.fearGreed.color}` }}>
+            <div className="mhm-gauge-head">
+              <span className="mhm-gauge-title">FEAR &amp; GREED INDEX</span>
+              <span className={`mhm-gauge-delta ${gaugeDeck.fearGreed.delta5d >= 0 ? 'up' : 'down'}`}>
+                5D {fmtSigned(gaugeDeck.fearGreed.delta5d, 1)}
+              </span>
+            </div>
+            <div className="mhm-gauge-svg-wrap">
+              <SemiCircleGauge
+                dialValue={gaugeDeck.fearGreed.score}
+                displayText={gaugeDeck.fearGreed.score.toFixed(1)}
+                unitText="FEAR ↔ GREED"
+                activeColor={gaugeDeck.fearGreed.color}
+                colors={['#ff3366', '#f97316', '#fbbf24', '#34d399', '#00E676']}
+                scaleLabels={['0 FEAR', '50', '100 GREED']}
+              />
+            </div>
+            <div className="mhm-gauge-zone-row">
+              <span
+                className="mhm-gauge-zone-badge"
+                style={{ color: gaugeDeck.fearGreed.color, borderColor: `${gaugeDeck.fearGreed.color}66`, background: `${gaugeDeck.fearGreed.color}1a` }}
+              >
+                {gaugeDeck.fearGreed.zoneLabel}
+              </span>
+              <span className="mhm-gauge-meta">
+                {gaugeDeck.fearGreed.percentile1y != null ? `${fmtOrdinal(gaugeDeck.fearGreed.percentile1y)} 1Y %ile` : '6-Factor Composite'}
+              </span>
+            </div>
+            <div
+              className="mhm-gauge-factors"
+              title={gaugeDeck.fearGreed.components.map((c) => `${c.label}: ${c.raw} (${c.score}/100)`).join(' · ')}
+            >
+              {gaugeDeck.fearGreed.factors.map((f) => (
+                <span key={f.label} className={`mhm-gauge-chip ${f.tone}`}>
+                  <span>{f.label}</span>
+                  <strong>{f.val}</strong>
+                </span>
+              ))}
+              {gaugeDeck.fearGreed.naaim && (
+                <button
+                  type="button"
+                  data-testid="mhm-naaim-btn"
+                  onClick={() => {
+                    setNaaimEditOpen((v) => !v);
+                    if (gaugeDeck.fearGreed.naaim.liveActive && gaugeDeck.fearGreed.naaim.val != null) {
+                      setNaaimInputVal(String(gaugeDeck.fearGreed.naaim.val));
+                    }
+                  }}
+                  className={`mhm-naaim-pill ${gaugeDeck.fearGreed.naaim.liveActive ? 'live' : 'delayed'}`}
+                  title={
+                    gaugeDeck.fearGreed.naaim.liveActive
+                      ? `Live NAAIM Exposure: ${gaugeDeck.fearGreed.naaim.val} (${gaugeDeck.fearGreed.naaim.date}${gaugeDeck.fearGreed.naaim.wowDelta != null ? `, ${gaugeDeck.fearGreed.naaim.wowDelta >= 0 ? '+' : ''}${gaugeDeck.fearGreed.naaim.wowDelta.toFixed(1)} WoW` : ''}) — actively weighted in Fear & Greed + Top/Bot Proximity. Click to update.`
+                      : `Public NAAIM (${gaugeDeck.fearGreed.naaim.val ?? '—'} on ${gaugeDeck.fearGreed.naaim.date ?? '—'}, ${gaugeDeck.fearGreed.naaim.ageDays ?? '90+'}d delay) excluded from live score. Click to enter latest weekly NAAIM reading.`
+                  }
+                >
+                  <span>NAAIM</span>
+                  <strong>
+                    {gaugeDeck.fearGreed.naaim.liveActive && gaugeDeck.fearGreed.naaim.val != null
+                      ? gaugeDeck.fearGreed.naaim.val.toFixed(1)
+                      : '3m-del · +Live'}
+                  </strong>
+                </button>
+              )}
+            </div>
+            {naaimEditOpen && (
+              <form className="mhm-naaim-editor" onSubmit={handleSaveNaaimOverride} data-testid="mhm-naaim-form">
+                <input
+                  type="number"
+                  step="0.1"
+                  min="-200"
+                  max="200"
+                  value={naaimInputVal}
+                  onChange={(e) => setNaaimInputVal(e.target.value)}
+                  placeholder="Weekly NAAIM (e.g. 42.5)"
+                  className="mhm-naaim-input"
+                  aria-label="Weekly NAAIM Exposure"
+                />
+                <button type="submit" disabled={naaimSaving} className="mhm-naaim-act set">
+                  {naaimSaving ? '...' : 'Set'}
+                </button>
+                {gaugeDeck.fearGreed.naaim?.liveActive && (
+                  <button type="button" disabled={naaimSaving} onClick={handleClearNaaimOverride} className="mhm-naaim-act clr">
+                    Clear
+                  </button>
+                )}
+              </form>
+            )}
+            <div className="mhm-gauge-footer" title={gaugeDeck.fearGreed.edgeText}>
+              {gaugeDeck.fearGreed.edgeText}
+            </div>
+          </div>
+
+          {/* DIAL 3: TOP / BOTTOM CYCLE PROXIMITY (-100 Bottom <-> +100 Top) */}
+          <div className="mhm-gauge-card" style={{ borderTop: `2px solid ${gaugeDeck.cycleProximity.color}` }}>
+            <div className="mhm-gauge-head">
+              <span className="mhm-gauge-title">TOP / BOT PROXIMITY</span>
+              <span className="mhm-gauge-delta neutral">
+                B{gaugeDeck.cycleProximity.bottomProximity} · T{gaugeDeck.cycleProximity.topProximity}
+              </span>
+            </div>
+            <div className="mhm-gauge-svg-wrap">
+              <SemiCircleGauge
+                dialValue={gaugeDeck.cycleProximity.dialValue}
+                displayText={`${gaugeDeck.cycleProximity.netIndex >= 0 ? '+' : ''}${gaugeDeck.cycleProximity.netIndex}`}
+                unitText={gaugeDeck.cycleProximity.netIndex < -15 ? 'BOTTOM ZONE' : gaugeDeck.cycleProximity.netIndex > 15 ? 'TOP ZONE' : 'MID-CYCLE'}
+                activeColor={gaugeDeck.cycleProximity.color}
+                colors={['#00E676', '#34d399', '#38bdf8', '#fbbf24', '#ff3366']}
+                scaleLabels={['-100 BOT', '0 MID', '+100 TOP']}
+              />
+            </div>
+            <div className="mhm-gauge-zone-row">
+              <span
+                className="mhm-gauge-zone-badge"
+                style={{ color: gaugeDeck.cycleProximity.color, borderColor: `${gaugeDeck.cycleProximity.color}66`, background: `${gaugeDeck.cycleProximity.color}1a` }}
+              >
+                {gaugeDeck.cycleProximity.zoneLabel}
+              </span>
+              <div className="mhm-gauge-jumps">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('cycle_50y')}
+                  className={`mhm-gauge-jump ${viewMode === 'cycle_50y' ? 'active' : ''}`}
+                  title="Inspect 50-Year Secular Top & Bottom Model"
+                >
+                  50Y →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('flow_10y')}
+                  className="mhm-gauge-jump"
+                  title="Inspect 10-Year Multi-Sector Flow Predictor"
+                >
+                  10Y →
+                </button>
+              </div>
+            </div>
+            <div className="mhm-gauge-factors">
+              {gaugeDeck.cycleProximity.engines.map((e) => (
+                <span key={e.label} className={`mhm-gauge-chip ${e.tone}`}>
+                  <span>{e.label}</span>
+                  <strong>{e.val}</strong>
+                </span>
+              ))}
+            </div>
+            <div className="mhm-gauge-footer" title={gaugeDeck.cycleProximity.actionSummary}>
+              {gaugeDeck.cycleProximity.actionSummary}
+            </div>
           </div>
         </div>
       )}

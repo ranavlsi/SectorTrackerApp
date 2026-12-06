@@ -92,8 +92,8 @@ def _is_rate_limit_error(err: Any) -> bool:
     return ("429" in s) or ("too many requests" in s) or ("rate limit" in s)
 
 
-def _normalize_index_et(df: pd.DataFrame, is_intraday: bool) -> pd.DataFrame:
-    """Normalize index to America/New_York timestamps, filtering intraday to regular session."""
+def _normalize_index_et(df: pd.DataFrame, is_intraday: bool, include_extended: bool = False) -> pd.DataFrame:
+    """Normalize index to America/New_York timestamps, filtering intraday to regular or 23/5 extended session."""
     if df is None or df.empty:
         return pd.DataFrame()
     out = df.copy()
@@ -111,13 +111,17 @@ def _normalize_index_et(df: pd.DataFrame, is_intraday: bool) -> pd.DataFrame:
             out.index = out.index.tz_localize(None).normalize()
 
     if is_intraday:
-        # Filter to regular NYSE trading hours 09:30 - 16:00 ET so pre/after-hours thin ticks don't skew ATR
         hhmm = out.index.hour * 60 + out.index.minute
-        out = out[(hhmm >= 9 * 60 + 30) & (hhmm <= 16 * 60)]
+        if include_extended:
+            # 23/5 extended hours: keep Overnight (21:00-04:00), Premarket, Regular, After-Hours (exclude only 20:00-20:59 maintenance pause)
+            out = out[(hhmm < 20 * 60) | (hhmm >= 21 * 60)]
+        else:
+            # Filter to regular NYSE trading hours 09:30 - 16:00 ET so pre/after-hours thin ticks don't skew ATR
+            out = out[(hhmm >= 9 * 60 + 30) & (hhmm <= 16 * 60)]
     return out.sort_index()
 
 
-def _fetch_alpaca_bars(ticker: str, timeframe: str, days_back: int) -> tuple[pd.DataFrame, str]:
+def _fetch_alpaca_bars(ticker: str, timeframe: str, days_back: int, include_extended: bool = False) -> tuple[pd.DataFrame, str]:
     """Fetch bars from Alpaca SIP (with 16m delay) or IEX fallback."""
     try:
         from backend.gex_engine import (
@@ -191,7 +195,7 @@ def _fetch_alpaca_bars(ticker: str, timeframe: str, days_back: int) -> tuple[pd.
             )
             cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in bars_df.columns]
             bars_df = bars_df[cols].dropna(subset=["Close"])
-            bars_df = _normalize_index_et(bars_df, is_intraday=is_intra)
+            bars_df = _normalize_index_et(bars_df, is_intraday=is_intra, include_extended=include_extended)
             if len(bars_df) >= min_bars:
                 return bars_df, src_name
         except Exception:
@@ -228,6 +232,7 @@ def fetch_ohlcv_resilient(
     timeframe: str = "1D",
     range_param: str = "1Y",
     yf_heal_fn: Optional[Callable] = None,
+    include_extended: bool = False,
 ) -> tuple[pd.DataFrame, str]:
     """Fetch OHLCV via 3-tier waterfall (Alpaca -> Parquet -> Yahoo cooldown-guarded)."""
     global _YF_COOLDOWN_UNTIL
@@ -235,6 +240,7 @@ def fetch_ohlcv_resilient(
     sym = ticker.upper().strip()
     tf = timeframe.upper().strip()
     rng = range_param.upper().strip()
+    ext_flag = bool(include_extended and tf in ("15M", "1H"))
 
     if tf == "15M":
         days_back = 25
@@ -249,7 +255,7 @@ def fetch_ohlcv_resilient(
         days_back = (365 * 5 + 180) if rng in ("2Y", "3Y", "5Y") else (365 * 2 + 120)
         ttl = 180.0
 
-    cache_key = (sym, tf, str(days_back))
+    cache_key = (sym, tf, str(days_back), "EXT" if ext_flag else "RTH")
     now_ts = time.time()
     cached = _OHLCV_CACHE.get(cache_key)
     if cached is not None:
@@ -262,7 +268,7 @@ def fetch_ohlcv_resilient(
 
     # Tier 1: Alpaca live historical bars
     alp_tf = "1D" if tf == "1W" else tf
-    df_alp, alp_src = _fetch_alpaca_bars(sym, alp_tf, days_back)
+    df_alp, alp_src = _fetch_alpaca_bars(sym, alp_tf, days_back, include_extended=ext_flag)
     if not df_alp.empty:
         df_out = df_alp
         source = alp_src
@@ -288,11 +294,11 @@ def fetch_ohlcv_resilient(
 
             yt = yf.Ticker(sym)
             if tf == "15M":
-                raw = yt.history(period="1mo", interval="15m").dropna(subset=["Close"])
-                df_out = _normalize_index_et(raw, is_intraday=True)
+                raw = yt.history(period="1mo", interval="15m", prepost=ext_flag).dropna(subset=["Close"])
+                df_out = _normalize_index_et(raw, is_intraday=True, include_extended=ext_flag)
             elif tf == "1H":
-                raw = yt.history(period="3mo", interval="60m").dropna(subset=["Close"])
-                df_out = _normalize_index_et(raw, is_intraday=True)
+                raw = yt.history(period="3mo", interval="60m", prepost=ext_flag).dropna(subset=["Close"])
+                df_out = _normalize_index_et(raw, is_intraday=True, include_extended=ext_flag)
             else:
                 yf_per = "5y" if days_back > 1100 else "2y"
                 raw = yt.history(period=yf_per, interval="1d")
@@ -383,7 +389,9 @@ def compute_indicators(
     prev_c = c.shift(1)
 
     # Moving averages
+    df["ema8"] = c.ewm(span=8, adjust=False).mean()
     df["ema9"] = c.ewm(span=9, adjust=False).mean()
+    df["ema10"] = c.ewm(span=10, adjust=False).mean()
     df["ema21"] = c.ewm(span=21, adjust=False).mean()
     df["sma50"] = c.rolling(50, min_periods=10).mean()
     df["sma150"] = c.rolling(150, min_periods=30).mean()
@@ -588,6 +596,313 @@ def compute_volume_profile(vis_df: pd.DataFrame, num_bins: int = 48) -> dict:
         "poc_price": bins[poc_idx]["price_mid"],
         "vah_price": bins[hi_idx]["price_high"],
         "val_price": bins[lo_idx]["price_low"],
+    }
+
+
+def compute_support_resistance_zones(
+    vis_df: pd.DataFrame,
+    volume_profile: dict,
+    last_price: float,
+) -> dict:
+    """Detect clustered multi-scale horizontal Support & Resistance zones (S1-S3 / R1-R3)."""
+    spot = round(float(last_price or 0.0), 2)
+    empty = {
+        "spot": spot,
+        "atr_ref": 0.0,
+        "nearest_resistance": None,
+        "nearest_support": None,
+        "risk_reward_to_r1": None,
+        "resistances": [],
+        "supports": [],
+        "all_zones": [],
+    }
+    if vis_df is None or len(vis_df) < 12 or spot <= 0:
+        return empty
+
+    highs = vis_df["High"].astype(float).to_numpy()
+    lows = vis_df["Low"].astype(float).to_numpy()
+    closes = vis_df["Close"].astype(float).to_numpy()
+    vols = vis_df["Volume"].fillna(0).astype(float).to_numpy()
+    dates = vis_df["date_str"].astype(str).tolist() if "date_str" in vis_df.columns else [str(i) for i in range(len(vis_df))]
+
+    if "vol_sma50" in vis_df.columns:
+        vol_sma = vis_df["vol_sma50"].replace(0, np.nan)
+        rvol_arr = (vis_df["Volume"].fillna(0) / vol_sma).fillna(1.0).astype(float).to_numpy()
+    else:
+        rvol_arr = np.ones(len(vis_df), dtype=float)
+
+    atr_vals = vis_df["atr14"].dropna().astype(float).tail(20) if "atr14" in vis_df.columns else pd.Series(dtype=float)
+    atr_ref = float(np.median(atr_vals)) if len(atr_vals) > 0 else (spot * 0.015)
+    if not math.isfinite(atr_ref) or atr_ref <= 0:
+        atr_ref = spot * 0.015
+    atr_ref = max(atr_ref, spot * 0.004)
+
+    cluster_tol = min(spot * 0.032, max(0.60 * atr_ref, spot * 0.0025))
+    n = len(vis_df)
+
+    # Multi-scale fractal swing highs & swing lows
+    swing_map = {}  # (idx, kind) -> (price, weight)
+    for k, wt in ((3, 1.0), (7, 2.0)):
+        if n <= 2 * k + 1:
+            continue
+        for i in range(k, n - k):
+            win_h = highs[i - k : i + k + 1]
+            if highs[i] == np.max(win_h) and (highs[i] > highs[i - 1] or highs[i] > highs[i + 1]):
+                prev = swing_map.get((i, "H"))
+                if prev is None or wt > prev[1]:
+                    swing_map[(i, "H")] = (float(highs[i]), wt)
+            win_l = lows[i - k : i + k + 1]
+            if lows[i] == np.min(win_l) and (lows[i] < lows[i - 1] or lows[i] < lows[i + 1]):
+                prev = swing_map.get((i, "L"))
+                if prev is None or wt > prev[1]:
+                    swing_map[(i, "L")] = (float(lows[i]), wt)
+
+    g_hi_idx = int(np.argmax(highs))
+    if (g_hi_idx, "H") not in swing_map:
+        swing_map[(g_hi_idx, "H")] = (float(highs[g_hi_idx]), 1.5)
+    g_lo_idx = int(np.argmin(lows))
+    if (g_lo_idx, "L") not in swing_map:
+        swing_map[(g_lo_idx, "L")] = (float(lows[g_lo_idx]), 1.5)
+
+    if not swing_map:
+        return empty
+
+    candidates = [
+        {"idx": idx, "kind": kind, "price": price, "weight": wt}
+        for (idx, kind), (price, wt) in swing_map.items()
+        if math.isfinite(price) and price > 0
+    ]
+    candidates.sort(key=lambda c: c["price"])
+
+    # Cluster swing levels within cluster_tol
+    clusters = []
+    for cand in candidates:
+        p = cand["price"]
+        wt = cand["weight"]
+        is_maj = 1 if wt >= 2.0 else 0
+        if not clusters or (p - clusters[-1]["center"]) > cluster_tol:
+            clusters.append(
+                {
+                    "center": p,
+                    "weight_sum": wt,
+                    "weighted_sum": p * wt,
+                    "min_p": p,
+                    "max_p": p,
+                    "major_hits": is_maj,
+                    "indices": [cand["idx"]],
+                }
+            )
+        else:
+            cl = clusters[-1]
+            cl["weight_sum"] += wt
+            cl["weighted_sum"] += p * wt
+            cl["center"] = cl["weighted_sum"] / cl["weight_sum"]
+            cl["min_p"] = min(cl["min_p"], p)
+            cl["max_p"] = max(cl["max_p"], p)
+            cl["major_hits"] += is_maj
+            cl["indices"].append(cand["idx"])
+
+    vp_bins = volume_profile.get("bins", []) if isinstance(volume_profile, dict) else []
+    poc_p = volume_profile.get("poc_price") if isinstance(volume_profile, dict) else None
+    vah_p = volume_profile.get("vah_price") if isinstance(volume_profile, dict) else None
+    val_p = volume_profile.get("val_price") if isinstance(volume_profile, dict) else None
+
+    scored_zones = []
+    for cl in clusters:
+        center = float(cl["center"])
+        half_band = min(0.55 * atr_ref, max(0.18 * atr_ref, (cl["max_p"] - cl["min_p"]) * 0.5))
+        zone_low = round(max(0.01, center - half_band), 2)
+        zone_high = round(center + half_band, 2)
+        zone_price = round(center, 2)
+
+        res_touches = 0
+        sup_touches = 0
+        last_res_idx = -10
+        last_sup_idx = -10
+        touch_indices = []
+        touch_rvols = []
+
+        for i in range(n):
+            hi_i = highs[i]
+            lo_i = lows[i]
+            cl_i = closes[i]
+            prev_cl = closes[i - 1] if i > 0 else cl_i
+
+            if (
+                hi_i >= zone_low
+                and cl_i <= zone_high + 0.15 * atr_ref
+                and (i == 0 or lo_i < zone_low or prev_cl < zone_high)
+                and (i - last_res_idx) >= 3
+            ):
+                res_touches += 1
+                last_res_idx = i
+                touch_indices.append(i)
+                touch_rvols.append(float(rvol_arr[i]) if math.isfinite(rvol_arr[i]) else 1.0)
+
+            if (
+                lo_i <= zone_high
+                and cl_i >= zone_low - 0.15 * atr_ref
+                and (i == 0 or hi_i > zone_high or prev_cl > zone_low)
+                and (i - last_sup_idx) >= 3
+            ):
+                sup_touches += 1
+                last_sup_idx = i
+                touch_indices.append(i)
+                touch_rvols.append(float(rvol_arr[i]) if math.isfinite(rvol_arr[i]) else 1.0)
+
+        touches = res_touches + sup_touches
+        if touches < 1:
+            fallback_idx = max(cl["indices"])
+            touches = 1
+            touch_indices = [fallback_idx]
+            touch_rvols = [float(rvol_arr[fallback_idx]) if math.isfinite(rvol_arr[fallback_idx]) else 1.0]
+
+        first_idx = min(touch_indices)
+        last_idx = max(touch_indices)
+        recency_bars = (n - 1) - last_idx
+        avg_rvol = round(float(np.mean(touch_rvols)), 2) if touch_rvols else 1.0
+        is_flip = bool(res_touches >= 1 and sup_touches >= 1)
+
+        hvn_overlap = any(
+            float(b.get("price_high", 0)) >= zone_low
+            and float(b.get("price_low", 0)) <= zone_high
+            and float(b.get("pct_of_max", 0)) >= 65.0
+            for b in vp_bins
+        )
+        va_near = any(
+            lvl is not None and abs(float(lvl) - zone_price) <= cluster_tol
+            for lvl in (poc_p, vah_p, val_p)
+        )
+        hvn_confluence = bool(hvn_overlap or va_near)
+
+        touch_pts = min(40.0, touches * 9.0)
+        major_pts = min(20.0, cl["major_hits"] * 7.5 + (5.0 if cl["weight_sum"] >= 3.0 else 0.0))
+        hvn_pts = 15.0 if hvn_confluence else 0.0
+        flip_pts = 15.0 if is_flip else 0.0
+        recency_pts = max(0.0, 10.0 * (1.0 - min(recency_bars, n) / max(float(n), 1.0)))
+        strength = int(round(min(100.0, touch_pts + major_pts + hvn_pts + flip_pts + recency_pts)))
+        tier = "MAJOR" if strength >= 70 else ("STRONG" if strength >= 48 else "MODERATE")
+
+        in_zone = bool(zone_low <= spot <= zone_high)
+        role = "RESISTANCE" if zone_price > spot else "SUPPORT"
+        dist_pct = round(((zone_price - spot) / spot) * 100.0, 2)
+
+        scored_zones.append(
+            {
+                "role": role,
+                "price": zone_price,
+                "zone_low": zone_low,
+                "zone_high": zone_high,
+                "dist_pct": dist_pct,
+                "in_zone": in_zone,
+                "touches": int(touches),
+                "res_touches": int(res_touches),
+                "sup_touches": int(sup_touches),
+                "is_polarity_flip": is_flip,
+                "hvn_confluence": hvn_confluence,
+                "avg_touch_rvol": avg_rvol,
+                "strength": strength,
+                "tier": tier,
+                "first_date": dates[first_idx],
+                "last_date": dates[last_idx],
+                "recency_bars": int(recency_bars),
+            }
+        )
+
+    def _select_ranked(items: list, min_spacing: float, limit: int = 3) -> list:
+        selected = []
+        for cand in items:
+            if not selected:
+                selected.append(cand)
+                continue
+            prev = selected[-1]
+            if abs(cand["price"] - prev["price"]) < min_spacing:
+                if cand["strength"] > prev["strength"]:
+                    selected[-1] = cand
+            else:
+                selected.append(cand)
+            if len(selected) >= limit and abs(cand["price"] - selected[-1]["price"]) >= min_spacing:
+                continue
+        return selected[:limit]
+
+    min_spacing = 0.85 * cluster_tol
+    raw_res = sorted([z for z in scored_zones if z["role"] == "RESISTANCE"], key=lambda z: z["price"])
+    raw_sup = sorted([z for z in scored_zones if z["role"] == "SUPPORT"], key=lambda z: z["price"], reverse=True)
+
+    # Ensure visible period high / low aren't swallowed below/above spot by cluster averaging
+    vis_max_high = float(np.max(highs))
+    if not raw_res and vis_max_high > spot * 1.0005:
+        hi_bar = int(np.argmax(highs))
+        hb = min(0.35 * atr_ref, max(0.12 * atr_ref, vis_max_high * 0.0015))
+        raw_res = [{
+            "role": "RESISTANCE",
+            "price": round(vis_max_high, 2),
+            "zone_low": round(vis_max_high - hb, 2),
+            "zone_high": round(vis_max_high + hb, 2),
+            "dist_pct": round(((vis_max_high - spot) / spot) * 100.0, 2),
+            "in_zone": bool((vis_max_high - hb) <= spot <= (vis_max_high + hb)),
+            "touches": 1,
+            "res_touches": 1,
+            "sup_touches": 0,
+            "is_polarity_flip": False,
+            "hvn_confluence": False,
+            "avg_touch_rvol": round(float(rvol_arr[hi_bar]) if math.isfinite(rvol_arr[hi_bar]) else 1.0, 2),
+            "strength": 45,
+            "tier": "MODERATE",
+            "first_date": dates[hi_bar],
+            "last_date": dates[hi_bar],
+            "recency_bars": int((n - 1) - hi_bar),
+        }]
+
+    vis_min_low = float(np.min(lows))
+    if not raw_sup and vis_min_low < spot * 0.9995:
+        lo_bar = int(np.argmin(lows))
+        lb = min(0.35 * atr_ref, max(0.12 * atr_ref, vis_min_low * 0.0015))
+        raw_sup = [{
+            "role": "SUPPORT",
+            "price": round(vis_min_low, 2),
+            "zone_low": round(max(0.01, vis_min_low - lb), 2),
+            "zone_high": round(vis_min_low + lb, 2),
+            "dist_pct": round(((vis_min_low - spot) / spot) * 100.0, 2),
+            "in_zone": bool((vis_min_low - lb) <= spot <= (vis_min_low + lb)),
+            "touches": 1,
+            "res_touches": 0,
+            "sup_touches": 1,
+            "is_polarity_flip": False,
+            "hvn_confluence": False,
+            "avg_touch_rvol": round(float(rvol_arr[lo_bar]) if math.isfinite(rvol_arr[lo_bar]) else 1.0, 2),
+            "strength": 45,
+            "tier": "MODERATE",
+            "first_date": dates[lo_bar],
+            "last_date": dates[lo_bar],
+            "recency_bars": int((n - 1) - lo_bar),
+        }]
+
+    resistances = _select_ranked(raw_res, min_spacing=min_spacing, limit=3)
+    supports = _select_ranked(raw_sup, min_spacing=min_spacing, limit=3)
+
+    for idx, z in enumerate(resistances, start=1):
+        z["label"] = f"R{idx}"
+    for idx, z in enumerate(supports, start=1):
+        z["label"] = f"S{idx}"
+
+    nearest_res = resistances[0] if resistances else None
+    nearest_sup = supports[0] if supports else None
+
+    rr_to_r1 = None
+    if nearest_res and nearest_sup and nearest_res["price"] > spot > nearest_sup["price"]:
+        rr_to_r1 = round((nearest_res["price"] - spot) / max(spot - nearest_sup["price"], 0.01), 2)
+
+    all_zones = list(reversed(resistances)) + list(supports)
+    return {
+        "spot": spot,
+        "atr_ref": round(float(atr_ref), 2),
+        "nearest_resistance": nearest_res,
+        "nearest_support": nearest_sup,
+        "risk_reward_to_r1": rr_to_r1,
+        "resistances": resistances,
+        "supports": supports,
+        "all_zones": all_zones,
     }
 
 
@@ -1390,13 +1705,18 @@ def build_chart_data_payload(
     timeframe: str = "1D",
     range_param: str = "1Y",
     yf_heal_fn: Optional[Callable] = None,
+    include_extended: bool = False,
+    anchor_date: Optional[str] = None,
 ) -> tuple[dict, int]:
     """Assemble full Deep Charting payload with invariant daily macro metrics."""
     sym = ticker.upper().strip()
     tf = timeframe.upper().strip()
     rng = range_param.upper().strip()
+    ext_flag = bool(include_extended and tf in ("15M", "1H"))
 
-    df_chart_raw, data_source = fetch_ohlcv_resilient(sym, tf, rng, yf_heal_fn=yf_heal_fn)
+    df_chart_raw, data_source = fetch_ohlcv_resilient(
+        sym, tf, rng, yf_heal_fn=yf_heal_fn, include_extended=ext_flag
+    )
     if df_chart_raw is None or df_chart_raw.empty or len(df_chart_raw) < 5:
         return {"error": f"No chart data found for {sym}"}, 404
 
@@ -1408,16 +1728,20 @@ def build_chart_data_payload(
         if daily_raw is None or daily_raw.empty:
             daily_raw = df_chart_raw
 
-    spy_chart_raw = None if sym == "SPY" else fetch_ohlcv_resilient("SPY", tf, rng, yf_heal_fn=yf_heal_fn)[0]
+    spy_chart_raw = (
+        None
+        if sym == "SPY"
+        else fetch_ohlcv_resilient("SPY", tf, rng, yf_heal_fn=yf_heal_fn, include_extended=ext_flag)[0]
+    )
     spy_daily_raw = daily_raw if sym == "SPY" else fetch_ohlcv_resilient("SPY", "1D", "2Y", yf_heal_fn=yf_heal_fn)[0]
 
     df_chart = compute_indicators(df_chart_raw, spy_chart_raw, sym, timeframe=tf)
     df_daily = df_chart if (tf == "1D" and daily_raw is df_chart_raw) else compute_indicators(daily_raw, spy_daily_raw, sym, timeframe="1D")
 
     if tf == "15M":
-        slice_bars = 130 if rng == "5D" else 260
+        slice_bars = (460 if rng == "5D" else 920) if ext_flag else (130 if rng == "5D" else 260)
     elif tf == "1H":
-        slice_bars = 160 if rng == "1M" else 320
+        slice_bars = (460 if rng == "1M" else 900) if ext_flag else (160 if rng == "1M" else 320)
     elif tf == "1W":
         slice_bars = 156 if rng == "3Y" else 260
     else:
@@ -1448,6 +1772,43 @@ def build_chart_data_payload(
     rs_max60_series = rs_raw_full.rolling(60, min_periods=20).max()
     p_max60_series = vis_df["High"].astype(float).rolling(60, min_periods=20).max()
     high_52w_ref = daily_stats["high_52w"]
+
+    # Anchored VWAP computation when anchor_date is supplied (Phase E JAC / SOS anchor)
+    clean_anchor = str(anchor_date or "").strip()[:10]
+    avwap_arr = [None] * len(vis_df)
+    anchored_vwap_meta = None
+    if clean_anchor and not vis_df.empty:
+        anchor_pos = None
+        for i_pos in range(len(vis_df)):
+            ds = str(vis_df.iloc[i_pos]["date_str"])[:10]
+            if ds >= clean_anchor:
+                anchor_pos = i_pos
+                break
+        clamped = False
+        if anchor_pos is None:
+            anchor_pos = 0
+            clamped = True
+        elif anchor_pos == 0 and str(vis_df.iloc[0]["date_str"])[:10] > clean_anchor:
+            clamped = True
+
+        cum_pv = 0.0
+        cum_v = 0.0
+        for i_pos in range(anchor_pos, len(vis_df)):
+            r_v = vis_df.iloc[i_pos]
+            tp = (float(r_v["High"]) + float(r_v["Low"]) + float(r_v["Close"])) / 3.0
+            vv = float(r_v["Volume"]) if pd.notna(r_v["Volume"]) else 0.0
+            cum_pv += tp * vv
+            cum_v += vv
+            avwap_arr[i_pos] = round(cum_pv / cum_v, 2) if cum_v > 0 else round(tp, 2)
+
+        anchored_vwap_meta = {
+            "anchor_date": clean_anchor,
+            "effective_start": str(vis_df.iloc[anchor_pos]["date_str"]),
+            "clamped_to_window": clamped,
+            "last_avwap": avwap_arr[-1],
+            "ema8_last": round(float(vis_df.iloc[-1]["ema8"]), 2) if pd.notna(vis_df.iloc[-1]["ema8"]) else None,
+            "ema10_last": round(float(vis_df.iloc[-1]["ema10"]), 2) if pd.notna(vis_df.iloc[-1]["ema10"]) else None,
+        }
 
     for idx, row in vis_df.iterrows():
         d_str = row["date_str"]
@@ -1481,8 +1842,11 @@ def build_chart_data_payload(
                 "is_up": bool(c_val >= o_val),
                 "is_pocket_pivot": is_pp,
                 "is_vdu": is_vdu_bar,
+                "ema8": round(float(row["ema8"]), 2) if pd.notna(row["ema8"]) else None,
                 "ema9": round(float(row["ema9"]), 2) if pd.notna(row["ema9"]) else None,
+                "ema10": round(float(row["ema10"]), 2) if pd.notna(row["ema10"]) else None,
                 "ema21": round(float(row["ema21"]), 2) if pd.notna(row["ema21"]) else None,
+                "avwap": avwap_arr[idx],
                 "sma50": round(float(row["sma50"]), 2) if pd.notna(row["sma50"]) else None,
                 "sma150": round(float(row["sma150"]), 2) if pd.notna(row["sma150"]) else None,
                 "sma200": round(float(row["sma200"]), 2) if pd.notna(row["sma200"]) else None,
@@ -1531,6 +1895,13 @@ def build_chart_data_payload(
                 blue_dots.append({"time": d_str, "price": c_val, "rs_value": rs_v})
 
     volume_profile = compute_volume_profile(vis_df, num_bins=48)
+    last_bar = ohlc[-1]
+    summary_last_price = daily_stats["last_price"] if tf in ("1D", "1W") else last_bar["close"]
+    sr_zones = compute_support_resistance_zones(
+        vis_df=vis_df,
+        volume_profile=volume_profile,
+        last_price=summary_last_price,
+    )
     vcp_waves, vcp_pivot_price, marketsurge_pattern = _compute_patterns(
         vis_df=vis_df,
         daily_stage_code=trend_diagnostics["stage_code"],
@@ -1568,9 +1939,8 @@ def build_chart_data_payload(
             }
         )
 
-    last_bar = ohlc[-1]
     summary_metrics = {
-        "last_price": daily_stats["last_price"] if tf in ("1D", "1W") else last_bar["close"],
+        "last_price": summary_last_price,
         "daily_close": daily_stats["last_price"],
         "change_1d_pct": daily_stats["change_1d_pct"],
         "atr_14": daily_stats["atr_14"],
@@ -1598,6 +1968,8 @@ def build_chart_data_payload(
         "ticker": sym,
         "timeframe": tf,
         "range": rng,
+        "include_extended": ext_flag,
+        "anchored_vwap_meta": anchored_vwap_meta,
         "data_source": data_source,
         "candles": ohlc,
         "rs_series": rs_series,
@@ -1607,6 +1979,7 @@ def build_chart_data_payload(
         "vcp_waves": vcp_waves,
         "vcp_pivot_price": vcp_pivot_price,
         "volume_profile": volume_profile,
+        "sr_zones": sr_zones,
         "levels": levels,
         "options_intel": None,
         "ma_ribbon": ma_ribbon,

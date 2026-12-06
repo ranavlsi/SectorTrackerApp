@@ -7,6 +7,11 @@
   background: #090d16;
   color: #f1f5f9;
   min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-x: hidden;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
 
@@ -1534,8 +1539,12 @@
 /* Radar Cards Grid */
 .wyckoff-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(365px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr));
   gap: 14px;
+  width: 100%;
+  min-width: 0;
+  align-items: stretch;
+  box-sizing: border-box;
 }
 
 .wyckoff-card {
@@ -1546,6 +1555,12 @@
   display: flex;
   flex-direction: column;
   gap: 11px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  position: relative;
   cursor: pointer;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -1567,6 +1582,12 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
+  min-width: 0;
+}
+
+.wyckoff-card-hdr > div:first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .wyckoff-card-sym-row {
@@ -1637,7 +1658,10 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .rr-chip {
@@ -1654,6 +1678,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .channel-labels {
@@ -1679,8 +1706,10 @@
 
 .wyckoff-card-telemetry {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+  width: 100%;
+  min-width: 0;
 }
 
 .tele-cell {
@@ -1692,18 +1721,27 @@
   flex-direction: column;
   gap: 2px;
   font-family: monospace;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .tele-lbl {
   font-size: 0.56rem;
   color: #64748b;
   font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tele-val {
   font-size: 0.76rem;
   font-weight: 800;
   color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tele-sub {
@@ -1718,18 +1756,22 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid rgba(51, 65, 85, 0.45);
   margin-top: auto;
+  min-width: 0;
 }
 
 .footer-levels {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   font-family: monospace;
   font-size: 0.72rem;
   color: #94a3b8;
+  min-width: 0;
 }
 
 .modal-copy-btn {
@@ -1819,4 +1861,291 @@
   font-family: monospace;
   font-size: 0.8rem;
   color: #cbd5e1;
+}
+
+/* ============================================================
+   PHASE E OVEREXTENDED PLAYBOOK & SUB-FILTERS
+   ============================================================ */
+.phase-e-subbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.06);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+}
+
+.phase-e-subbar-label {
+  font-size: 0.67rem;
+  font-weight: 800;
+  color: #34d399;
+  letter-spacing: 0.06em;
+  margin-right: 4px;
+}
+
+.phase-e-subpill {
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.phase-e-subpill.active {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #10b981;
+  color: #6ee7b7;
+}
+
+.phase-e-subpill.climax_do_not_chase.active {
+  background: rgba(244, 63, 94, 0.2);
+  border-color: #f43f5e;
+  color: #fda4af;
+}
+
+.phase-e-subpill.pilot_size.active {
+  background: rgba(251, 191, 36, 0.18);
+  border-color: #fbbf24;
+  color: #fde68a;
+}
+
+.phase-e-subpill.rejection_candle.active {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: #f43f5e;
+  color: #fda4af;
+}
+
+.phase-e-subpill.clean_bar.active {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #10b981;
+  color: #6ee7b7;
+}
+
+.pe-rej-pill {
+  font-family: monospace;
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.pe-rej-pill.rej {
+  background: rgba(244, 63, 94, 0.18);
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  color: #fda4af;
+}
+
+.pe-rej-pill.bull {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.pe-rej-pill.clean {
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.pe-last-candle-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 0.73rem;
+}
+
+.pe-last-candle-banner.rej {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  color: #fda4af;
+}
+
+.pe-last-candle-banner.bull {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.pe-last-candle-banner.clean {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.phase-e-card-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  margin-bottom: 4px;
+  border-radius: 7px;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.pe-card-top,
+.pe-card-bot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pe-card-avwap-btn {
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fbbf24;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.pe-card-avwap-btn:hover {
+  background: rgba(251, 191, 36, 0.3);
+}
+
+.phase-e-playbook-panel {
+  background: rgba(11, 18, 32, 0.92);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pe-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pe-panel-badge {
+  font-size: 0.76rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+
+.pe-deepchart-btn {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(56, 189, 248, 0.22));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 0.75rem;
+  font-weight: 800;
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.pe-deepchart-btn:hover {
+  filter: brightness(1.15);
+}
+
+.pe-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.pe-metric-cell {
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid rgba(51, 65, 85, 0.6);
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pe-metric-cell .pe-lbl {
+  font-size: 0.62rem;
+  font-weight: 800;
+  color: #94a3b8;
+  letter-spacing: 0.05em;
+}
+
+.pe-metric-cell strong {
+  font-size: 0.8rem;
+  font-family: monospace;
+  color: #f8fafc;
+}
+
+.pe-metric-cell small {
+  font-size: 0.69rem;
+  color: #94a3b8;
+}
+
+.pe-evr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(71, 85, 105, 0.4);
+  font-size: 0.72rem;
+  color: #cbd5e1;
+}
+
+.pe-evr-grid span {
+  color: #64748b;
+  font-weight: 700;
+}
+
+.pe-checklist-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 6px;
+}
+
+.pe-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 0.71rem;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(51, 65, 85, 0.45);
+}
+
+.pe-check-item.pass {
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.pe-check-item.warn {
+  border-color: rgba(244, 63, 94, 0.4);
+  background: rgba(244, 63, 94, 0.08);
+}
+
+.pe-check-item strong {
+  display: block;
+  color: #e2e8f0;
+  font-size: 0.71rem;
+}
+
+.pe-check-item small {
+  color: #94a3b8;
+  font-size: 0.66rem;
 }
