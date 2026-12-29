@@ -105,6 +105,7 @@ def score_vanna_rally_single(
 
     # Pillar 3: Dealer Gamma Buffer
     gex_val = float(net_gex or 0.0)
+    gex_m = (gex_val / 1e6) if abs(gex_val) > 10000.0 else gex_val
     gex_fuel = 80.0 if gex_val > 0.0 else (20.0 if gex_val < 0.0 else 50.0)
 
     # Pillar 4: Put OI Hedge Inventory Retention minus IV-Spike / Event-Kink Stress
@@ -143,6 +144,84 @@ def score_vanna_rally_single(
 
     gex_ok = (gex_val >= 0.0) if req_pos_gex else True
 
+    vrp_pts = round(float(curr_iv_pct) - hv_val, 1)
+    iv_5d_f = float(iv_chg_5d_pts)
+    skew_f = float(curr_skew)
+    put_oi_f = float(put_oi_chg_5d_pct)
+    ret_5d_f = float(ret_5d)
+    call_pct_f = float(call_vol_pct)
+    gex_fmt = f"{'+' if gex_m >= 0 else '-'}${abs(gex_m):.2f}M"
+
+    # Build concrete per-ticker Vanna attribution bullets
+    vanna_reasons: List[str] = []
+    if skew_fuel >= 55.0:
+        vanna_reasons.append(
+            f"Steep 25Δ Put Skew ({skew_f:+.1f}%, {skew_fuel:.0f}/100 fuel): Downside put hedges carry elevated vanna sensitivity—every drop in fear shrinks put delta faster."
+        )
+    elif skew_fuel <= 30.0:
+        vanna_reasons.append(
+            f"Compressed Put Skew ({skew_f:+.1f}%, {skew_fuel:.0f}/100 fuel): Downside crash skew is already flattened near 15D lows, leaving minimal put-delta unwind juice."
+        )
+    else:
+        vanna_reasons.append(
+            f"Moderate 25Δ Put Skew ({skew_f:+.1f}%, {skew_fuel:.0f}/100 fuel): Residual put-over-call skew still supplies partial vanna sensitivity."
+        )
+
+    if iv_fuel >= 55.0:
+        iv_trend_txt = f"already compressing ({iv_5d_f:+.1f}pt 5D)" if iv_5d_f <= -0.5 else f"5D IV {iv_5d_f:+.1f}pt"
+        vanna_reasons.append(
+            f"Rich Diffusive VRP ({vrp_pts:+.1f}pt · IV {float(curr_iv_pct):.1f}% vs HV20 {hv_val:.1f}%, {iv_fuel:.0f}/100 fuel): Diffusive vol {iv_trend_txt} forces dealers to buy back short-stock hedges."
+        )
+    elif iv_fuel <= 30.0:
+        vanna_reasons.append(
+            f"Thin Diffusive VRP ({vrp_pts:+.1f}pt · IV {float(curr_iv_pct):.1f}% vs HV20 {hv_val:.1f}%, {iv_fuel:.0f}/100 fuel): IV is near 15D floor with little vol-crush fuel left."
+        )
+    else:
+        vanna_reasons.append(
+            f"Balanced IV / VRP ({vrp_pts:+.1f}pt · 5D IV {iv_5d_f:+.1f}pt, {iv_fuel:.0f}/100 fuel): Moderate implied-vs-realized spread supports steady charm/vanna bleed."
+        )
+
+    if gex_val > 0.0:
+        vanna_reasons.append(
+            f"Positive Dealer Gamma ({gex_fmt}, {gex_fuel:.0f}/100 fuel): Dealers are long gamma—dips are absorbed by share buybacks so put-vanna unwind can grind smoothly higher."
+        )
+    elif gex_val < 0.0:
+        vanna_reasons.append(
+            f"Negative Dealer Gamma ({gex_fmt}, {gex_fuel:.0f}/100 fuel): Short gamma dampens vanna reliability because dips trigger pro-cyclical dealer selling."
+        )
+    else:
+        vanna_reasons.append(
+            f"Neutral Dealer Gamma ({gex_fmt}, {gex_fuel:.0f}/100 fuel): Balanced dealer gamma without a strong dip-buying buffer."
+        )
+
+    if put_oi_fuel >= 55.0:
+        vanna_reasons.append(
+            f"Put Hedge Inventory Intact (5D Put OI {put_oi_f:+.1f}%, {put_oi_fuel:.0f}/100 fuel): Customer puts remain open on dealer books, keeping short-stock buyback obligations active."
+        )
+    else:
+        vanna_reasons.append(
+            f"Put OI Unwinding (5D Put OI {put_oi_f:+.1f}%, {put_oi_fuel:.0f}/100 fuel): Put contracts have closed out, reducing remaining dealer short-cover supply."
+        )
+
+    if event_kink_flag or stress_pen > 0.0:
+        vanna_reasons.append(
+            f"Stress Penalty (-{stress_pen:.0f}pt): {'Binary event kink' if event_kink_flag else f'Rapid 5D IV spike ({iv_5d_f:+.1f}pt)'} blocks clean diffusive vanna tailwind."
+        )
+    else:
+        sma_txt = "holding >20-SMA" if above_sma20 else "below 20-SMA"
+        vanna_reasons.append(
+            f"Flow & Tape Confirmation: 5D return {ret_5d_f:+.1f}% ({sma_txt}) with {call_pct_f:.0f}% Call Vol {'reinforcing upside delta hedging' if call_pct_f >= min_call else '(call flow still muted)'}."
+        )
+
+    # Concise 1-line summary for Screener table / cards
+    short_drivers = [f"25Δ Skew {skew_f:+.1f}%"]
+    if iv_5d_f <= -0.5:
+        short_drivers.append(f"VRP {vrp_pts:+.1f}pt (5D IV {iv_5d_f:+.1f}pt)")
+    else:
+        short_drivers.append(f"IV {float(curr_iv_pct):.0f}% / VRP {vrp_pts:+.1f}pt")
+    short_drivers.append("+GEX buffer" if gex_val >= 0.0 else f"{gex_fmt} -GEX")
+    short_drivers.append(f"Put OI {put_oi_f:+.1f}%")
+
     if (
         float(total_vol) >= min_vol
         and (not event_kink_flag)
@@ -160,6 +239,11 @@ def score_vanna_rally_single(
             f"Prime Vanna-Fueled Rally ({vanna_fuel_pct:.0f}% tank remaining): High skew & diffusive VRP cushion "
             f"({curr_skew:+.1f}% 25d skew, Put OI {put_oi_chg_5d_pct:+.1f}%) with dealer short-put vanna unwind tailwind."
         )
+        vanna_reason_short = f"Why: {' · '.join(short_drivers)} → short-cover tailwind"
+        vanna_mechanism = (
+            "Elevated downside put skew & diffusive VRP sit atop +GEX support; as price holds up and IV compresses, "
+            "short-put delta shrinks and forces dealers to buy back short-stock hedges."
+        )
     elif (
         float(total_vol) >= min_vol
         and (not event_kink_flag)
@@ -173,6 +257,10 @@ def score_vanna_rally_single(
             f"Active Vanna Tailwind ({vanna_fuel_pct:.0f}% fuel): Positive 5D rally (+{ret_5d:.1f}%) still supported "
             f"by residual put skew & diffusive VRP cushion."
         )
+        vanna_reason_short = f"Why: {' · '.join(short_drivers)} → active tailwind"
+        vanna_mechanism = (
+            "Ongoing rally (+5D) still enjoys residual put-skew & VRP unwind support, though fuel is mid-tank rather than peak ignition."
+        )
     elif (
         float(total_vol) >= min_vol
         and float(ret_5d) >= 1.5
@@ -185,11 +273,27 @@ def score_vanna_rally_single(
             f"Vanna Tank Empty ({vanna_fuel_pct:.0f}% fuel) after +{ret_5d:.1f}% 5D rally: Put skew/VRP cushion exhausted "
             f"— OOS backtest warns of steep profit give-back; tighten stops or trim longs."
         )
+        vanna_reason_short = f"Why empty: Skew {skew_f:+.1f}% & VRP {vrp_pts:+.1f}pt spent after +{ret_5d_f:.1f}% rally"
+        vanna_mechanism = (
+            "Customer put skew & VRP are compressed to floor levels after the rally—dealers have few short-delta hedges left to cover."
+        )
     else:
         regime = "NEUTRAL"
         badge = f"⚖️ Vanna {vanna_fuel_pct:.0f}%"
         color = "#94a3b8"
         desc = "Balanced Vanna positioning without extreme fuel ignition or tank exhaustion."
+        if event_kink_flag:
+            blocker = "Event kink active"
+        elif req_pos_gex and gex_val < 0.0:
+            blocker = f"Negative GEX ({gex_fmt})"
+        elif call_pct_f < min_call:
+            blocker = f"Call flow {call_pct_f:.0f}% < {min_call:.0f}%"
+        else:
+            blocker = f"Fuel {vanna_fuel_pct:.0f}% mid-range"
+        vanna_reason_short = f"Neutral: {blocker} · Skew {skew_f:+.1f}% · VRP {vrp_pts:+.1f}pt"
+        vanna_mechanism = (
+            "Vanna fuel is balanced without extreme short-cover ignition or tank depletion."
+        )
 
     return {
         "vanna_fuel_pct": round(vanna_fuel_pct, 1),
@@ -198,6 +302,9 @@ def score_vanna_rally_single(
         "vanna_rally_badge": badge,
         "vanna_rally_color": color,
         "vanna_rally_desc": desc,
+        "vanna_reason_short": vanna_reason_short,
+        "vanna_reasons": vanna_reasons,
+        "vanna_mechanism": vanna_mechanism,
         "vanna_pillars": {
             "skew_fuel": round(skew_fuel, 1),
             "iv_vrp_fuel": round(iv_fuel, 1),

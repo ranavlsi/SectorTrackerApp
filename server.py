@@ -4,6 +4,7 @@ import time
 import json
 import threading
 import queue
+from collections import deque
 import random
 from datetime import datetime, timedelta
 import pytz
@@ -12,6 +13,8 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import math
+import re
+from typing import Any, Optional
 import warnings
 import sys
 import builtins
@@ -172,6 +175,7 @@ _ALLOWED_TG_SOURCES = {
     "premarket",
     "macro_data",
     "finance_news",
+    "rrg_sma",
 }
 _ALLOWED_TG_TYPES = {
     "INTRADAY_RADAR": "INTRADAY_RADAR",
@@ -180,6 +184,7 @@ _ALLOWED_TG_TYPES = {
     "PREMARKET": "PREMARKET",
     "MACRO_DATA": "MACRO_DATA",
     "FINANCE_NEWS": "FINANCE_NEWS",
+    "RRG_SMA_FOCUS": "RRG_SMA_FOCUS",
 }
 _DISALLOWED_TG_SOURCES = {
     "screener_monitor",
@@ -232,6 +237,8 @@ def resolve_telegram_category(alert: dict) -> str:
         return "MACRO_DATA"
     if source == "finance_news":
         return "FINANCE_NEWS"
+    if source == "rrg_sma":
+        return "RRG_SMA_FOCUS"
 
     if atype in _ALLOWED_TG_TYPES:
         return _ALLOWED_TG_TYPES[atype]
@@ -250,16 +257,195 @@ def resolve_telegram_category(alert: dict) -> str:
     return ""
 
 
+_TELEGRAM_MIN_CONFIDENCE = 70.0
+
+
+def _esc_html(val: Any) -> str:
+    return str(val or "").replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def extract_alert_confidence(alert: dict) -> Optional[float]:
+    """Extract numeric confidence percentage [0..100] from structured alert fields or text."""
+    if not alert or not isinstance(alert, dict):
+        return None
+    payload = alert.get("payload") if isinstance(alert.get("payload"), dict) else {}
+    tp = alert.get("trade_plan") if isinstance(alert.get("trade_plan"), dict) else {}
+    if not tp and isinstance(payload.get("trade_plan"), dict):
+        tp = payload.get("trade_plan") or {}
+
+    for cand in (
+        alert.get("confidence"),
+        alert.get("confidence_pct"),
+        tp.get("confidence"),
+        tp.get("confidence_pct"),
+        payload.get("confidence"),
+        payload.get("confidence_pct"),
+    ):
+        if cand is not None and not isinstance(cand, bool):
+            try:
+                val = float(cand)
+                if math.isfinite(val):
+                    return max(0.0, min(100.0, round(val, 1)))
+            except Exception:
+                pass
+
+    text = f"{alert.get('setup') or ''} {alert.get('message') or ''}"
+    m = re.search(r'(?:confidence|conf)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*%', text, re.IGNORECASE)
+    if m:
+        try:
+            val = float(m.group(1))
+            if math.isfinite(val):
+                return max(0.0, min(100.0, round(val, 1)))
+        except Exception:
+            pass
+    return None
+
+
+def format_telegram_alert_message(alert: dict) -> str:
+    """Format a complete HTML Telegram message with confidence badge & full trading plan."""
+    category = resolve_telegram_category(alert)
+    council = _esc_html(alert.get("council") or "")
+    ticker = _esc_html(alert.get("ticker") or "MARKET")
+    setup = _esc_html(alert.get("setup") or alert.get("message") or "")
+    payload = alert.get("payload") if isinstance(alert.get("payload"), dict) else {}
+    tp = alert.get("trade_plan") if isinstance(alert.get("trade_plan"), dict) else {}
+    if not tp and isinstance(payload.get("trade_plan"), dict):
+        tp = payload.get("trade_plan") or {}
+
+    conf = extract_alert_confidence(alert)
+    conf_tier = (
+        "ELITE CONVICTION" if (conf is not None and conf >= 85.0)
+        else ("HIGH CONVICTION" if (conf is not None and conf >= 78.0) else "STRONG (>70%)")
+    )
+    direction = str(tp.get("direction") or alert.get("direction") or "").upper().strip()
+    grade = str(alert.get("grade") or tp.get("grade") or "").strip()
+
+    if category in ("PREMARKET", "MORNING_BRIEFING"):
+        header = "🌅 <b>MORNING PREMARKET BRIEFING</b>" if category == "PREMARKET" else "☀️ <b>MORNING BRIEFING</b>"
+        msg = f"{header}"
+        if conf is not None:
+            msg += f"\n🎯 <b>Confidence:</b> {conf:.1f}% ({conf_tier})"
+        if setup:
+            msg += f"\n\n{setup}"
+        if payload.get("top_movers"):
+            msg += "\n\n🚀 <b>TOP MOVERS</b>"
+            for m in payload.get("top_movers", []):
+                r = _esc_html(m.get('reason', ''))
+                m_tk = _esc_html(m.get('ticker', ''))
+                m_chg = _esc_html(m.get('change', ''))
+                msg += f"\n• {m_tk} ({m_chg}): {r}"
+        if payload.get("macro_news"):
+            msg += "\n\n📰 <b>MACRO NEWS</b>"
+            for m in payload.get("macro_news", []):
+                msg += f"\n• {_esc_html(m)}"
+    elif category == "INTRADAY_RADAR":
+        msg = f"📡 <b>INTRADAY RADAR ALERT · {ticker}</b>"
+        if conf is not None:
+            grade_part = f" · Grade {_esc_html(grade)}" if grade else ""
+            dir_badge = "🟢 LONG" if direction == "LONG" else ("🔴 SHORT" if direction == "SHORT" else "⚖️ SETUP")
+            msg += f"\n🎯 <b>Confidence:</b> {conf:.1f}% ({conf_tier}){grade_part} · <b>{dir_badge}</b>"
+        if setup:
+            msg += f"\n🚨 {setup}"
+    elif category == "MACRO_DATA":
+        msg = f"🏛️ <b>MACRO DATA ALERT · {ticker}</b>"
+        if conf is not None:
+            msg += f"\n🎯 <b>Confidence:</b> {conf:.1f}% ({conf_tier})"
+        if setup:
+            msg += f"\n📊 {setup}"
+    elif category == "FINANCE_NEWS":
+        msg = f"📰 <b>IMPORTANT FINANCE NEWS · {ticker}</b>"
+        if conf is not None:
+            msg += f"\n🎯 <b>Confidence:</b> {conf:.1f}% ({conf_tier})"
+        if setup:
+            msg += f"\n🗞️ {setup}"
+    else:
+        msg = f"<b>{council}</b>"
+        if conf is not None:
+            msg += f"\n🎯 <b>Confidence:</b> {conf:.1f}% ({conf_tier})"
+        msg += f"\n🚨 <b>{ticker}</b>: {setup}"
+
+    if tp and (tp.get("entry_trigger") is not None or tp.get("stop_loss") is not None):
+        entry_v = float(tp.get("entry_trigger") or 0.0)
+        stop_v = float(tp.get("stop_loss") or 0.0)
+        t1_v = float(tp.get("scalp_target_1") or tp.get("target_1") or 0.0)
+        t2_v = float(tp.get("runner_target_2") or tp.get("target_2") or 0.0)
+        curr_v = float(tp.get("current_price") or entry_v)
+        risk_pct = float(tp.get("risk_pct") or 0.0)
+        t1_pct = tp.get("t1_pct")
+        t2_pct = tp.get("t2_pct")
+        rr_v = float(tp.get("reward_risk") or 0.0)
+        dir_lbl = "🟢 LONG" if direction == "LONG" else ("🔴 SHORT" if direction == "SHORT" else "⚖️ BREAKOUT / VOLATILITY")
+
+        if t1_pct is None and entry_v > 0 and t1_v > 0:
+            t1_pct = round(abs(t1_v - entry_v) / entry_v * 100.0, 2)
+        if t2_pct is None and entry_v > 0 and t2_v > 0:
+            t2_pct = round(abs(t2_v - entry_v) / entry_v * 100.0, 2)
+        if risk_pct <= 0 and entry_v > 0 and stop_v > 0:
+            risk_pct = round(abs(entry_v - stop_v) / entry_v * 100.0, 2)
+
+        msg += "\n\n📋 <b>COMPLETE TRADING PLAN</b>"
+        msg += f"\n• <b>Direction:</b> {dir_lbl}"
+        if conf is not None:
+            msg += f"\n• <b>Confidence:</b> {conf:.1f}% ({conf_tier})"
+        if entry_v > 0:
+            live_suffix = f" (Live ${curr_v:.2f})" if curr_v > 0 and abs(curr_v - entry_v) >= 0.01 else ""
+            msg += f"\n• <b>Entry Trigger:</b> ${entry_v:.2f}{live_suffix}"
+        if stop_v > 0:
+            r_sign = "+" if direction == "SHORT" else "-"
+            msg += f"\n• <b>Hard Stop Loss:</b> ${stop_v:.2f} ({r_sign}{risk_pct:.2f}% Risk)"
+        if t1_v > 0:
+            g_sign = "-" if direction == "SHORT" else "+"
+            t1_s = f" ({g_sign}{float(t1_pct):.2f}% · 1.8R)" if t1_pct is not None else " (1.8R)"
+            msg += f"\n• <b>Target 1 (Scale 50%):</b> ${t1_v:.2f}{t1_s}"
+        if t2_v > 0:
+            g_sign = "-" if direction == "SHORT" else "+"
+            t2_s = f" ({g_sign}{float(t2_pct):.2f}% · {rr_v:.1f}R)" if (t2_pct is not None and rr_v > 0) else ""
+            msg += f"\n• <b>Target 2 (Runner):</b> ${t2_v:.2f}{t2_s}"
+        if rr_v > 0:
+            msg += f"\n• <b>Risk / Reward:</b> 1 : {rr_v:.1f}"
+        if tp.get("key_levels"):
+            msg += f"\n• <b>Key Levels:</b> {_esc_html(tp.get('key_levels'))}"
+        if tp.get("invalidation"):
+            msg += f"\n• <b>Invalidation / Mgmt:</b> {_esc_html(tp.get('invalidation'))}"
+        reasons = tp.get("confidence_reasons")
+        if isinstance(reasons, list) and reasons:
+            msg += f"\n• <b>Drivers:</b> {_esc_html(' · '.join(str(x) for x in reasons[:4]))}"
+
+    if len(msg) > 4000:
+        cut = msg[:3950]
+        last_lt = cut.rfind("<")
+        last_gt = cut.rfind(">")
+        if last_lt > last_gt:
+            cut = cut[:last_lt]
+        nl = cut.rfind("\n")
+        if nl > 3000:
+            cut = cut[:nl]
+        unclosed_b = max(0, cut.count("<b>") - cut.count("</b>"))
+        if unclosed_b > 0:
+            cut += "</b>" * unclosed_b
+        msg = cut + "\n...[Truncated]"
+    return msg
+
+
 def should_dispatch_telegram(alert: dict) -> bool:
     """
     Strict Telegram Gatekeeper:
-    Only dispatches Telegram messages for Intraday Radar, Morning Briefing,
-    Premarket, Macro Data, and Important Finance News during active 23/5 market hours
-    (Sun 21:00 ET through Fri 20:00 ET, paused 20:00–21:00 ET & NYSE holidays).
+    1. Only permits Intraday Radar, Morning Briefing, Premarket, Macro Data, and Finance News.
+    2. Requires confidence strictly > 70% (`confidence > 70.0`) unless bypass_confidence_gate=True.
+    3. Only dispatches during active 23/5 market hours unless manual_override=True.
     """
     category = resolve_telegram_category(alert)
     if not category:
         return False
+
+    if not alert.get("bypass_confidence_gate"):
+        conf = extract_alert_confidence(alert)
+        if conf is None or conf <= _TELEGRAM_MIN_CONFIDENCE:
+            print(
+                f"[TELEGRAM GATE] Suppressed alert (confidence={conf} <= 70%): "
+                f"{alert.get('ticker')} [{category}]"
+            )
+            return False
 
     if alert.get("manual_override"):
         return True
@@ -301,64 +487,73 @@ def telegram_worker():
             continue
             
         try:
-            # Escape HTML entities to prevent 400 Bad Request
-            council = alert.get("council", "").replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-            ticker = alert.get("ticker", "").replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-            setup = alert.get("setup", "").replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-            
-            # Format message based on permitted category
-            category = resolve_telegram_category(alert)
-            if category in ("PREMARKET", "MORNING_BRIEFING"):
-                header = "🌅 <b>MORNING PREMARKET BRIEFING</b>" if category == "PREMARKET" else "☀️ <b>MORNING BRIEFING</b>"
-                msg = f"{header}\n\n{setup}"
-                if alert.get("payload", {}).get("top_movers"):
-                    msg += "\n\n🚀 <b>TOP MOVERS</b>"
-                    for m in alert.get("payload", {}).get("top_movers", []):
-                        r = m['reason'].replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-                        msg += f"\n• {m['ticker']} ({m['change']}): {r}"
+            tg_parts = alert.get("telegram_parts") if isinstance(alert.get("telegram_parts"), list) else None
+            chart_paths = alert.get("chart_paths") if isinstance(alert.get("chart_paths"), list) else []
+            chart_captions = alert.get("chart_captions") if isinstance(alert.get("chart_captions"), list) else []
+            messages = [str(p) for p in tg_parts if p] if tg_parts else [format_telegram_alert_message(alert)]
 
-                    msg += "\n\n📰 <b>MACRO NEWS</b>"
-                    for m in alert.get("payload", {}).get("macro_news", []):
-                        n = m.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-                        msg += f"\n• {n}"
-            elif category == "INTRADAY_RADAR":
-                msg = f"📡 <b>INTRADAY RADAR ALERT</b>\n\n🚨 <b>{ticker}</b>: {setup}"
-            elif category == "MACRO_DATA":
-                msg = f"🏛️ <b>MACRO DATA ALERT</b>\n\n📊 <b>{ticker}</b>: {setup}"
-            elif category == "FINANCE_NEWS":
-                msg = f"📰 <b>IMPORTANT FINANCE NEWS</b>\n\n🗞️ <b>{ticker}</b>: {setup}"
-            else:
-                msg = f"<b>{council}</b>\n\n🚨 {ticker}: {setup}"
-
-            if len(msg) > 4000:
-                msg = msg[:3980] + "\n...[Truncated]"
-            
-            url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+            msg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+            photo_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
             chat_ids = [cid.strip() for cid in TELEGRAM_CHAT_ID.split(',')]
-            
+
             for cid in chat_ids:
-                if not cid: continue
-                response = requests.post(url, json={
-                    "chat_id": cid,
-                    "text": msg,
-                    "parse_mode": "HTML"
-                }, timeout=10)
-                
-                if response.status_code == 429:
-                    retry_after = response.json().get("parameters", {}).get("retry_after", 5)
-                    print(f"⚠️ Telegram Rate Limit Hit! Sleeping for {retry_after} seconds...")
-                    time.sleep(retry_after + 1)
-                    requests.post(url, json={
+                if not cid:
+                    continue
+                for msg in messages:
+                    response = requests.post(msg_url, json={
                         "chat_id": cid,
                         "text": msg,
-                        "parse_mode": "HTML"
-                    }, timeout=10)
-                elif response.status_code != 200:
-                    print(f"Telegram API Error for {cid}: {response.text}")
-                    print(f"FAILED MSG: {repr(msg)}")
-                
-                time.sleep(0.5) # Prevent spamming Telegram API between users
-                
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    }, timeout=12)
+
+                    if response.status_code == 429:
+                        retry_after = response.json().get("parameters", {}).get("retry_after", 5)
+                        print(f"⚠️ Telegram Rate Limit Hit! Sleeping for {retry_after} seconds...")
+                        time.sleep(retry_after + 1)
+                        requests.post(msg_url, json={
+                            "chat_id": cid,
+                            "text": msg,
+                            "parse_mode": "HTML",
+                            "disable_web_page_preview": True,
+                        }, timeout=12)
+                    elif response.status_code == 400 and "can't parse entities" in (response.text or "").lower():
+                        import html as _html_mod
+                        plain_msg = _html_mod.unescape(re.sub(r"<[^>]+>", "", msg))
+                        print(f"⚠️ Telegram HTML parse fallback for {cid}: retrying plain text.")
+                        retry_resp = requests.post(msg_url, json={
+                            "chat_id": cid,
+                            "text": plain_msg,
+                            "disable_web_page_preview": True,
+                        }, timeout=12)
+                        if retry_resp.status_code != 200:
+                            print(f"Telegram plain fallback error for {cid}: {retry_resp.text}")
+                    elif response.status_code != 200:
+                        print(f"Telegram API Error for {cid}: {response.text}")
+                        print(f"FAILED MSG: {repr(msg)}")
+                    time.sleep(0.4)
+
+                # Attach PNG chart images via sendPhoto if provided
+                for idx_p, cpath in enumerate(chart_paths):
+                    if not cpath or not os.path.exists(cpath):
+                        continue
+                    cap = str(chart_captions[idx_p]) if idx_p < len(chart_captions) else "Premarket Chart"
+                    try:
+                        with open(cpath, "rb") as pf:
+                            pr = requests.post(
+                                photo_url,
+                                data={"chat_id": cid, "caption": cap},
+                                files={"photo": (os.path.basename(cpath), pf, "image/png")},
+                                timeout=20,
+                            )
+                        if pr.status_code != 200:
+                            print(f"Telegram sendPhoto error for {cid}: {pr.text}")
+                    except Exception as pe:
+                        print(f"Telegram sendPhoto exception for {cpath}: {pe}")
+                    time.sleep(0.4)
+
+                time.sleep(0.3) # Prevent spamming Telegram API between users
+
         except Exception as e:
             print(f"Telegram failed: {e}")
             
@@ -468,6 +663,7 @@ _RRG_SMA_LOCK = threading.Lock()
 @app.route('/api/rrg_sma', methods=['GET', 'POST'])
 def get_rrg_sma_api():
     """Serve or live-refresh the Breadth Rotation Graph (BRG / RRG_SMA) terminal payload."""
+    from flask import make_response
     refresh = request.args.get('refresh', 'false').lower() in ('true', '1') or request.method == 'POST'
     full_loop = request.args.get('full_loop', 'false').lower() in ('true', '1')
     public_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'rrg_sma_data.json')
@@ -481,9 +677,38 @@ def get_rrg_sma_api():
                         sys.path.insert(0, backend_dir)
                     from brg.loop import run_full_brg_pipeline
                     data = run_full_brg_pipeline(full_loop=full_loop)
-                    return jsonify(data)
+                    resp = make_response(jsonify(data))
+                    resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+                    return resp
         with open(public_path, 'r') as f:
-            return jsonify(json.loads(f.read().replace(': NaN', ': null')))
+            resp = make_response(jsonify(json.loads(f.read().replace(': NaN', ': null'))))
+            resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+            return resp
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/rrg_sma/send_telegram', methods=['POST'])
+def send_rrg_sma_telegram_api():
+    """Manually dispatches the RRG_SMA Automated Leader Focus Summary to Telegram."""
+    public_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'rrg_sma_data.json')
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from brg.loop import dispatch_rrg_sma_telegram, run_full_brg_pipeline
+        if not os.path.exists(public_path):
+            data = run_full_brg_pipeline(full_loop=False)
+        else:
+            with open(public_path, 'r') as f:
+                data = json.loads(f.read().replace(': NaN', ': null'))
+        res = dispatch_rrg_sma_telegram(data, manual_override=True)
+        return jsonify({
+            "status": "success" if res.get("sent") else "error",
+            "trade_date": res.get("trade_date"),
+            "actionable_count": res.get("actionable_count", 0),
+        }), (200 if res.get("sent") else 500)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1560,6 +1785,32 @@ def _fetch_alpaca_hist_1y(ticker_clean: str) -> pd.DataFrame:
     return pd.DataFrame()
 
 
+def _compact_json_response(payload, status_code=200):
+    """Serialize JSON compactly and gzip when accepted (~10x smaller for 3D Vol Surface)."""
+    import gzip as _gzip
+    from flask import Response as _Response
+    body = json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    accept_enc = request.headers.get('Accept-Encoding', '') or ''
+    if 'gzip' in accept_enc.lower() and len(body) > 1024:
+        gz_body = _gzip.compress(body, compresslevel=5)
+        return _Response(
+            gz_body,
+            status=status_code,
+            mimetype='application/json',
+            headers={
+                'Content-Encoding': 'gzip',
+                'Vary': 'Accept-Encoding',
+                'Content-Length': str(len(gz_body)),
+            },
+        )
+    return _Response(
+        body,
+        status=status_code,
+        mimetype='application/json',
+        headers={'Content-Length': str(len(body))},
+    )
+
+
 @app.route('/api/volatility_surface')
 def get_vol_surface():
     global _yf_cooldown_until
@@ -1589,7 +1840,7 @@ def get_vol_surface():
             and "multi_day_vol_movement" in cached_data
             and "calibration_metrics" in cached_data
         ):
-            return jsonify(cached_data)
+            return _compact_json_response(cached_data)
 
     try:
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
@@ -1652,7 +1903,7 @@ def get_vol_surface():
             if time.time() < _yf_cooldown_until:
                 if ticker_clean in _vol_surface_cache:
                     _, stale_payload = _vol_surface_cache[ticker_clean]
-                    return jsonify({**stale_payload, "stale_cache": True})
+                    return _compact_json_response({**stale_payload, "stale_cache": True})
                 return jsonify({"error": f"Primary feeds unavailable and Yahoo cooldown active for {ticker_clean}"}), 503
             try:
                 t = yf.Ticker(ticker_clean)
@@ -1662,7 +1913,7 @@ def get_vol_surface():
                     _yf_cooldown_until = time.time() + 600
                 if ticker_clean in _vol_surface_cache:
                     _, stale_payload = _vol_surface_cache[ticker_clean]
-                    return jsonify({**stale_payload, "stale_cache": True})
+                    return _compact_json_response({**stale_payload, "stale_cache": True})
                 raise
             if not options:
                 return jsonify({"error": f"No options chain available for {ticker_clean}"}), 400
@@ -2816,14 +3067,14 @@ def get_vol_surface():
         })
 
         _vol_surface_cache[ticker_clean] = (now_time, res_payload)
-        return jsonify(res_payload)
+        return _compact_json_response(res_payload)
     except Exception as e:
         print(f"[VOLATILITY SURFACE ERROR] {ticker}: {e}", flush=True)
         if _is_rate_limit_err(e):
             _yf_cooldown_until = time.time() + 600
         if ticker_clean in _vol_surface_cache:
             _, stale_payload = _vol_surface_cache[ticker_clean]
-            return jsonify({**stale_payload, "stale_cache": True})
+            return _compact_json_response({**stale_payload, "stale_cache": True})
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/earnings_sentiment')
@@ -3185,6 +3436,9 @@ def broadcast_live_alert(alert: dict):
         }
         if "payload" in alert:
             persisted_entry["payload"] = alert["payload"]
+        for _k in ("confidence", "confidence_pct", "direction", "grade", "trade_plan"):
+            if _k in alert and alert[_k] is not None:
+                persisted_entry[_k] = alert[_k]
             
         # Avoid exact duplicate message within last 5 entries
         if not any(a.get("ticker") == persisted_entry["ticker"] and a.get("message") == persisted_entry["message"] for a in alerts_list[:5]):
@@ -3770,6 +4024,7 @@ def api_gex():
     ticker = request.args.get('ticker')
     expiry = request.args.get('expiry', 'ALL')
     force_refresh = request.args.get('refresh', '').lower() in ('1', 'true', 'yes')
+    live_tick = request.args.get('live_tick', '').lower() in ('1', 'true', 'yes')
     if not ticker:
         return jsonify({"error": "No ticker provided"}), 400
     try:
@@ -3777,7 +4032,12 @@ def api_gex():
         if '/Users/amitkumar/Desktop/SectorTrackerApp/backend' not in sys.path:
             sys.path.append('/Users/amitkumar/Desktop/SectorTrackerApp/backend')
         from gex_engine import get_gex_profile, evaluate_gex_regime, sync_gex_results_regimes
-        data = get_gex_profile(ticker.upper(), expiry_filter=expiry, force_refresh=force_refresh)
+        data = get_gex_profile(
+            ticker.upper(),
+            expiry_filter=expiry,
+            force_refresh=force_refresh,
+            live_tick=live_tick,
+        )
         
         # If an error occurred or OI is cleared to 0, gracefully fallback to the pre-calculated results file.
         if ("error" in data) or ("gex_profile" in data and (len(data["gex_profile"]) == 0 or all(p.get("net_gex", 0) == 0.0 for p in data["gex_profile"]))):
@@ -4274,10 +4534,18 @@ def webhook_alert():
             "timestamp": data.get("timestamp") or datetime.now().strftime("%I:%M:%S %p"),
             "source": data.get("source", ""),
             "type": data.get("type", ""),
-            "send_telegram": data.get("send_telegram", False)
+            "send_telegram": data.get("send_telegram", False),
+            "confidence": data.get("confidence"),
+            "confidence_pct": data.get("confidence_pct"),
+            "direction": data.get("direction"),
+            "grade": data.get("grade"),
+            "trade_plan": data.get("trade_plan"),
         }
         if "payload" in data:
             alert["payload"] = data["payload"]
+        for _opt_k in ("telegram_parts", "chart_paths", "chart_captions", "bypass_confidence_gate", "manual_override"):
+            if _opt_k in data and data[_opt_k] is not None:
+                alert[_opt_k] = data[_opt_k]
             
         success = broadcast_live_alert(alert)
         if not success:
@@ -4294,11 +4562,61 @@ def trigger_premarket_api():
         import sys
         if '/Users/amitkumar/Desktop/SectorTrackerApp/backend' not in sys.path:
             sys.path.insert(0, '/Users/amitkumar/Desktop/SectorTrackerApp/backend')
-        from premarket_gappers import fetch_premarket_briefing
-        threading.Thread(target=fetch_premarket_briefing, daemon=True).start()
-        return jsonify({"status": "success", "message": "Premarket Briefing dispatch triggered."}), 200
+        from premarket_brief_engine import build_and_dispatch_premarket_brief
+        threading.Thread(target=build_and_dispatch_premarket_brief, kwargs={"send_telegram": True, "manual_override": True}, daemon=True).start()
+        return jsonify({"status": "success", "message": "Institutional Premarket Brief + Charts dispatch triggered."}), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/premarket_brief', methods=['GET'])
+def get_premarket_brief_api():
+    """Serves full Institutional Premarket Brief JSON (auto-generating if missing or ?refresh=1)."""
+    refresh = request.args.get('refresh', '0').lower() in ('1', 'true')
+    brief_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'premarket_brief.json')
+    try:
+        if refresh or not os.path.exists(brief_path):
+            from backend.premarket_brief_engine import build_and_dispatch_premarket_brief
+            data = build_and_dispatch_premarket_brief(send_telegram=False)
+            return jsonify(data)
+        with open(brief_path, 'r') as f:
+            return jsonify(json.load(f))
+    except Exception as e:
+        print(f"Error in /api/premarket_brief: {e}")
+        if os.path.exists(brief_path):
+            with open(brief_path, 'r') as f:
+                return jsonify(json.load(f))
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/premarket_brief/send_telegram', methods=['POST'])
+def send_premarket_brief_telegram_api():
+    """Rebuilds Premarket Brief + PNG charts and dispatches multi-part brief to Telegram."""
+    try:
+        from backend.premarket_brief_engine import build_and_dispatch_premarket_brief
+        brief = build_and_dispatch_premarket_brief(send_telegram=True, manual_override=True)
+        return jsonify({
+            "status": "success",
+            "message": "Premarket Brief + 2 PNG charts queued for Telegram delivery.",
+            "timestamp_et": brief.get("timestamp_et"),
+            "risk_score": (brief.get("regime") or {}).get("risk_score"),
+        }), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/premarket_brief/chart/<path:filename>', methods=['GET'])
+def get_premarket_brief_chart_api(filename):
+    """Serves rendered Premarket Brief PNG charts safely from public/premarket_charts/."""
+    from flask import send_from_directory
+    safe_name = os.path.basename(filename)
+    if not safe_name.endswith('.png'):
+        return jsonify({"error": "Invalid chart filename"}), 400
+    chart_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'premarket_charts')
+    full_path = os.path.join(chart_dir, safe_name)
+    if not os.path.exists(full_path):
+        return jsonify({"error": "Chart not found"}), 404
+    return send_from_directory(chart_dir, safe_name, mimetype='image/png')
 
 @app.route('/api/stream')
 def stream():
@@ -4736,6 +5054,24 @@ def get_options_screener_ticker_history_api():
         print(f"Error in /api/options_screener/ticker_history for {ticker}: {e}")
         return jsonify({"error": str(e)}), 500
 
+@app.route('/api/tradier/status', methods=['GET'])
+def get_tradier_status_api():
+    """Returns Tradier Production real-time feed status and rate-limit headroom (never exposes API key)."""
+    try:
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        try:
+            from backend import tradier_client
+        except Exception:
+            import tradier_client
+        if request.args.get('ping', 'false').lower() == 'true' and tradier_client.is_configured():
+            tradier_client.get_quotes(['SPY'])
+        return jsonify(tradier_client.get_status())
+    except Exception as e:
+        return jsonify({"configured": False, "error": str(e)}), 500
+
+
 @app.route('/api/options_screener/deep_analytics', methods=['GET'])
 def get_options_screener_deep_analytics_api():
     ticker = request.args.get('ticker')
@@ -4827,6 +5163,112 @@ def post_options_screener_vanna_calibrate_api():
         ose._CACHE["json_bytes"] = None
         cal['user_feedback'] = _load_feedback_entries()[-50:]
         return jsonify({"ok": True, "calibration": cal})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+_options_rth_lock = threading.Lock()
+
+
+@app.route('/api/options_screener/unified_calibration', methods=['GET'])
+def get_options_unified_calibration_api():
+    """Returns Walk-Forward OOS proof & feedback summary across Whale Sticky, Put Wall, Gamma Unclench & Super Confluence."""
+    try:
+        from backend.options_upgrade_engine import load_options_unified_calibration
+        return jsonify(load_options_unified_calibration())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/options_screener/unified_calibrate', methods=['POST'])
+def post_options_unified_calibrate_api():
+    """Runs Walk-Forward OOS calibration across all 38 days x DuckDB OHLCV and refreshes screener summary."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from backend.options_upgrade_engine import run_options_unified_calibration
+        import options_screener_engine as ose
+        cal = run_options_unified_calibration()
+        summary = ose.get_options_screener_summary(force_refresh=True)
+        return jsonify({
+            "ok": True,
+            "calibration": cal,
+            "summary_meta": {
+                "total_symbols": summary.get("total_symbols", 0),
+                "walls_summary": summary.get("walls_summary", {}),
+            },
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/options_screener/setup_feedback', methods=['POST'])
+def post_options_setup_feedback_api():
+    """Records 1-click user feedback (CONFIRMED_WINNER / FALSE_POSITIVE) on options setups."""
+    try:
+        body = request.get_json(silent=True) or {}
+        ticker = body.get("ticker", "")
+        setup_key = body.get("setup_key", "WALLS_CONFLUENCE")
+        label = body.get("label", "CONFIRMED_WINNER")
+        score = float(body.get("score") or 0.0)
+        if not ticker:
+            return jsonify({"error": "ticker is required"}), 400
+        from backend.options_upgrade_engine import record_options_setup_feedback
+        summary = record_options_setup_feedback(ticker, setup_key, label, score)
+        return jsonify({"ok": True, "feedback_summary": summary})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/options_screener/rth_refresh', methods=['POST'])
+def post_options_rth_refresh_api():
+    """Refreshes Top-250 liquid options leaders with live Dealer Walls, Gamma Flip, IV90 Term Slope, and Best Spreads."""
+    try:
+        import json as _json
+        import sys
+        import time as _time
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from backend.options_upgrade_engine import run_rth_top_live_refresh
+        import options_screener_engine as ose
+        payload = request.get_json(silent=True) or {}
+        top_n = int(payload.get("top_n") or 250)
+        force = bool(payload.get("force", False))
+        overlay_path = os.path.join(backend_dir, 'data', 'options_rth_live_overlay.json')
+        with _options_rth_lock:
+            if not force and os.path.exists(overlay_path):
+                age_sec = _time.time() - os.path.getmtime(overlay_path)
+                if age_sec < 30.0:
+                    try:
+                        with open(overlay_path, 'r', encoding='utf-8') as f:
+                            cached_overlay = _json.load(f)
+                    except Exception:
+                        cached_overlay = {}
+                    summary = ose.get_options_screener_summary(force_refresh=False)
+                    return jsonify({
+                        "ok": True,
+                        "coalesced": True,
+                        "rth_meta": {
+                            "updated_at": cached_overlay.get("updated_at"),
+                            "tickers_refreshed": cached_overlay.get("tickers_refreshed", 0),
+                            "duration_sec": cached_overlay.get("duration_sec", 0),
+                        },
+                        "screener": summary,
+                    })
+            rth_res = run_rth_top_live_refresh(top_n=top_n)
+            summary = ose.get_options_screener_summary(force_refresh=True)
+        return jsonify({
+            "ok": True,
+            "rth_meta": {
+                "updated_at": rth_res.get("updated_at"),
+                "tickers_refreshed": rth_res.get("tickers_refreshed", 0),
+                "duration_sec": rth_res.get("duration_sec", 0),
+            },
+            "screener": summary,
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -5049,28 +5491,126 @@ def stop_options_dump_api():
         pass
     return jsonify({"status": "stopped", "killed_pid": killed_pid, "is_running": False})
 
+_INTRADAY_SSE_LOCK = threading.Lock()
+_INTRADAY_SSE_CLIENTS = []
+_INTRADAY_WAKE_EVENT = threading.Event()
+
+
+def broadcast_intraday_snapshot(payload: dict):
+    """Pushes a serialized Intraday Radar snapshot immediately to all SSE viewers."""
+    if not isinstance(payload, dict):
+        return
+    with _INTRADAY_SSE_LOCK:
+        clients = list(_INTRADAY_SSE_CLIENTS)
+    if not clients:
+        return
+    try:
+        data_str = json.dumps(payload, allow_nan=False)
+    except Exception:
+        return
+    for q in clients:
+        try:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+            q.put_nowait(data_str)
+        except Exception:
+            pass
+
+
+@app.route('/api/intraday_radar/stream', methods=['GET'])
+def stream_intraday_radar_api():
+    """Zero-lag SSE endpoint pushing live Intraday Radar snapshots every 3s while active."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    public_path = os.path.join(base_dir, 'public', 'intraday_results.json')
+    try:
+        from backend.intraday_engine import register_live_push_callback, get_latest_intraday_payload
+        register_live_push_callback(broadcast_intraday_snapshot)
+    except Exception:
+        get_latest_intraday_payload = lambda: None
+
+    def event_stream():
+        client_q = queue.Queue(maxsize=2)
+        with _INTRADAY_SSE_LOCK:
+            _INTRADAY_SSE_CLIENTS.append(client_q)
+        _INTRADAY_WAKE_EVENT.set()
+        try:
+            init_payload = get_latest_intraday_payload()
+            if init_payload:
+                yield f"event: snapshot\ndata: {json.dumps(init_payload, allow_nan=False)}\n\n"
+            elif os.path.exists(public_path):
+                with open(public_path, 'r') as f:
+                    yield f"event: snapshot\ndata: {f.read()}\n\n"
+            while True:
+                try:
+                    data_str = client_q.get(timeout=15)
+                    yield f"event: snapshot\ndata: {data_str}\n\n"
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+        finally:
+            with _INTRADAY_SSE_LOCK:
+                if client_q in _INTRADAY_SSE_CLIENTS:
+                    _INTRADAY_SSE_CLIENTS.remove(client_q)
+
+    return Response(
+        stream_with_context(event_stream()),
+        mimetype='text/event-stream',
+        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+    )
+
+
 @app.route('/api/intraday_radar', methods=['GET', 'POST'])
 def get_intraday_radar_api():
-    """Serves or dynamically refreshes Premarket + Intraday Radar 3.0 (including PMH / PML)."""
+    """Serves RAM-cached or freshly ticked Intraday Radar (<1.5s fast lane)."""
     refresh = request.args.get('refresh', '0').lower() in ('1', 'true') or request.method == 'POST'
     base_dir = os.path.dirname(os.path.abspath(__file__))
     public_path = os.path.join(base_dir, 'public', 'intraday_results.json')
     try:
-        if refresh or not os.path.exists(public_path):
-            from backend.intraday_engine import run_intraday_scanner
-            data = run_intraday_scanner(force_bars=refresh)
+        from backend.intraday_engine import (
+            run_intraday_scanner,
+            get_latest_intraday_payload,
+            trigger_async_bars_refresh,
+        )
+        if refresh:
+            data = run_intraday_scanner(force_bars=False)
+            trigger_async_bars_refresh(min_age_sec=30.0)
             if data:
                 return jsonify(data)
+        latest_ram = get_latest_intraday_payload()
+        if latest_ram:
+            return jsonify(latest_ram)
         if os.path.exists(public_path):
             with open(public_path, 'r') as f:
                 return jsonify(json.load(f))
-        return jsonify({"results": []})
+        data = run_intraday_scanner(force_bars=False)
+        return jsonify(data or {"results": []})
     except Exception as e:
         print(f"Error in /api/intraday_radar: {e}")
         if os.path.exists(public_path):
             with open(public_path, 'r') as f:
                 return jsonify(json.load(f))
         return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/intraday_radar/chart', methods=['GET'])
+def get_intraday_radar_chart_api():
+    """Serves full OHLCV candles + bar-aligned SMC & Chart Patterns for Intraday Radar Chart modal."""
+    ticker = request.args.get('ticker', '').upper().strip()
+    tf = request.args.get('tf', '5m').strip()
+    force = request.args.get('refresh', '0').lower() in ('1', 'true')
+    if not ticker:
+        return jsonify({"error": "ticker parameter is required"}), 400
+    try:
+        from backend.intraday_engine import get_intraday_radar_chart_data
+        data = get_intraday_radar_chart_data(ticker, tf=tf, force=force)
+        if data.get("error") and not data.get("candles"):
+            return jsonify(data), 404
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/intraday_radar/chart for {ticker} ({tf}): {e}")
+        return jsonify({"error": str(e), "ticker": ticker, "tf": tf, "candles": []}), 500
 
 @app.route('/api/options_screener/status', methods=['GET'])
 def get_options_screener_status_api():
@@ -5342,6 +5882,139 @@ def get_elliott_wave_stock_analysis_api():
 
 
 # ==============================================================================
+# INSTITUTIONAL ICT (INNER CIRCLE TRADER) SCREENER & WORKBENCH ENDPOINTS
+# ==============================================================================
+_ict_scan_lock = threading.Lock()
+
+
+@app.route('/api/ict/summary', methods=['GET'])
+def get_ict_summary_api():
+    """Returns calibrated ICT market posture, playbook counts, and 350-stock scan."""
+    try:
+        from backend.ict_engine import run_ict_screener
+        force = request.args.get('refresh', 'false').lower() in ('true', '1')
+        data = run_ict_screener(force_refresh=force)
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/ict/summary: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/ict/screener', methods=['GET'])
+def get_ict_screener_api():
+    """Returns filtered ICT screener setups by playbook, direction, or dealing zone."""
+    try:
+        from backend.ict_engine import run_ict_screener
+        pb_filter = (request.args.get('playbook') or '').upper().strip()
+        dir_filter = (request.args.get('direction') or '').upper().strip()
+        zone_filter = (request.args.get('zone') or '').upper().strip()
+        data = run_ict_screener(force_refresh=False)
+        stocks = list(data.get('stocks') or [])
+
+        if pb_filter and pb_filter != 'ALL':
+            stocks = [
+                s for s in stocks
+                if pb_filter == s.get('playbook_key') or pb_filter in (s.get('all_playbooks') or [])
+            ]
+        if dir_filter in ('LONG', 'SHORT'):
+            stocks = [s for s in stocks if s.get('direction') == dir_filter]
+        if zone_filter in ('DISCOUNT', 'EQUILIBRIUM', 'PREMIUM'):
+            stocks = [s for s in stocks if s.get('pd_zone') == zone_filter]
+
+        return jsonify({
+            "last_updated": data.get("last_updated"),
+            "universe_count": data.get("universe_count"),
+            "market_posture": data.get("market_posture"),
+            "killzone": data.get("killzone"),
+            "count": len(stocks),
+            "stocks": stocks,
+        })
+    except Exception as e:
+        print(f"Error in /api/ict/screener: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/ict/stock_analysis', methods=['GET'])
+def get_ict_stock_analysis_api():
+    """Returns multi-timeframe ICT structural overlays (FVGs, IFVGs, OBs, Breakers, Sweeps, OTE)."""
+    ticker = request.args.get('ticker')
+    if not ticker:
+        return jsonify({"error": "No ticker specified"}), 400
+    tf = request.args.get('timeframe', '1D').upper().strip()
+    force = request.args.get('refresh', 'false').lower() in ('true', '1')
+    try:
+        from backend.ict_engine import get_detailed_stock_ict
+        data = get_detailed_stock_ict(ticker.upper().strip(), timeframe=tf, force_refresh=force)
+        if 'error' in data:
+            return jsonify(data), 404
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/ict/stock_analysis for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/ict/backtest_report', methods=['GET'])
+def get_ict_backtest_report_api():
+    """Returns empirical 300-stock ICT playbook & veto calibration metrics."""
+    try:
+        from backend.ict_engine import _load_backtest_benchmark
+        return jsonify(_load_backtest_benchmark())
+    except Exception as e:
+        print(f"Error in /api/ict/backtest_report: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+def ict_live_worker():
+    """Refreshes ICT Smart Money Screener every 15m during RTH + EOD close capture at 16:05 ET."""
+    try:
+        from backend.ict_engine import run_ict_screener
+        time.sleep(35)
+        print("🏛️ ICT Smart Money Live Worker active (900s REGULAR + 16:05 ET EOD Capture).")
+        et_tz = pytz.timezone("America/New_York")
+        last_eod_date = None
+        while True:
+            session = get_market_session()
+            try:
+                now_et = datetime.now(et_tz)
+                today_str = now_et.strftime("%Y-%m-%d")
+                is_eod_window = (
+                    now_et.weekday() < 5
+                    and (16 * 60 + 5) <= (now_et.hour * 60 + now_et.minute) <= (16 * 60 + 45)
+                    and last_eod_date != today_str
+                )
+                if is_eod_window:
+                    if _ict_scan_lock.acquire(timeout=5):
+                        try:
+                            res = run_ict_screener(force_refresh=True)
+                            last_eod_date = today_str
+                            print(f"🏁 [EOD Close Capture] ICT Screener ({res.get('universe_count', 0)} stocks) saved.")
+                        finally:
+                            _ict_scan_lock.release()
+                    time.sleep(600)
+                elif session == 'REGULAR':
+                    if _ict_scan_lock.acquire(timeout=2):
+                        try:
+                            run_ict_screener(force_refresh=True)
+                        finally:
+                            _ict_scan_lock.release()
+                    time.sleep(900)
+                elif session in ('PREMARKET', 'AFTERHOURS'):
+                    if _ict_scan_lock.acquire(timeout=2):
+                        try:
+                            run_ict_screener(force_refresh=False)
+                        finally:
+                            _ict_scan_lock.release()
+                    time.sleep(1200)
+                else:
+                    time.sleep(1200)
+            except Exception as err:
+                print(f"ICT Live Worker error: {err}")
+                time.sleep(180)
+    except Exception as e:
+        print(f"Could not initialize ict_live_worker: {e}")
+
+
+# ==============================================================================
 # W.D. GANN GEOMETRIC & CYCLE TERMINAL ENDPOINTS
 # ==============================================================================
 @app.route('/api/gann/summary', methods=['GET'])
@@ -5349,10 +6022,13 @@ def get_gann_summary_api():
     """Returns Gann market posture breadth, 1x1 angle distribution, and cycle overview."""
     try:
         import sys
-        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
-        from gann_engine import run_gann_screener
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_engine import run_gann_screener
         force = request.args.get('refresh', 'false').lower() == 'true'
         data = run_gann_screener(force_refresh=force)
         return jsonify(data)
@@ -5365,12 +6041,16 @@ def get_gann_screener_api():
     """Returns Gann screener results, optionally filtered by setup or angle."""
     try:
         import sys
-        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
-        from gann_engine import run_gann_screener
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_engine import run_gann_screener
         setup_filter = (request.args.get('filter') or request.args.get('setup') or '').lower().strip()
-        data = run_gann_screener(force_refresh=False)
+        force = request.args.get('refresh', 'false').lower() == 'true'
+        data = run_gann_screener(force_refresh=force)
         stocks = data.get('stocks', [])
         
         if setup_filter and setup_filter != 'all':
@@ -5388,6 +6068,12 @@ def get_gann_screener_api():
                 elif setup_filter == 'squared' and s.get('is_squared'):
                     matched = True
                 elif setup_filter == 'retest_50' and '50' in s_key:
+                    matched = True
+                elif setup_filter == 'pt_lock' and s.get('price_time_locked'):
+                    matched = True
+                elif setup_filter == 'high_respect' and float(s.get('respect_score') or 0) >= 60.0:
+                    matched = True
+                elif setup_filter == 'confluence' and int(s.get('confluence_count') or 0) > 0:
                     matched = True
                 elif setup_filter in s_key:
                     matched = True
@@ -5421,35 +6107,590 @@ def get_gann_stock_analysis_api():
         return jsonify({"error": "No ticker specified"}), 400
     try:
         import sys
-        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
-        from gann_engine import get_detailed_stock_gann
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_engine import get_detailed_stock_gann
         data = get_detailed_stock_gann(ticker.upper().strip())
         if 'error' in data:
             return jsonify(data), 404
         return jsonify(data)
     except Exception as e:
         print(f"Error in /api/gann/stock_analysis for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/gann/calibration', methods=['GET'])
+def get_gann_calibration_api():
+    """Returns 200+ stock walk-forward OOS Gann calibration proof and recent user feedback."""
+    try:
+        import sys
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_calibrator import load_gann_calibration, _load_gann_feedback
+        cal = load_gann_calibration()
+        fb_all = _load_gann_feedback()
+        cal['user_feedback'] = fb_all[-50:]
+        cal['feedback_summary'] = {
+            'total': len(fb_all),
+            'confirmed_winners': sum(1 for f in fb_all if f.get('label') == 'CONFIRMED_WINNER'),
+            'false_positives': sum(1 for f in fb_all if f.get('label') == 'FALSE_POSITIVE'),
+            'fp_low_respect_adjusted': sum(1 for f in fb_all if f.get('label') == 'FALSE_POSITIVE' and float(f.get('respect_score') or 50.0) < 55.0),
+        }
+        return jsonify(cal)
+    except Exception as e:
+        print(f"Error in /api/gann/calibration: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/gann/feedback', methods=['POST'])
+def post_gann_feedback_api():
+    """Logs user feedback (CONFIRMED_WINNER / FALSE_POSITIVE) on a Gann Wheel setup."""
+    try:
+        import sys
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_calibrator import save_gann_feedback
+        payload = request.get_json(silent=True) or {}
+        if not payload.get('ticker'):
+            return jsonify({"error": "ticker required"}), 400
+        res = save_gann_feedback(payload)
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        print(f"Error in /api/gann/feedback: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/gann/calibrate', methods=['POST'])
+def post_gann_calibrate_api():
+    """Re-runs 500-stock walk-forward OOS Gann calibration (with user feedback) and refreshes full liquid screener."""
+    try:
+        import sys
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_calibrator import run_gann_walkforward_calibration, _load_gann_feedback
+        from backend.gann_engine import run_gann_screener
+        cal = run_gann_walkforward_calibration(max_tickers=500)
+        fb_all = _load_gann_feedback()
+        cal['user_feedback'] = fb_all[-50:]
+        cal['feedback_summary'] = {
+            'total': len(fb_all),
+            'confirmed_winners': sum(1 for f in fb_all if f.get('label') == 'CONFIRMED_WINNER'),
+            'false_positives': sum(1 for f in fb_all if f.get('label') == 'FALSE_POSITIVE'),
+            'fp_low_respect_adjusted': sum(1 for f in fb_all if f.get('label') == 'FALSE_POSITIVE' and float(f.get('respect_score') or 50.0) < 55.0),
+        }
+        if _gann_scan_lock.acquire(timeout=30):
+            try:
+                screener = run_gann_screener(force_refresh=True)
+            finally:
+                _gann_scan_lock.release()
+        else:
+            screener = run_gann_screener(force_refresh=False)
+        return jsonify({"ok": True, "calibration": cal, "screener": screener})
+    except Exception as e:
+        print(f"Error in /api/gann/calibrate: {e}")
+        return jsonify({"error": str(e)}), 500
+
+# ==============================================================================
+# MARKET PROFILE (30m TPO) & VOLUME PROFILE (AMT) ENDPOINTS
+# ==============================================================================
+_market_profile_scan_lock = threading.Lock()
+_footprint_scan_lock = threading.Lock()
+_stage_canslim_scan_lock = threading.Lock()
+_gann_scan_lock = threading.Lock()
+_rrg_dashboard_refresh_lock = threading.Lock()
+_MP_LIVE_TAPE = deque(maxlen=40)
+_FOOTPRINT_LIVE_TAPE = deque(maxlen=40)
+_FP_LAST_SIGNALS = {}
+_MP_LAST_SETUPS = {}
+_LIVE_ALERT_COOLDOWN = {}
+_MP_WORKER_STATE = {"last_run": None, "runs": 0, "scanning": False}
+_FP_WORKER_STATE = {"last_run": None, "runs": 0, "scanning": False}
+
+_FP_HOT_KEYS = (
+    "STACKED_BUY_IMBALANCE",
+    "STACKED_SELL_IMBALANCE",
+    "BULLISH_ABSORPTION",
+    "BEARISH_ABSORPTION",
+    "TRAPPED_SELLERS_REVERSAL",
+    "TRAPPED_BUYERS_REVERSAL",
+    "DELTA_DIVERGENCE_BULL",
+    "DELTA_DIVERGENCE_BEAR",
+)
+
+_MP_HOT_KEYS = (
+    "BALANCE_BREAKOUT_LVN",
+    "FAILED_AUCTION_RECLAIM",
+    "HVN_VAL_PULLBACK",
+    "HVN_VAH_PULLBACK",
+    "DOUBLE_DIST_LVN_RECLAIM",
+    "APPROACHING_AVWAP",
+)
+
+
+def _record_footprint_tape(payload: dict, emit_sse: bool = False):
+    """Records diff-based live Footprint Order-Flow events and emits high-conviction SSE pulses."""
+    if not isinstance(payload, dict):
+        return
+    stocks = payload.get("stocks") or []
+    if not stocks:
+        return
+    now_ts = time.time()
+    now_str = datetime.now(pytz.timezone("America/New_York")).strftime("%H:%M:%S")
+    seeded_empty = len(_FOOTPRINT_LIVE_TAPE) == 0
+    seeded_cnt = 0
+
+    for s in stocks:
+        sym = str(s.get("ticker") or "").upper().strip()
+        if not sym:
+            continue
+        score = int(s.get("of_score") or 0)
+        cur_keys = set(str(k) for k in (s.get("signal_keys") or []) if str(k) in _FP_HOT_KEYS)
+        if not cur_keys and s.get("primary_scan_key") in _FP_HOT_KEYS:
+            cur_keys.add(str(s.get("primary_scan_key")))
+
+        prev_keys = _FP_LAST_SIGNALS.get(sym)
+        if prev_keys is None:
+            _FP_LAST_SIGNALS[sym] = cur_keys
+            if seeded_empty and score >= 68 and seeded_cnt < 12:
+                sig0 = (s.get("signals") or [{}])[0]
+                conf = s.get("amt_confluence") or {}
+                _FOOTPRINT_LIVE_TAPE.append({
+                    "id": f"fp_seed_{sym}_{s.get('primary_scan_key')}",
+                    "time": now_str,
+                    "ticker": sym,
+                    "price": s.get("price"),
+                    "pct_change": s.get("pct_change"),
+                    "side": s.get("bias") or "NEUTRAL",
+                    "signal_key": s.get("primary_scan_key"),
+                    "label": s.get("primary_scan_label"),
+                    "score": score,
+                    "confluence_grade": conf.get("confluence_grade"),
+                    "is_new": False,
+                    "detail": sig0.get("detail") or (s.get("trade_plan") or {}).get("thesis") or "",
+                })
+                seeded_cnt += 1
+            continue
+
+        new_keys = cur_keys - prev_keys
+        _FP_LAST_SIGNALS[sym] = cur_keys
+        if not new_keys or score < 70:
+            continue
+
+        for nk in sorted(new_keys):
+            sig_obj = next((sg for sg in (s.get("signals") or []) if sg.get("key") == nk), None) or {}
+            lbl = sig_obj.get("label") or nk.replace("_", " ").title()
+            side = sig_obj.get("side") or s.get("bias") or "NEUTRAL"
+            conf = s.get("amt_confluence") or {}
+            evt = {
+                "id": f"fp_{sym}_{nk}_{int(now_ts)}",
+                "time": now_str,
+                "ticker": sym,
+                "price": s.get("price"),
+                "pct_change": s.get("pct_change"),
+                "side": side,
+                "signal_key": nk,
+                "label": lbl,
+                "score": score,
+                "confluence_grade": conf.get("confluence_grade"),
+                "is_new": True,
+                "detail": sig_obj.get("detail") or (s.get("trade_plan") or {}).get("thesis") or "",
+            }
+            _FOOTPRINT_LIVE_TAPE.appendleft(evt)
+
+            if emit_sse and score >= 82:
+                cd_key = ("FP", sym, nk)
+                if (now_ts - _LIVE_ALERT_COOLDOWN.get(cd_key, 0.0)) >= 1800:
+                    _LIVE_ALERT_COOLDOWN[cd_key] = now_ts
+                    broadcast_live_alert({
+                        "ticker": sym,
+                        "council": "👣 FOOTPRINT ORDER-FLOW",
+                        "setup": f"{lbl} @ ${s.get('price')} (OF {score}/100 | Δ {s.get('net_delta_pct', 0):+.1f}%)",
+                        "color": "#10b981" if side == "BULLISH" else "#f43f5e",
+                        "source": "footprint_live",
+                        "send_telegram": False,
+                    })
+
+
+def _record_mp_tape(payload: dict, emit_sse: bool = False):
+    """Records diff-based live Market Profile AMT setups and emits high-conviction SSE pulses."""
+    if not isinstance(payload, dict):
+        return
+    stocks = payload.get("stocks") or []
+    if not stocks:
+        return
+    now_ts = time.time()
+    now_str = datetime.now(pytz.timezone("America/New_York")).strftime("%H:%M:%S")
+    seeded_empty = len(_MP_LIVE_TAPE) == 0
+    seeded_cnt = 0
+
+    for s in stocks:
+        sym = str(s.get("ticker") or "").upper().strip()
+        if not sym:
+            continue
+        score = int(s.get("amt_score") or 0)
+        pk = str(s.get("playbook_key") or "")
+        tpo_sum = s.get("tpo_summary") or {}
+        has_unf = bool(tpo_sum.get("poor_high") or tpo_sum.get("poor_low") or tpo_sum.get("high_auction_status") == "UNFINISHED" or tpo_sum.get("low_auction_status") == "UNFINISHED")
+        state_sig = f"{pk}|{'UNF' if has_unf else ''}|{tpo_sum.get('eighty_pct_rule', 'NONE')}"
+
+        prev_sig = _MP_LAST_SETUPS.get(sym)
+        if prev_sig is None:
+            _MP_LAST_SETUPS[sym] = state_sig
+            if seeded_empty and score >= 68 and seeded_cnt < 12:
+                _MP_LIVE_TAPE.append({
+                    "id": f"mp_seed_{sym}_{pk}",
+                    "time": now_str,
+                    "ticker": sym,
+                    "price": s.get("price"),
+                    "pct_change": s.get("pct_change"),
+                    "side": s.get("bias") or "NEUTRAL",
+                    "signal_key": pk,
+                    "label": s.get("playbook_label") or pk,
+                    "score": score,
+                    "shape": s.get("shape_21d"),
+                    "is_new": False,
+                    "detail": (s.get("trade_plan") or {}).get("playbook_thesis") or "",
+                })
+                seeded_cnt += 1
+            continue
+
+        if prev_sig == state_sig:
+            continue
+        _MP_LAST_SETUPS[sym] = state_sig
+        if pk not in _MP_HOT_KEYS or score < 72:
+            continue
+
+        lbl = str(s.get("playbook_label") or pk.replace("_", " ").title())
+        side = s.get("bias") or "NEUTRAL"
+        evt = {
+            "id": f"mp_{sym}_{pk}_{int(now_ts)}",
+            "time": now_str,
+            "ticker": sym,
+            "price": s.get("price"),
+            "pct_change": s.get("pct_change"),
+            "side": side,
+            "signal_key": pk,
+            "label": lbl,
+            "score": score,
+            "shape": s.get("shape_21d"),
+            "is_new": True,
+            "detail": (s.get("trade_plan") or {}).get("playbook_thesis") or "",
+        }
+        _MP_LIVE_TAPE.appendleft(evt)
+
+        if emit_sse and score >= 82:
+            cd_key = ("MP", sym, pk)
+            if (now_ts - _LIVE_ALERT_COOLDOWN.get(cd_key, 0.0)) >= 1800:
+                _LIVE_ALERT_COOLDOWN[cd_key] = now_ts
+                broadcast_live_alert({
+                    "ticker": sym,
+                    "council": "📊 MARKET PROFILE AMT",
+                    "setup": f"{lbl} @ ${s.get('price')} (AMT {score}/100 | {s.get('shape_21d', '')})",
+                    "color": "#38bdf8" if side != "BEARISH" else "#f43f5e",
+                    "source": "market_profile_live",
+                    "send_telegram": False,
+                })
+
+
+def _build_live_mode_payload(engine_kind: str) -> dict:
+    session = get_market_session()
+    if engine_kind == "footprint":
+        st = _FP_WORKER_STATE
+        tape = _FOOTPRINT_LIVE_TAPE
+        w_int = 180 if session == "REGULAR" else 300 if session in ("PREMARKET", "AFTERHOURS") else 900
+        ui_int = 30
+    else:
+        st = _MP_WORKER_STATE
+        tape = _MP_LIVE_TAPE
+        w_int = 300 if session == "REGULAR" else 600 if session in ("PREMARKET", "AFTERHOURS") else 900
+        ui_int = 45
+    return {
+        "active": session in ("REGULAR", "PREMARKET", "AFTERHOURS"),
+        "session": session,
+        "worker_interval_sec": w_int,
+        "ui_poll_sec": ui_int,
+        "last_worker_run": st.get("last_run"),
+        "worker_runs": st.get("runs", 0),
+        "scanning": bool(st.get("scanning")),
+        "tape": list(tape)[:20],
+    }
+
+
+def _read_engine_cache_fast(filename: str, schema_ver: int):
+    """Non-blocking stale-while-revalidate read for UI silent polls."""
+    cache_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend', 'data', filename)
+    if not os.path.exists(cache_path):
+        return None
+    try:
+        with open(cache_path, 'r') as f:
+            cached = json.load(f)
+        if isinstance(cached, dict) and cached.get("schema_version") == schema_ver and cached.get("stocks"):
+            return cached
+    except Exception:
+        return None
+    return None
+
+
+@app.route('/api/market_profile/summary', methods=['GET'])
+def get_market_profile_summary_api():
+    """Returns Market Profile & Volume Profile AMT breadth posture and ranked setups."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from market_profile_engine import SCHEMA_VERSION as MP_SCHEMA, run_market_profile_screener
+        force = request.args.get('refresh', 'false').lower() == 'true'
+        data = None
+        if force:
+            acquired = _market_profile_scan_lock.acquire(timeout=0.5)
+            if acquired:
+                try:
+                    data = run_market_profile_screener(force_refresh=True)
+                    _MP_WORKER_STATE["last_run"] = data.get("last_updated")
+                    _record_mp_tape(data, emit_sse=False)
+                finally:
+                    _market_profile_scan_lock.release()
+            else:
+                data = _read_engine_cache_fast('market_profile_screener.json', MP_SCHEMA) or run_market_profile_screener(force_refresh=False)
+        else:
+            data = _read_engine_cache_fast('market_profile_screener.json', MP_SCHEMA)
+            if data is None:
+                data = run_market_profile_screener(force_refresh=False)
+        if not _MP_LIVE_TAPE:
+            _record_mp_tape(data, emit_sse=False)
+        resp = dict(data) if isinstance(data, dict) else {"stocks": []}
+        resp["live_mode"] = _build_live_mode_payload("market_profile")
+        return jsonify(resp)
+    except Exception as e:
+        print(f"Error in /api/market_profile/summary: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/market_profile/screener', methods=['GET'])
+def get_market_profile_screener_api():
+    """Returns Market Profile screener results filtered by AMT playbook, shape, and volume."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from market_profile_engine import run_market_profile_screener
+        flt = (request.args.get('filter') or 'all').lower().strip()
+        try:
+            min_vol = int(float(request.args.get('min_vol', 0)))
+        except Exception:
+            min_vol = 0
+        data = run_market_profile_screener(force_refresh=False)
+        stocks = data.get('stocks', [])
+
+        filtered_stocks = []
+        for s in stocks:
+            if min_vol > 0 and (s.get('avg_daily_vol_50d') or 0) < min_vol:
+                continue
+            pk = str(s.get('playbook_key') or '').lower()
+            sh = str(s.get('shape_21d') or '').lower()
+            if not flt or flt == 'all':
+                matched = True
+            elif flt == 'tpo_signals':
+                matched = bool(s.get('has_tpo'))
+            elif flt == 'traps':
+                matched = bool(s.get('vetoes'))
+            elif flt in ('p_shape', 'd_shape', 'b_shape'):
+                matched = (sh == flt)
+            else:
+                matched = (flt in pk)
+            if matched:
+                filtered_stocks.append(s)
+
+        return jsonify({
+            "last_updated": data.get("last_updated"),
+            "posture": data.get("posture"),
+            "filter": flt,
+            "count": len(filtered_stocks),
+            "stocks": filtered_stocks,
+        })
+    except Exception as e:
+        print(f"Error in /api/market_profile/screener: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/market_profile/stock_analysis', methods=['GET'])
+def get_market_profile_stock_analysis_api():
+    """Returns deep multi-horizon Volume Profile + 6-session 30m TPO analysis for any ticker."""
+    ticker = request.args.get('ticker')
+    if not ticker:
+        return jsonify({"error": "No ticker specified"}), 400
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from market_profile_engine import get_detailed_stock_market_profile
+        try:
+            tick_mult = float(request.args.get('tick_mult', 1.0))
+        except Exception:
+            tick_mult = 1.0
+        tick_mult = max(0.5, min(2.0, tick_mult))
+        force_refresh = request.args.get('refresh', 'false').lower() == 'true'
+        data = get_detailed_stock_market_profile(ticker.upper().strip(), tick_mult=tick_mult, force_refresh=force_refresh)
+        if 'error' in data:
+            return jsonify(data), 404
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/market_profile/stock_analysis for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/footprint/summary', methods=['GET'])
+def get_footprint_summary_api():
+    """Returns ATR-binned Footprint Order-Flow market posture and full screener payload."""
+    force = request.args.get('refresh', 'false').lower() == 'true'
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from footprint_engine import SCHEMA_VERSION as FP_SCHEMA, run_footprint_screener
+        data = None
+        if force:
+            acquired = _footprint_scan_lock.acquire(timeout=0.5)
+            if acquired:
+                try:
+                    data = run_footprint_screener(force_refresh=True)
+                    _FP_WORKER_STATE["last_run"] = data.get("last_updated")
+                    _record_footprint_tape(data, emit_sse=False)
+                finally:
+                    _footprint_scan_lock.release()
+            else:
+                data = _read_engine_cache_fast('footprint_screener.json', FP_SCHEMA) or run_footprint_screener(force_refresh=False)
+        else:
+            data = _read_engine_cache_fast('footprint_screener.json', FP_SCHEMA)
+            if data is None:
+                data = run_footprint_screener(force_refresh=False)
+        if not _FOOTPRINT_LIVE_TAPE:
+            _record_footprint_tape(data, emit_sse=False)
+        resp = dict(data) if isinstance(data, dict) else {"stocks": []}
+        resp["live_mode"] = _build_live_mode_payload("footprint")
+        return jsonify(resp)
+    except Exception as e:
+        print(f"Error in /api/footprint/summary: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/footprint/screener', methods=['GET'])
+def get_footprint_screener_api():
+    """Returns Footprint Order-Flow screener results filtered by scan key or bias."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from footprint_engine import run_footprint_screener
+        flt = (request.args.get('filter') or 'all').upper().strip()
+        try:
+            min_vol = int(float(request.args.get('min_vol', 0)))
+        except Exception:
+            min_vol = 0
+        data = run_footprint_screener(force_refresh=False)
+        stocks = data.get('stocks', [])
+
+        filtered = []
+        for s in stocks:
+            if s.get('avg_daily_vol_50d', 0) < min_vol:
+                continue
+            if flt == 'ALL':
+                filtered.append(s)
+            elif flt in ('BULLISH', 'BEARISH', 'NEUTRAL') and s.get('bias') == flt:
+                filtered.append(s)
+            elif flt in (s.get('signal_keys') or []) or s.get('primary_scan_key') == flt:
+                filtered.append(s)
+
+        return jsonify({
+            "last_updated": data.get("last_updated"),
+            "posture": data.get("posture"),
+            "filter": flt,
+            "count": len(filtered),
+            "stocks": filtered,
+        })
+    except Exception as e:
+        print(f"Error in /api/footprint/screener: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/footprint/stock_analysis', methods=['GET'])
+def get_footprint_stock_analysis_api():
+    """Returns full ATR-binned Bid x Ask Footprint Cluster Chart & signals for any ticker."""
+    ticker = request.args.get('ticker')
+    if not ticker:
+        return jsonify({"error": "No ticker specified"}), 400
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from footprint_engine import get_detailed_stock_footprint
+        tf_raw = (request.args.get('timeframe') or '15m').strip()
+        tf = tf_raw if tf_raw in ('5m', '15m', '30m', '1H') else '15m'
+        try:
+            tick_mult = float(request.args.get('tick_mult', 1.0))
+        except Exception:
+            tick_mult = 1.0
+        tick_mult = max(0.5, min(2.0, tick_mult))
+        try:
+            imb_ratio = float(request.args.get('imb_ratio', 3.0))
+        except Exception:
+            imb_ratio = 3.0
+        imb_ratio = max(2.0, min(5.0, imb_ratio))
+        data = get_detailed_stock_footprint(
+            ticker.upper().strip(),
+            timeframe=tf,
+            tick_mult=tick_mult,
+            imbalance_ratio=imb_ratio,
+        )
+        if 'error' in data:
+            return jsonify(data), 404
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/footprint/stock_analysis for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
 
 @app.route('/api/stage_canslim/summary', methods=['GET'])
 def get_stage_canslim_summary_api():
-    """Returns stage breadth, posture, and distribution overview."""
+    """Returns stage breadth, posture, distribution overview, market regime, and action desk."""
     force = request.args.get('force', 'false').lower() == 'true'
+    scope = request.args.get('scope', 'liquid').strip().lower()
+    live = request.args.get('live', 'true').lower() == 'true'
     try:
         import sys
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
         from stage_canslim_engine import run_stage_canslim_screener
-        data = run_stage_canslim_screener(force_refresh=force)
+        data = run_stage_canslim_screener(force_refresh=force, scope=scope, apply_live=live)
         return jsonify({
             "status": "success",
+            "scope": data.get("scope", scope),
             "last_updated": data.get("last_updated"),
             "stage_2_breadth_pct": data.get("stage_2_breadth_pct"),
             "market_stage_posture": data.get("market_stage_posture"),
+            "market_regime": data.get("market_regime"),
             "stage_distribution": data.get("stage_distribution"),
             "alpha_counts": data.get("alpha_counts"),
+            "action_desk": data.get("action_desk"),
+            "live_overlay_active": data.get("live_overlay_active"),
+            "live_timestamp": data.get("live_timestamp"),
             "total_screened": data.get("total_screened")
         })
     except Exception as e:
@@ -5458,17 +6699,35 @@ def get_stage_canslim_summary_api():
 
 @app.route('/api/stage_canslim/screener', methods=['GET'])
 def get_stage_canslim_screener_api():
-    """Returns scanned stocks with 12 sub-stages, CANSLIM scorecards, and filtering options."""
+    """Returns scanned stocks with 12 sub-stages, real CANSLIM scorecards, confluence, and filtering options."""
     force = request.args.get('force', 'false').lower() == 'true'
     stage_filter = request.args.get('stage', 'all').strip().upper()
+    scope = request.args.get('scope', 'liquid').strip().lower()
+    live = request.args.get('live', 'true').lower() == 'true'
     try:
         import sys
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
         from stage_canslim_engine import run_stage_canslim_screener
-        data = run_stage_canslim_screener(force_refresh=force)
+        data = run_stage_canslim_screener(force_refresh=force, scope=scope, apply_live=live)
         stocks = data.get("stocks", [])
+
+        base_meta = {
+            "status": "success",
+            "scope": data.get("scope", scope),
+            "scan_duration_sec": data.get("scan_duration_sec"),
+            "last_updated": data.get("last_updated"),
+            "total_screened": data.get("total_screened", len(stocks)),
+            "stage_2_breadth_pct": data.get("stage_2_breadth_pct"),
+            "market_stage_posture": data.get("market_stage_posture"),
+            "market_regime": data.get("market_regime"),
+            "stage_distribution": data.get("stage_distribution"),
+            "alpha_counts": data.get("alpha_counts"),
+            "action_desk": data.get("action_desk"),
+            "live_overlay_active": data.get("live_overlay_active"),
+            "live_timestamp": data.get("live_timestamp"),
+        }
 
         if stage_filter != 'ALL':
             filtered_stocks = [
@@ -5477,24 +6736,14 @@ def get_stage_canslim_screener_api():
                 or s.get("stage_info", {}).get("stage_category", "").upper().startswith(stage_filter)
             ]
             return jsonify({
-                "status": "success",
-                "last_updated": data.get("last_updated"),
-                "stage_2_breadth_pct": data.get("stage_2_breadth_pct"),
-                "market_stage_posture": data.get("market_stage_posture"),
-                "stage_distribution": data.get("stage_distribution"),
-                "alpha_counts": data.get("alpha_counts"),
+                **base_meta,
                 "filter": stage_filter,
                 "count": len(filtered_stocks),
                 "stocks": filtered_stocks
             })
 
         return jsonify({
-            "status": "success",
-            "last_updated": data.get("last_updated"),
-            "stage_2_breadth_pct": data.get("stage_2_breadth_pct"),
-            "market_stage_posture": data.get("market_stage_posture"),
-            "stage_distribution": data.get("stage_distribution"),
-            "alpha_counts": data.get("alpha_counts"),
+            **base_meta,
             "filter": "ALL",
             "count": len(stocks),
             "stocks": stocks
@@ -5512,9 +6761,8 @@ def get_stage_canslim_stock_analysis_api():
     try:
         import sys
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
-        import importlib
-        import stage_canslim_engine
-        importlib.reload(stage_canslim_engine)
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
         from stage_canslim_engine import get_detailed_stage_canslim
         data = get_detailed_stage_canslim(ticker.upper().strip())
         if 'error' in data:
@@ -5535,9 +6783,6 @@ def get_stage_canslim_sector_stage_rotation_api():
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
-        import importlib
-        import stage_canslim_engine
-        importlib.reload(stage_canslim_engine)
         from stage_canslim_engine import compute_sector_stage_rotation
         data = compute_sector_stage_rotation(lookback_bars=lookback, mode=mode, force_refresh=force)
         return jsonify(data)
@@ -5557,15 +6802,37 @@ def get_stage_canslim_etf_drilldown_api():
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
-        import importlib
-        import stage_canslim_engine
-        importlib.reload(stage_canslim_engine)
         from stage_canslim_engine import compute_etf_stock_rotation
         data = compute_etf_stock_rotation(etf_symbol=etf, lookback_bars=lookback, mode=mode, force_refresh=force)
         return jsonify(data)
     except Exception as e:
         print(f"Error in /api/stage_canslim/etf_drilldown for {etf}: {e}")
         return jsonify({"error": str(e)}), 500
+
+@app.route('/api/rrg_dashboard/refresh', methods=['GET', 'POST'])
+def api_rrg_dashboard_refresh():
+    """On-demand fast DuckDB + Live Intraday RTH refresh of public/sector_flow.json."""
+    force_holdings = request.args.get('force_holdings', default='false').lower() == 'true'
+    if not _rrg_dashboard_refresh_lock.acquire(timeout=2):
+        return jsonify({"error": "Refresh already in progress"}), 429
+    try:
+        import sys
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.sector_data_api import generate_data
+        payload = generate_data(force_holdings=force_holdings)
+        if not payload:
+            return jsonify({"error": "Failed to generate RRG Dashboard payload"}), 500
+        return jsonify(payload)
+    except Exception as e:
+        print(f"Error in /api/rrg_dashboard/refresh: {e}")
+        return jsonify({"error": str(e)}), 500
+    finally:
+        _rrg_dashboard_refresh_lock.release()
 
 @app.route('/api/sector_flow_predictor', methods=['GET'])
 def get_sector_flow_predictor_api():
@@ -5576,9 +6843,6 @@ def get_sector_flow_predictor_api():
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
-        import importlib
-        import sector_flow_predictor_engine
-        importlib.reload(sector_flow_predictor_engine)
         from sector_flow_predictor_engine import compute_sector_flow_predictor
         data = compute_sector_flow_predictor(force_refresh=force)
         return jsonify(data)
@@ -5684,29 +6948,162 @@ def screener_monitor_worker():
         print(f"Could not initialize screener_monitor_worker: {e}")
 
 def intraday_radar_worker():
-    """Continuously updates Intraday Radar across 23/5 live tape (15s in Premarket/Regular, 30s Overnight/AH)."""
+    """Continuously streams Intraday Radar 23/5 (3s SSE cadence when viewed, 8s idle RTH, async bars)."""
     try:
         import backend.intraday_engine as _ie
-        from backend.intraday_engine import run_intraday_scanner
-        print(f"📡 Intraday Radar 23/5 Live Tape Worker active ({_ie.__file__}).")
+        from backend.intraday_engine import run_intraday_scanner, register_live_push_callback
+        register_live_push_callback(broadcast_intraday_snapshot)
+        print(f"📡 Intraday Radar Zero-Lag SSE Worker active ({_ie.__file__}).")
         while True:
             try:
                 session = get_market_session()
+                with _INTRADAY_SSE_LOCK:
+                    has_viewers = len(_INTRADAY_SSE_CLIENTS) > 0
                 if session in ('PREMARKET', 'REGULAR'):
                     run_intraday_scanner()
-                    time.sleep(15)
+                    wait_sec = 3.0 if has_viewers else 8.0
                 elif session in ('OVERNIGHT', 'AFTERHOURS'):
                     run_intraday_scanner()
-                    time.sleep(30)
+                    wait_sec = 6.0 if has_viewers else 20.0
                 elif session == 'MAINTENANCE_PAUSE':
-                    time.sleep(60)
+                    wait_sec = 60.0
                 else:
-                    time.sleep(300)
+                    if has_viewers:
+                        run_intraday_scanner()
+                        wait_sec = 15.0
+                    else:
+                        wait_sec = 300.0
+                _INTRADAY_WAKE_EVENT.wait(timeout=wait_sec)
+                _INTRADAY_WAKE_EVENT.clear()
             except Exception as err:
                 print(f"Intraday Radar Worker error: {err}")
-                time.sleep(30)
+                time.sleep(10)
     except Exception as e:
         print(f"Could not initialize intraday_radar_worker: {e}")
+
+
+def footprint_live_worker():
+    """Continuously refreshes ATR-binned Footprint Order-Flow, pushes live diff tape events, and runs full EOD capture."""
+    try:
+        from backend.footprint_engine import run_footprint_screener
+        time.sleep(12)
+        print("👣 Footprint Order-Flow Live Worker active (180s REGULAR / 300s PRE-AH + 16:03 ET EOD Capture).")
+        et_tz = pytz.timezone("America/New_York")
+        last_eod_date = None
+        while True:
+            session = get_market_session()
+            try:
+                now_et = datetime.now(et_tz)
+                today_str = now_et.strftime("%Y-%m-%d")
+                is_eod_window = (
+                    now_et.weekday() < 5
+                    and (16 * 60 + 3) <= (now_et.hour * 60 + now_et.minute) <= (16 * 60 + 45)
+                    and last_eod_date != today_str
+                )
+                if is_eod_window:
+                    if _footprint_scan_lock.acquire(timeout=5):
+                        _FP_WORKER_STATE["scanning"] = True
+                        try:
+                            res = run_footprint_screener(force_refresh=True, eod_mode=True)
+                            _FP_WORKER_STATE["last_run"] = res.get("last_updated")
+                            _FP_WORKER_STATE["runs"] = _FP_WORKER_STATE.get("runs", 0) + 1
+                            _record_footprint_tape(res, emit_sse=False)
+                            last_eod_date = today_str
+                            print(f"🏁 [EOD Close Capture] Footprint full universe ({res.get('universe_count', 0)} stocks) saved at {res.get('last_updated')}.")
+                        finally:
+                            _FP_WORKER_STATE["scanning"] = False
+                            _footprint_scan_lock.release()
+                    time.sleep(300)
+                elif session in ('REGULAR', 'PREMARKET', 'AFTERHOURS'):
+                    if _footprint_scan_lock.acquire(timeout=2):
+                        _FP_WORKER_STATE["scanning"] = True
+                        try:
+                            res = run_footprint_screener(force_refresh=True)
+                            _FP_WORKER_STATE["last_run"] = res.get("last_updated")
+                            _FP_WORKER_STATE["runs"] = _FP_WORKER_STATE.get("runs", 0) + 1
+                            _record_footprint_tape(res, emit_sse=(session == 'REGULAR'))
+                        finally:
+                            _FP_WORKER_STATE["scanning"] = False
+                            _footprint_scan_lock.release()
+                    time.sleep(180 if session == 'REGULAR' else 300)
+                elif session == 'MAINTENANCE_PAUSE':
+                    time.sleep(120)
+                else:
+                    if not _FOOTPRINT_LIVE_TAPE and _footprint_scan_lock.acquire(timeout=1):
+                        try:
+                            res = run_footprint_screener(force_refresh=False)
+                            _FP_WORKER_STATE["last_run"] = res.get("last_updated")
+                            _record_footprint_tape(res, emit_sse=False)
+                        finally:
+                            _footprint_scan_lock.release()
+                    time.sleep(900)
+            except Exception as err:
+                print(f"Footprint Live Worker error: {err}")
+                time.sleep(120)
+    except Exception as e:
+        print(f"Could not initialize footprint_live_worker: {e}")
+
+
+def market_profile_live_worker():
+    """Continuously refreshes Market Profile (30m TPO + Multi-Horizon VP), AMT diff tape, and runs full EOD capture."""
+    try:
+        from backend.market_profile_engine import run_market_profile_screener
+        time.sleep(25)
+        print("📊 Market Profile Live Worker active (300s REGULAR / 600s PRE-AH + 16:03 ET EOD Capture).")
+        et_tz = pytz.timezone("America/New_York")
+        last_eod_date = None
+        while True:
+            session = get_market_session()
+            try:
+                now_et = datetime.now(et_tz)
+                today_str = now_et.strftime("%Y-%m-%d")
+                is_eod_window = (
+                    now_et.weekday() < 5
+                    and (16 * 60 + 3) <= (now_et.hour * 60 + now_et.minute) <= (16 * 60 + 45)
+                    and last_eod_date != today_str
+                )
+                if is_eod_window:
+                    if _market_profile_scan_lock.acquire(timeout=5):
+                        _MP_WORKER_STATE["scanning"] = True
+                        try:
+                            res = run_market_profile_screener(force_refresh=True)
+                            _MP_WORKER_STATE["last_run"] = res.get("last_updated")
+                            _MP_WORKER_STATE["runs"] = _MP_WORKER_STATE.get("runs", 0) + 1
+                            _record_mp_tape(res, emit_sse=False)
+                            last_eod_date = today_str
+                            print(f"🏁 [EOD Close Capture] Market Profile full universe ({res.get('universe_count', 0)} stocks) saved at {res.get('last_updated')}.")
+                        finally:
+                            _MP_WORKER_STATE["scanning"] = False
+                            _market_profile_scan_lock.release()
+                    time.sleep(600)
+                elif session in ('REGULAR', 'PREMARKET', 'AFTERHOURS'):
+                    if _market_profile_scan_lock.acquire(timeout=2):
+                        _MP_WORKER_STATE["scanning"] = True
+                        try:
+                            res = run_market_profile_screener(force_refresh=True)
+                            _MP_WORKER_STATE["last_run"] = res.get("last_updated")
+                            _MP_WORKER_STATE["runs"] = _MP_WORKER_STATE.get("runs", 0) + 1
+                            _record_mp_tape(res, emit_sse=(session == 'REGULAR'))
+                        finally:
+                            _MP_WORKER_STATE["scanning"] = False
+                            _market_profile_scan_lock.release()
+                    time.sleep(300 if session == 'REGULAR' else 600)
+                elif session == 'MAINTENANCE_PAUSE':
+                    time.sleep(120)
+                else:
+                    if not _MP_LIVE_TAPE and _market_profile_scan_lock.acquire(timeout=1):
+                        try:
+                            res = run_market_profile_screener(force_refresh=False)
+                            _MP_WORKER_STATE["last_run"] = res.get("last_updated")
+                            _record_mp_tape(res, emit_sse=False)
+                        finally:
+                            _market_profile_scan_lock.release()
+                    time.sleep(900)
+            except Exception as err:
+                print(f"Market Profile Live Worker error: {err}")
+                time.sleep(120)
+    except Exception as e:
+        print(f"Could not initialize market_profile_live_worker: {e}")
 
 def expert_monitor_agent_worker():
     """Runs the 1-minute 23/5 (Overnight/Premarket/Regular/AH) radar on screener candidates."""
@@ -5759,7 +7156,7 @@ def api_squeeze_radar():
                 age_s = time.time() - os.path.getmtime(out_file)
                 with open(out_file, 'r') as f:
                     cached = json.load(f)
-                if isinstance(cached, dict) and cached.get('schema_version', 0) >= 4 and age_s < 3600:
+                if isinstance(cached, dict) and cached.get('schema_version', 0) >= 5 and age_s < 3600:
                     return jsonify(cached)
             except Exception:
                 cached = None
@@ -5848,6 +7245,311 @@ def api_rrg_emerging_calibrate():
         return jsonify({"error": str(e)}), 500
 
 
+def stage_canslim_worker():
+    """Runs daily EOD Stage + CANSLIM full liquid + core38 scan and periodic RTH live pivot overlay refresh."""
+    try:
+        import sys
+        backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from stage_canslim_engine import run_stage_canslim_screener
+        time.sleep(35)
+        print("🏆 Stage + CANSLIM Worker active (16:08 ET EOD capture + 300s RTH live pivot overlay).")
+        et_tz = pytz.timezone("America/New_York")
+        last_eod_date = None
+        while True:
+            session = get_market_session()
+            try:
+                now_et = datetime.now(et_tz)
+                today_str = now_et.strftime("%Y-%m-%d")
+                is_eod_window = (
+                    now_et.weekday() < 5
+                    and (16 * 60 + 8) <= (now_et.hour * 60 + now_et.minute) <= (16 * 60 + 50)
+                    and last_eod_date != today_str
+                )
+                if is_eod_window:
+                    if _stage_canslim_scan_lock.acquire(timeout=5):
+                        try:
+                            run_stage_canslim_screener(force_refresh=True, scope='liquid', apply_live=True)
+                            run_stage_canslim_screener(force_refresh=True, scope='core38', apply_live=True)
+                            last_eod_date = today_str
+                            print("🏁 [EOD Close Capture] Stage + CANSLIM liquid + core38 updated.")
+                        finally:
+                            _stage_canslim_scan_lock.release()
+                    time.sleep(600)
+                elif session == 'REGULAR':
+                    if _stage_canslim_scan_lock.acquire(timeout=2):
+                        try:
+                            run_stage_canslim_screener(force_refresh=False, scope='liquid', apply_live=True)
+                        finally:
+                            _stage_canslim_scan_lock.release()
+                    time.sleep(300)
+                elif session == 'MAINTENANCE_PAUSE':
+                    time.sleep(120)
+                else:
+                    time.sleep(900)
+            except Exception as err:
+                print(f"Stage + CANSLIM Worker error: {err}")
+                time.sleep(120)
+    except Exception as e:
+        print(f"Could not initialize stage_canslim_worker: {e}")
+
+
+def gann_wheel_worker():
+    """Runs daily EOD full liquid (~1,735 stocks) Gann Wheel v4.0 scan and periodic RTH live refresh."""
+    try:
+        import sys
+        app_root = os.path.dirname(os.path.abspath(__file__))
+        backend_dir = os.path.join(app_root, 'backend')
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        if app_root not in sys.path:
+            sys.path.insert(0, app_root)
+        from backend.gann_engine import run_gann_screener
+        time.sleep(45)
+        print("📐 Gann Wheel v4.0 Worker active (16:10 ET EOD full-universe capture + 600s RTH refresh).")
+        et_tz = pytz.timezone("America/New_York")
+        last_eod_date = None
+        while True:
+            session = get_market_session()
+            try:
+                now_et = datetime.now(et_tz)
+                today_str = now_et.strftime("%Y-%m-%d")
+                is_eod_window = (
+                    now_et.weekday() < 5
+                    and (16 * 60 + 10) <= (now_et.hour * 60 + now_et.minute) <= (16 * 60 + 50)
+                    and last_eod_date != today_str
+                )
+                if is_eod_window:
+                    if _gann_scan_lock.acquire(timeout=5):
+                        try:
+                            res = run_gann_screener(force_refresh=True)
+                            last_eod_date = today_str
+                            print(f"🏁 [EOD Close Capture] Gann Wheel full universe ({res.get('posture', {}).get('total_scanned', 0)} stocks) updated.")
+                        finally:
+                            _gann_scan_lock.release()
+                    time.sleep(600)
+                elif session == 'REGULAR':
+                    if _gann_scan_lock.acquire(timeout=2):
+                        try:
+                            run_gann_screener(force_refresh=True)
+                        finally:
+                            _gann_scan_lock.release()
+                    time.sleep(600)
+                elif session == 'MAINTENANCE_PAUSE':
+                    time.sleep(120)
+                else:
+                    time.sleep(900)
+            except Exception as err:
+                print(f"Gann Wheel Worker error: {err}")
+                time.sleep(120)
+    except Exception as e:
+        print(f"Could not initialize gann_wheel_worker: {e}")
+
+
+# ==============================================================================
+# CANDLESTICK PATTERN ENGINE (90-PATTERN HUNTRADERS TAXONOMY) ENDPOINTS
+# ==============================================================================
+_candlestick_scan_lock = threading.Lock()
+
+
+def _import_candlestick_engine():
+    import sys
+    app_root = os.path.dirname(os.path.abspath(__file__))
+    backend_dir = os.path.join(app_root, 'backend')
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    if app_root not in sys.path:
+        sys.path.insert(0, app_root)
+    from backend import candlestick_engine
+    return candlestick_engine
+
+
+@app.route('/api/candlestick/summary', methods=['GET'])
+def get_candlestick_summary_api():
+    """Returns 90-pattern candlestick screener posture, enriched catalog, and scored matches."""
+    try:
+        ce = _import_candlestick_engine()
+        force = request.args.get('refresh', 'false').lower() == 'true'
+        if force and _candlestick_scan_lock.acquire(timeout=30):
+            try:
+                data = ce.run_candlestick_screener(force_refresh=True)
+            finally:
+                _candlestick_scan_lock.release()
+        else:
+            data = ce.run_candlestick_screener(force_refresh=False)
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/candlestick/summary: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/candlestick/catalog', methods=['GET'])
+def get_candlestick_catalog_api():
+    """Returns 90-pattern taxonomy catalog with live match counts and empirical calibration."""
+    try:
+        ce = _import_candlestick_engine()
+        data = ce.run_candlestick_screener(force_refresh=False)
+        return jsonify({
+            "generated_at": data.get("generated_at"),
+            "calibration_meta": data.get("posture", {}).get("calibration_meta", {}),
+            "count": len(data.get("catalog", [])),
+            "catalog": data.get("catalog", []),
+        })
+    except Exception as e:
+        print(f"Error in /api/candlestick/catalog: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/candlestick/stock_analysis', methods=['GET'])
+def get_candlestick_stock_analysis_api():
+    """Returns 95-bar OHLCV chart, SMA/VP overlays, 60-session pattern markers, and active playbooks."""
+    ticker = request.args.get('ticker')
+    if not ticker:
+        return jsonify({"error": "No ticker specified"}), 400
+    try:
+        ce = _import_candlestick_engine()
+        data = ce.analyze_stock_candlesticks(ticker.upper().strip())
+        if 'error' in data:
+            return jsonify(data), 404
+        return jsonify(data)
+    except Exception as e:
+        print(f"Error in /api/candlestick/stock_analysis for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/candlestick/calibrate', methods=['POST'])
+def post_candlestick_calibrate_api():
+    """Runs 350-stock 2-year empirical calibration and refreshes full liquid screener."""
+    try:
+        ce = _import_candlestick_engine()
+        with _candlestick_scan_lock:
+            cal = ce.run_candlestick_calibration(sample_size=350)
+            screener = ce.run_candlestick_screener(force_refresh=True)
+        return jsonify({"ok": True, "calibration": cal, "screener": screener})
+    except Exception as e:
+        print(f"Error in /api/candlestick/calibrate: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/ipo_leaders', methods=['GET'])
+def get_ipo_leaders_api():
+    """Returns verified operating-equity IPO Leaders (auto-generating if missing)."""
+    try:
+        import json
+        out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'ipo_leaders.json')
+        if not os.path.exists(out_path):
+            from ipo_leader_engine import run_ipo_leader_scanner
+            run_ipo_leader_scanner(save_json=True)
+        if os.path.exists(out_path):
+            with open(out_path, 'r') as f:
+                return jsonify(json.load(f))
+        return jsonify({"leaders": [], "count": 0})
+    except Exception as e:
+        print(f"Error in /api/ipo_leaders: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/ipo_leaders/refresh', methods=['POST'])
+def post_ipo_leaders_refresh_api():
+    """Re-scans IPO Leaders from Lakehouse and syncs Expert Screeners confluence."""
+    try:
+        import json
+        from ipo_leader_engine import run_ipo_leader_scanner
+        from expert_screener_enricher import enrich_all_expert_screeners
+        run_ipo_leader_scanner(save_json=True)
+        enrich_all_expert_screeners()
+        out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'ipo_leaders.json')
+        with open(out_path, 'r') as f:
+            return jsonify(json.load(f))
+    except Exception as e:
+        print(f"Error in /api/ipo_leaders/refresh: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/gap_finder', methods=['GET'])
+def get_gap_finder_api():
+    """Returns verified liquid equity >=7% Gap Finder setups (auto-generating if missing)."""
+    try:
+        import json
+        out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'gap_finder.json')
+        if not os.path.exists(out_path):
+            from gap_finder_engine import run_gap_finder_scanner
+            run_gap_finder_scanner(save_json=True)
+        if os.path.exists(out_path):
+            with open(out_path, 'r') as f:
+                return jsonify(json.load(f))
+        return jsonify({"results": [], "count": 0, "summary": {}})
+    except Exception as e:
+        print(f"Error in /api/gap_finder: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/gap_finder/refresh', methods=['POST'])
+def post_gap_finder_refresh_api():
+    """Re-scans >=7% Gap Finder from Lakehouse and syncs Expert Screeners confluence."""
+    try:
+        import json
+        from gap_finder_engine import run_gap_finder_scanner
+        from expert_screener_enricher import enrich_all_expert_screeners
+        run_gap_finder_scanner(save_json=True)
+        enrich_all_expert_screeners()
+        out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'gap_finder.json')
+        with open(out_path, 'r') as f:
+            return jsonify(json.load(f))
+    except Exception as e:
+        print(f"Error in /api/gap_finder/refresh: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/iceberg/detect', methods=['GET'])
+def get_iceberg_detect_api():
+    """Live Tradier millisecond tick-tape + NBBO Institutional Iceberg Order Detector."""
+    ticker = (request.args.get('ticker') or '').upper().strip()
+    if not ticker:
+        return jsonify({"error": "No ticker provided"}), 400
+    try:
+        mins = int(request.args.get('minutes') or 15)
+    except Exception:
+        mins = 15
+    try:
+        spot_hint = float(request.args.get('spot') or 0)
+    except Exception:
+        spot_hint = 0.0
+    try:
+        try:
+            from backend.iceberg_detector import detect_tick_icebergs
+        except Exception:
+            from iceberg_detector import detect_tick_icebergs
+        return jsonify(detect_tick_icebergs(ticker, spot_hint=spot_hint, minutes_back=mins))
+    except Exception as e:
+        print(f"Error in /api/iceberg/detect for {ticker}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+def options_rth_live_worker():
+    """Refreshes Top-300 liquid options chains every 4 minutes during Regular Trading Hours."""
+    time.sleep(20)
+    while True:
+        try:
+            session = get_market_session()
+            if session == 'REGULAR':
+                if _options_rth_lock.acquire(timeout=2):
+                    try:
+                        from backend.options_upgrade_engine import run_rth_top_live_refresh
+                        import options_screener_engine as ose
+                        run_rth_top_live_refresh(top_n=250)
+                        ose.get_options_screener_summary(force_refresh=True)
+                    finally:
+                        _options_rth_lock.release()
+                time.sleep(240)
+            else:
+                time.sleep(300)
+        except Exception as e:
+            print(f"Options RTH live worker error: {e}")
+            time.sleep(180)
+
+
 if __name__ == '__main__':
     # Start autonomous councils in background threads
     threading.Thread(target=technical_council_worker, daemon=True).start()
@@ -5856,6 +7558,12 @@ if __name__ == '__main__':
     threading.Thread(target=premarket_council_worker, daemon=True).start()
     threading.Thread(target=screener_monitor_worker, daemon=True).start()
     threading.Thread(target=intraday_radar_worker, daemon=True).start()
+    threading.Thread(target=footprint_live_worker, daemon=True).start()
+    threading.Thread(target=market_profile_live_worker, daemon=True).start()
+    threading.Thread(target=ict_live_worker, daemon=True).start()
+    threading.Thread(target=stage_canslim_worker, daemon=True).start()
+    threading.Thread(target=gann_wheel_worker, daemon=True).start()
+    threading.Thread(target=options_rth_live_worker, daemon=True).start()
     threading.Thread(target=expert_monitor_agent_worker, daemon=True).start()
     threading.Thread(target=synergy_council_worker, daemon=True).start()
     threading.Thread(target=tradingview_sync_worker, daemon=True).start()

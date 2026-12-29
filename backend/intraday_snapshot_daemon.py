@@ -1,4 +1,6 @@
 import os
+import sys
+import subprocess
 import time
 import pandas as pd
 import duckdb
@@ -134,16 +136,15 @@ def run_daemon():
                 print(f"[{datetime.now().strftime('%H:%M:%S')}] Saved {len(df)} live bars to {INTRADAY_PARQUET} in {t1-t0:.2f}s.")
                 
                 # Trigger the live market scanner to instantly analyze the snapshot
-                import subprocess
-                subprocess.Popen(['python3', '/Users/amitkumar/Desktop/SectorTrackerApp/backend/live_market_scanner.py'])
+                subprocess.Popen([sys.executable, '/Users/amitkumar/Desktop/SectorTrackerApp/backend/live_market_scanner.py'])
                 # Handled by server.py intraday_radar_worker on a dedicated 15s live Alpaca cycle
-                # subprocess.Popen(['python3', '/Users/amitkumar/Desktop/SectorTrackerApp/backend/intraday_engine.py'])            
+                # subprocess.Popen([sys.executable, '/Users/amitkumar/Desktop/SectorTrackerApp/backend/intraday_engine.py'])            
             # --- 15-Minute Engine Triggers ---
             if current_time - last_15m_run >= 900:  # 900 seconds = 15 minutes
                 print(f"[{datetime.now().strftime('%H:%M:%S')}] Triggering 15-Minute Engines (Options, Darkpool, RRG)...")
                 try:
-                    subprocess.Popen(['python3', '/Users/amitkumar/Desktop/SectorTrackerApp/backend/options_engine.py'])
-                    subprocess.Popen(['python3', '/Users/amitkumar/Desktop/SectorTrackerApp/backend/sector_data_api.py'])
+                    subprocess.Popen([sys.executable, '/Users/amitkumar/Desktop/SectorTrackerApp/backend/options_engine.py'])
+                    subprocess.Popen([sys.executable, '/Users/amitkumar/Desktop/SectorTrackerApp/backend/sector_data_api.py'])
                 except Exception as e:
                     print(f"Error triggering engines: {e}")
                 last_15m_run = current_time

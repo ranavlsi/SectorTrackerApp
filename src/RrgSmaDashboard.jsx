@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Activity, RefreshCw, Download, ShieldAlert, TrendingUp,
-  Award, FlaskConical, Target, ChevronRight, AlertTriangle
+  Award, FlaskConical, Target, ChevronRight, AlertTriangle,
+  Info, Play, Pause, Maximize2, Minimize2, Compass
 } from 'lucide-react';
+import TerminalInfoGuide, { RRG_SMA_GUIDE_TABS } from './TerminalInfoGuide';
 import './RrgSmaDashboard.css';
 
 const QUAD_COLORS = {
@@ -46,6 +48,15 @@ export default function RrgSmaDashboard({ onTickerClick }) {
   const [tailLen, setTailLen] = useState(8);
   const [dateIdxOffset, setDateIdxOffset] = useState(0); // 0 = latest bar
   const [selectedGroup, setSelectedGroup] = useState(null);
+  const [showInfoGuide, setShowInfoGuide] = useState(false);
+  const [showDesk, setShowDesk] = useState(true);
+  const [brgPreset, setBrgPreset] = useState('ALL'); // 'ALL' | 'STEALTH' | 'LEADING' | 'HOLLOW' | 'WASHOUT'
+  const [showPriceOverlay, setShowPriceOverlay] = useState(false);
+  const [showVectors, setShowVectors] = useState(true);
+  const [soloSelected, setSoloSelected] = useState(false);
+  const [isFullChart, setIsFullChart] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playSpeedMs, setPlaySpeedMs] = useState(450);
 
   // Leader controls
   const [leaderView, setLeaderView] = useState('top20'); // 'top20' | 'by_group'
@@ -53,6 +64,9 @@ export default function RrgSmaDashboard({ onTickerClick }) {
   const [leaderPbpeMap, setLeaderPbpeMap] = useState({});
   const [leaderPbpeLoading, setLeaderPbpeLoading] = useState(false);
   const [onlyPbpeHigh, setOnlyPbpeHigh] = useState(false);
+  const [triageFilter, setTriageFilter] = useState('ALL'); // 'ALL' | 'ACTIONABLE' | 'WAIT_PULLBACK' | 'WATCH_ONLY'
+  const [sendingTg, setSendingTg] = useState(false);
+  const [tgStatusMsg, setTgStatusMsg] = useState(null);
 
   // Constituent Stock Quadrant controls (click any ETF/group to inspect all its stocks)
   const [constData, setConstData] = useState(null);
@@ -82,14 +96,15 @@ export default function RrgSmaDashboard({ onTickerClick }) {
 
   const loadData = () => {
     setLoading(true);
-    fetch('/api/rrg_sma')
-      .then((r) => (r.ok ? r.json() : fetch('/rrg_sma_data.json?t=' + Date.now()).then((rf) => rf.json())))
+    const ts = Date.now();
+    fetch(`/api/rrg_sma?t=${ts}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : fetch(`/rrg_sma_data.json?t=${ts}`, { cache: 'no-store' }).then((rf) => rf.json())))
       .then((d) => {
         if (d?.variants) setPayload(d);
         setLoading(false);
       })
       .catch(() => {
-        fetch('/rrg_sma_data.json?t=' + Date.now())
+        fetch(`/rrg_sma_data.json?t=${ts}`, { cache: 'no-store' })
           .then((r) => r.json())
           .then((d) => {
             if (d?.variants) setPayload(d);
@@ -103,24 +118,39 @@ export default function RrgSmaDashboard({ onTickerClick }) {
     loadData();
   }, []);
 
-  const scoreLeaderStocksPbpe = async (leadersPayload) => {
-    const lObj = leadersPayload || payload?.leaders;
-    if (!lObj) return;
-    const tickersSet = new Set();
-    (lObj.top_20 || []).forEach((l) => l?.ticker && tickersSet.add(l.ticker));
-    (lObj.group_leaders || []).forEach((g) => (g.leaders || []).forEach((l) => l?.ticker && tickersSet.add(l.ticker)));
-    const tickers = Array.from(tickersSet).slice(0, 60);
-    if (!tickers.length) return;
+  const renderPbpeBadge = (ticker) => {
+    const pInfo = leaderPbpeMap[ticker];
+    if (!pInfo) {
+      return <span className="brg-muted">{leaderPbpeLoading ? '...' : '—'}</span>;
+    }
+    const pProb = Math.round(Number(pInfo.total_probability || 0));
+    const pReg = pInfo.regime_classification || '';
+    const pCol = pReg === 'ABSORPTION_SQUEEZE' ? '#10b981' : pReg === 'DISTRIBUTION_TRAP' ? '#f43f5e' : '#f59e0b';
+    const pTag = pReg === 'ABSORPTION_SQUEEZE' ? 'SQZ' : pReg === 'DISTRIBUTION_TRAP' ? 'TRAP' : 'NEU';
+    const pSc = pInfo.scores || {};
+    const pTip = `PBPE ${pProb}% (${pReg}) | Pivot $${pInfo.pivot_price} | A:${pSc.pillar_a_structural}/30 B:${pSc.pillar_b_microstructure}/35 C:${pSc.pillar_c_options ?? 'N/A'}/20 D:${pSc.pillar_d_trigger}/15`;
+    return (
+      <span title={pTip} style={{ color: pCol, fontWeight: 800, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+        {pProb}% <span style={{ fontSize: '0.62rem', opacity: 0.9 }}>{pTag}</span>
+      </span>
+    );
+  };
+
+  const scoreTickersPbpe = async (tickers) => {
+    const clean = Array.from(new Set((tickers || []).filter(Boolean))).slice(0, 60);
+    if (!clean.length) return;
     setLeaderPbpeLoading(true);
     try {
       const res = await fetch('/api/pbpe/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tickers, tf: '1D', live_gex: false }),
+        body: JSON.stringify({ tickers: clean, tf: '1D', live_gex: false }),
       });
       if (res.ok) {
         const json = await res.json();
-        if (json?.results) setLeaderPbpeMap(json.results);
+        if (json?.results) {
+          setLeaderPbpeMap((prev) => ({ ...prev, ...json.results }));
+        }
       }
     } catch (_) {
       /* non-fatal */
@@ -129,11 +159,20 @@ export default function RrgSmaDashboard({ onTickerClick }) {
     }
   };
 
+  const scoreLeaderStocksPbpe = async (leadersPayload) => {
+    const lObj = leadersPayload || payload?.leaders;
+    if (!lObj) return;
+    const tickersSet = new Set();
+    (lObj.top_20 || []).forEach((l) => l?.ticker && tickersSet.add(l.ticker));
+    (lObj.group_leaders || []).forEach((g) => (g.leaders || []).forEach((l) => l?.ticker && tickersSet.add(l.ticker)));
+    await scoreTickersPbpe(Array.from(tickersSet));
+  };
+
   useEffect(() => {
-    if (subTab === 'leaders' && payload?.leaders && Object.keys(leaderPbpeMap).length === 0) {
+    if (payload?.leaders && Object.keys(leaderPbpeMap).length === 0) {
       scoreLeaderStocksPbpe(payload.leaders);
     }
-  }, [subTab, payload]);
+  }, [payload]);
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -169,6 +208,50 @@ export default function RrgSmaDashboard({ onTickerClick }) {
   const activeDateIdx = Math.max(0, tailDates.length - 1 - dateIdxOffset);
   const activeDateStr = tailDates[activeDateIdx] || payload?.trade_date || '—';
 
+  const matchesBrgPreset = (g, preset = brgPreset) => {
+    if (!g || preset === 'ALL') return true;
+    if (preset === 'STEALTH') return g.div_state === 'STEALTH_ACCUM';
+    if (preset === 'LEADING') return g.quadrant === 'Leading';
+    if (preset === 'HOLLOW') return g.div_state === 'HOLLOW_RALLY' || Number(g.top_prob || 0) >= 55;
+    if (preset === 'WASHOUT') return Number(g.bot_prob || 0) >= 50 || (g.flags || []).includes('THRUST') || (g.flags || []).includes('BULL_DIV');
+    return true;
+  };
+
+  useEffect(() => {
+    if (!isFullChart) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setIsFullChart(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullChart]);
+
+  useEffect(() => {
+    if (!isPlaying) return undefined;
+    const id = setInterval(() => {
+      setDateIdxOffset((prev) => {
+        if (prev <= 0) {
+          setIsPlaying(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, playSpeedMs);
+    return () => clearInterval(id);
+  }, [isPlaying, playSpeedMs]);
+
+  const togglePlayReplay = () => {
+    if (isPlaying) {
+      setIsPlaying(false);
+      return;
+    }
+    const maxOff = Math.max(1, tailDates.length - 6);
+    if (dateIdxOffset <= 0) {
+      setDateIdxOffset(Math.min(maxOff, 14));
+    }
+    setIsPlaying(true);
+  };
+
   useEffect(() => {
     if (!activeVariant?.ranked?.length) return;
     if (!selectedGroup || !activeVariant.groups[selectedGroup]) {
@@ -197,6 +280,14 @@ export default function RrgSmaDashboard({ onTickerClick }) {
       });
     return () => { active = false; };
   }, [selectedGroup, timeframe, subTab]);
+
+  useEffect(() => {
+    if (!constData?.stocks?.length) return;
+    const missing = constData.stocks.map((s) => s.ticker).filter((tk) => tk && !leaderPbpeMap[tk]);
+    if (missing.length > 0) {
+      scoreTickersPbpe(missing.slice(0, 60));
+    }
+  }, [constData]);
 
   const filteredConstStocks = useMemo(() => {
     if (!constData?.stocks) return [];
@@ -361,6 +452,9 @@ export default function RrgSmaDashboard({ onTickerClick }) {
       const head = pts[pts.length - 1];
       const col = QUAD_COLORS[head.quadrant] || '#94a3b8';
       const isSel = gName === selectedGroup;
+      const inPreset = matchesBrgPreset(g);
+      const dimmed = (!inPreset) || (soloSelected && selectedGroup && !isSel);
+      const baseOpacity = dimmed ? 0.14 : 1.0;
 
       // Tail polyline
       traces.push({
@@ -370,13 +464,45 @@ export default function RrgSmaDashboard({ onTickerClick }) {
         y: ys,
         name: gName,
         showlegend: false,
-        line: { color: col, width: isSel ? 3 : 1.7, shape: 'spline' },
-        marker: { color: col, size: xs.map((_, idx) => (idx === xs.length - 1 ? 0 : 4)), opacity: 0.65 },
+        opacity: baseOpacity,
+        line: { color: col, width: isSel ? 3.2 : 1.7, shape: 'spline' },
+        marker: { color: col, size: xs.map((_, idx) => (idx === xs.length - 1 ? 0 : 4)), opacity: dimmed ? 0.15 : 0.68 },
         hoverinfo: 'skip',
       });
 
-      // Warning halo ring if Top Prob >= 60 or Bot Prob >= 60
-      if (g.top_prob >= 60 || g.bot_prob >= 60) {
+      // Price RS vs Breadth BR divergence vector (dashed from Price (x,y) -> Breadth (x,y))
+      if (showPriceOverlay && dateIdxOffset === 0 && !dimmed && g.price_x != null && g.price_y != null) {
+        const divCol = g.div_state === 'STEALTH_ACCUM' ? '#34d399' : g.div_state === 'HOLLOW_RALLY' ? '#fb7185' : '#94a3b8';
+        traces.push({
+          type: 'scatter',
+          mode: 'lines+markers',
+          x: [g.price_x, head.x],
+          y: [g.price_y, head.y],
+          showlegend: false,
+          opacity: 0.78,
+          line: { color: divCol, width: 1.4, dash: 'dot' },
+          marker: { size: [6, 0], symbol: 'circle-open', color: divCol, line: { width: 1.5, color: divCol } },
+          hovertemplate: `<b>${gName} Price JdK RS</b>: (${g.price_x}, ${g.price_y}) → Breadth (${head.x}, ${head.y})<br>${g.div_label || g.price_quadrant}<extra></extra>`,
+        });
+      }
+
+      // Projected 3-bar Next-Turn Vector
+      if (showVectors && dateIdxOffset === 0 && !dimmed && g.proj_x != null && g.proj_y != null) {
+        traces.push({
+          type: 'scatter',
+          mode: 'lines+markers',
+          x: [head.x, g.proj_x],
+          y: [head.y, g.proj_y],
+          showlegend: false,
+          opacity: isSel ? 0.9 : 0.55,
+          line: { color: col, width: 1.3, dash: 'dash' },
+          marker: { size: [0, 6], symbol: 'triangle-up', color: col },
+          hoverinfo: 'skip',
+        });
+      }
+
+      // Warning halo ring if Top Prob >= 42 or Bot Prob >= 42 (2-tier calibrated warning)
+      if (!dimmed && (g.top_prob >= 55 || g.bot_prob >= 55)) {
         traces.push({
           type: 'scatter',
           mode: 'markers',
@@ -386,7 +512,7 @@ export default function RrgSmaDashboard({ onTickerClick }) {
           marker: {
             size: 20,
             color: 'rgba(0,0,0,0)',
-            line: { color: g.bot_prob >= 60 ? '#00E676' : '#ff3366', width: 2 },
+            line: { color: g.bot_prob >= 55 ? '#00E676' : '#ff3366', width: 2 },
           },
           hoverinfo: 'skip',
         });
@@ -395,25 +521,27 @@ export default function RrgSmaDashboard({ onTickerClick }) {
       // Head marker + label (use concise ETF symbol so 20+ themes never collide)
       traces.push({
         type: 'scatter',
-        mode: 'markers+text',
+        mode: dimmed ? 'markers' : 'markers+text',
         x: [head.x],
         y: [head.y],
-        text: [g.etf || gName],
+        text: dimmed ? undefined : [g.etf || gName],
         textposition: head.y >= 100 ? 'top center' : 'bottom center',
         textfont: { size: isSel ? 11 : 9.5, color: isSel ? '#ffffff' : col, family: 'JetBrains Mono, monospace' },
         customdata: [gName],
         showlegend: false,
+        opacity: baseOpacity,
         marker: {
-          size: isSel ? 13 : 10,
+          size: isSel ? 14 : 10,
           color: col,
           symbol: isSel ? 'diamond' : 'circle',
           line: { color: '#0b111e', width: 1.5 },
         },
         hovertemplate: (
-          `<b>${gName}</b> (${head.quadrant})<br>` +
+          `<b>${gName}</b> (${head.quadrant}) ${g.mtf_badge ? `· ${g.mtf_badge}` : ''}<br>` +
           `BR-Ratio (X): <b>${head.x.toFixed(2)}</b> · BR-Mom (Y): <b>${head.y.toFixed(2)}</b><br>` +
           `>20d ${g.pct_20}% · >50d ${g.pct_50}% · >200d ${g.pct_200}%<br>` +
-          `Top Prob: ${g.top_prob}% · Bot Prob: ${g.bot_prob}%<extra></extra>`
+          `${g.div_label && g.div_label !== '—' ? `${g.div_label} · CapW-EW ${g.capw_ew_spread >= 0 ? '+' : ''}${g.capw_ew_spread}<br>` : ''}` +
+          `${g.crossing_target ? `ETA → ${g.crossing_target} ~${g.crossing_eta_days}d · ` : ''}Top: ${g.top_prob}% · Bot: ${g.bot_prob}%<extra></extra>`
         ),
       });
     });
@@ -429,7 +557,7 @@ export default function RrgSmaDashboard({ onTickerClick }) {
     const layout = {
       paper_bgcolor: '#060910',
       plot_bgcolor: '#090e1a',
-      height: 455,
+      height: isFullChart ? Math.max(520, (typeof window !== 'undefined' ? window.innerHeight - 190 : 620)) : 455,
       margin: { l: 46, r: 18, t: 30, b: 38 },
       title: {
         text: `BRG · ${timeframe.toUpperCase()} · ${scope.toUpperCase()} · ${normMode.slice(0, 3).toUpperCase()} (${activeDateStr})`,
@@ -477,7 +605,7 @@ export default function RrgSmaDashboard({ onTickerClick }) {
     return () => {
       try { window.Plotly.purge(el); } catch (_) { /* noop */ }
     };
-  }, [plotlyReady, subTab, activeVariant, selectedGroup, tailLen, activeDateIdx, timeframe, scope, normMode, activeDateStr]);
+  }, [plotlyReady, subTab, activeVariant, selectedGroup, tailLen, activeDateIdx, dateIdxOffset, timeframe, scope, normMode, activeDateStr, brgPreset, showPriceOverlay, showVectors, soloSelected, isFullChart]);
 
   // =========================================================================
   // PLOTLY 2: GROUP DRILLDOWN SUBPLOT (Price Index + % > MA20/50/200 + Spread)
@@ -636,6 +764,25 @@ export default function RrgSmaDashboard({ onTickerClick }) {
     );
   }
 
+  const handleSendRrgTelegram = async () => {
+    setSendingTg(true);
+    setTgStatusMsg(null);
+    try {
+      const res = await fetch('/api/rrg_sma/send_telegram', { method: 'POST' });
+      const d = await res.json();
+      if (res.ok && d.status === 'success') {
+        setTgStatusMsg(`Sent (${d.actionable_count} actionable)`);
+      } else {
+        setTgStatusMsg(d.error || 'Send failed');
+      }
+    } catch (_) {
+      setTgStatusMsg('Network error');
+    } finally {
+      setSendingTg(false);
+      setTimeout(() => setTgStatusMsg(null), 5000);
+    }
+  };
+
   const leadersObj = payload.leaders || { top_20: [], group_leaders: [], qualifying_groups: [] };
   const warningGroups = new Set((leadersObj.qualifying_groups || []).filter((g) => g.top_warning).map((g) => g.group));
   const filteredTop20 = excludeHighTopProb
@@ -668,7 +815,20 @@ export default function RrgSmaDashboard({ onTickerClick }) {
           </div>
 
           <div className="brg-cmd-right">
+            {payload.live_intraday?.active && (
+              <span className="brg-live-pill" title={`Live intraday overlay active (${payload.live_intraday.updated_count} tickers · ${payload.live_intraday.session})`}>
+                <span className="brg-live-dot" /> LIVE {payload.live_intraday.session}
+              </span>
+            )}
             <span className="brg-date-pill">DATE {payload.trade_date} · {audit.live_parquet?.eligible_latest || 0} US Common</span>
+            <button
+              type="button"
+              onClick={() => setShowInfoGuide((v) => !v)}
+              className={`brg-btn ${showInfoGuide ? 'active cyan' : ''}`}
+              title="Open RRG_SMA (BRG) Institutional Guide"
+            >
+              <Info size={11} /> Info Guide
+            </button>
             <a
               href={`/api/rrg_sma/export.csv?variant=${encodeURIComponent(variantKey)}`}
               className="brg-btn"
@@ -681,6 +841,17 @@ export default function RrgSmaDashboard({ onTickerClick }) {
             </button>
           </div>
         </div>
+
+        {showInfoGuide && (
+          <div style={{ marginTop: 4 }}>
+            <TerminalInfoGuide
+              title="RRG_SMA (Breadth Rotation Graph) Institutional Guide"
+              accentColor="#38bdf8"
+              tabs={RRG_SMA_GUIDE_TABS}
+              onClose={() => setShowInfoGuide(false)}
+            />
+          </div>
+        )}
 
         {subTab === 'brg' && (
           <div className="brg-cmd-row secondary">
@@ -753,25 +924,299 @@ export default function RrgSmaDashboard({ onTickerClick }) {
         </div>
       </div>
 
+      {/* EXECUTIVE ROTATION DESK (Top Rotating-IN, Rotating-OUT, Pair Trades & Best 5 Stocks) */}
+      {subTab === 'brg' && payload.rotation_desk && (
+        <div className="brg-desk" data-testid="brg-rotation-desk">
+          <div className="brg-desk-top">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className={`brg-div-pill ${payload.rotation_desk.regime_tone === 'bull' ? 'stealth' : payload.rotation_desk.regime_tone === 'bear' ? 'hollow' : 'broad'}`}>
+                REGIME: {payload.rotation_desk.regime_label}
+              </span>
+              <span style={{ fontSize: '9.5px', color: '#cbd5e1', fontWeight: 700 }}>
+                {payload.rotation_desk.regime_summary}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDesk((v) => !v)}
+              className="brg-btn"
+              style={{ fontSize: '8.5px' }}
+            >
+              {showDesk ? 'Hide Rotation Desk' : 'Show Rotation Desk'}
+            </button>
+          </div>
+
+          {showDesk && (
+            <div className="brg-desk-grid">
+              {/* 1. Top 3 Rotating-IN */}
+              <div className="brg-desk-card">
+                <div className="brg-desk-card-head">
+                  <span style={{ color: '#10b981' }}>🚀 ROTATING-IN</span>
+                  <span className="brg-muted">NE Clockwise</span>
+                </div>
+                {(payload.rotation_desk.top_rotating_in || []).map((g) => (
+                  <button
+                    key={`in-${g.group}`}
+                    type="button"
+                    className="brg-desk-item"
+                    onClick={() => setSelectedGroup(g.group)}
+                  >
+                    <div className="brg-desk-row">
+                      <strong>{String(g.group || '').startsWith(g.etf) ? g.group : `${g.etf} · ${g.group}`}</strong>
+                      <span style={{ color: QUAD_COLORS[g.quadrant], fontWeight: 800 }}>{g.quadrant}</span>
+                    </div>
+                    <div className="brg-desk-sub">
+                      <span>&gt;50d {g.pct_50}%</span>
+                      {g.mtf_badge && <span className="brg-mtf-pill bull">{g.mtf_badge}</span>}
+                      {g.div_label && g.div_label !== '—' && <span className="brg-div-pill stealth">{g.div_label}</span>}
+                      {g.crossing_target && <span style={{ color: '#38bdf8' }}>→ {g.crossing_target} ~{g.crossing_eta_days}d</span>}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {/* 2. Top 3 Rotating-OUT / Hollow Warnings */}
+              <div className="brg-desk-card">
+                <div className="brg-desk-card-head">
+                  <span style={{ color: '#f87171' }}>⚠️ ROTATING-OUT / HOLLOW RISK</span>
+                  <span className="brg-muted">Decelerating</span>
+                </div>
+                {(payload.rotation_desk.top_rotating_out || []).map((g) => (
+                  <button
+                    key={`out-${g.group}`}
+                    type="button"
+                    className="brg-desk-item"
+                    onClick={() => setSelectedGroup(g.group)}
+                  >
+                    <div className="brg-desk-row">
+                      <strong>{String(g.group || '').startsWith(g.etf) ? g.group : `${g.etf} · ${g.group}`}</strong>
+                      <span style={{ color: '#f87171', fontWeight: 800 }}>Top {g.top_prob}%</span>
+                    </div>
+                    <div className="brg-desk-sub">
+                      <span>{g.quadrant} · &gt;50d {g.pct_50}%</span>
+                      {g.div_label && g.div_label !== '—' && <span className="brg-div-pill hollow">{g.div_label}</span>}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {/* 3. Sector Pair-Trade Ideas */}
+              <div className="brg-desk-card">
+                <div className="brg-desk-card-head">
+                  <span style={{ color: '#38bdf8' }}>⚖️ RELATIVE PAIR TRADES</span>
+                  <span className="brg-muted">Long / Short ETF</span>
+                </div>
+                {(payload.rotation_desk.pair_trades || []).length > 0 ? (
+                  payload.rotation_desk.pair_trades.map((pt, pIdx) => (
+                    <button
+                      key={`pair-${pIdx}`}
+                      type="button"
+                      className="brg-desk-item"
+                      onClick={() => setSelectedGroup(pt.long_group)}
+                      title={pt.thesis}
+                    >
+                      <div className="brg-desk-row">
+                        <span>
+                          <strong style={{ color: '#10b981' }}>L {pt.long_etf}</strong> / <strong style={{ color: '#f87171' }}>S {pt.short_etf}</strong>
+                        </span>
+                        <span style={{ color: '#38bdf8' }}>ΔX +{pt.x_spread}</span>
+                      </div>
+                      <div className="brg-desk-sub">
+                        <span>{pt.thesis}</span>
+                      </div>
+                    </button>
+                  ))
+                ) : (
+                  <span className="brg-muted">Awaiting clear Long/Short spread dispersion.</span>
+                )}
+              </div>
+
+              {/* 4. Best 5 Actionable Rotation Stocks */}
+              <div className="brg-desk-card">
+                <div className="brg-desk-card-head">
+                  <span style={{ color: '#fbbf24' }}>⭐ BEST 5 ROTATION STOCKS</span>
+                  <span className="brg-muted">ATR Guard + Confluence</span>
+                </div>
+                {(payload.rotation_desk.best_5_stocks || []).map((st) => {
+                  const tp = st.trade_plan || {};
+                  const pInfo = leaderPbpeMap[st.ticker];
+                  return (
+                    <button
+                      key={`b5-${st.ticker}`}
+                      type="button"
+                      className="brg-desk-item"
+                      onClick={() => onTickerClick && onTickerClick(st.ticker)}
+                      title={tp.note ? `${tp.note} | Entry $${tp.entry} Stop $${tp.stop} T1 $${tp.target_1} (${tp.rr_ratio}R)` : ''}
+                    >
+                      <div className="brg-desk-row">
+                        <span>
+                          <strong style={{ color: '#38bdf8' }}>{st.ticker}</strong>{' '}
+                          <span style={{ color: '#94a3b8' }}>({st.group})</span>
+                        </span>
+                        <span style={{ color: '#10b981', fontWeight: 800 }}>
+                          {st.leader_score} · ${st.price}
+                          {st.ret_1d_pct !== undefined && (
+                            <span style={{ color: st.ret_1d_pct >= 0 ? '#34d399' : '#f87171', marginLeft: '4px', fontSize: '0.68rem' }}>
+                              ({st.ret_1d_pct >= 0 ? '+' : ''}{Number(st.ret_1d_pct).toFixed(1)}% 1D)
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="brg-desk-sub">
+                        {st.fresh_tag && (
+                          <span className="brg-conf-chip bull" style={{ fontWeight: 800 }}>{st.fresh_tag}</span>
+                        )}
+                        {st.ret_5d_pct !== undefined && (
+                          <span style={{ color: st.ret_5d_pct >= 0 ? '#6ee7b7' : '#fca5a5', fontFamily: 'monospace', fontSize: '0.64rem' }}>
+                            5D {st.ret_5d_pct >= 0 ? '+' : ''}{Number(st.ret_5d_pct).toFixed(1)}%
+                          </span>
+                        )}
+                        {st.ext_flag && (
+                          <span className={`brg-ext ${String(st.ext_flag).toLowerCase()}`}>{st.ext_flag}</span>
+                        )}
+                        {pInfo && (
+                          <span className="brg-conf-chip bull" title={`PBPE Breakout Probability (${pInfo.regime_classification || ''})`}>
+                            PBPE {Math.round(Number(pInfo.total_probability || 0))}%
+                          </span>
+                        )}
+                        {st.ext_guard && (
+                          <span className={`brg-conf-chip ${st.ext_guard === 'EXTENDED' ? 'bear' : 'bull'}`}>
+                            {st.atr_ext_20}xATR ({st.ext_guard})
+                          </span>
+                        )}
+                        {tp.entry && (
+                          <span style={{ color: '#cbd5e1' }}>
+                            E${tp.entry}/S${tp.stop}/T1${tp.target_1}
+                          </span>
+                        )}
+                        {(st.confluence_badges || []).slice(0, 2).map((b, bi) => (
+                          <span key={bi} className={`brg-conf-chip ${b.tone}`} title={b.title}>{b.tag}</span>
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* SUB-VIEW 1: BRG PLOT + DRILLDOWN + ANALOGS + RANKED TABLE */}
       {subTab === 'brg' && (
         <>
+          {isFullChart && <div className="brg-fullscreen-backdrop" onClick={() => setIsFullChart(false)} />}
           <div className="brg-main-grid">
-            <div className="brg-card brg-plot-box">
+            <div className={isFullChart ? 'brg-fullscreen-wrap' : 'brg-card brg-plot-box'}>
+              {/* Smart Presets, Overlay Toggles, Quadrant Counters & Fullscreen */}
+              <div className="brg-overlay-bar" data-testid="brg-preset-bar">
+                <div className="brg-pill-group">
+                  {[
+                    { id: 'ALL', lbl: 'All' },
+                    { id: 'STEALTH', lbl: '🔥 Stealth Accum' },
+                    { id: 'LEADING', lbl: '🚀 Fresh Leading' },
+                    { id: 'HOLLOW', lbl: '⚠️ Hollow Rally' },
+                    { id: 'WASHOUT', lbl: '🩸 Washout Bot' },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      data-testid={`brg-preset-${p.id}`}
+                      onClick={() => setBrgPreset(p.id)}
+                      className={`brg-btn ${brgPreset === p.id ? 'active cyan' : ''}`}
+                    >
+                      {p.lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="brg-pill-group">
+                  <button
+                    type="button"
+                    data-testid="brg-toggle-price-overlay"
+                    onClick={() => setShowPriceOverlay((v) => !v)}
+                    className={`brg-btn ${showPriceOverlay ? 'active emerald' : ''}`}
+                    title="Overlay Price JdK RS-Ratio vs Breadth BR-Ratio divergence vectors"
+                  >
+                    📈 Price vs Breadth
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="brg-toggle-vectors"
+                    onClick={() => setShowVectors((v) => !v)}
+                    className={`brg-btn ${showVectors ? 'active' : ''}`}
+                    title="Project 3-bar Velocity x Heading forecast arrows"
+                  >
+                    <Compass size={11} /> Next-Turn
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="brg-toggle-solo"
+                    onClick={() => setSoloSelected((v) => !v)}
+                    className={`brg-btn ${soloSelected ? 'active amber' : ''}`}
+                    title="Highlight only the selected group and dim others"
+                  >
+                    🎯 Solo Focus
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="brg-toggle-fullchart"
+                    onClick={() => setIsFullChart((v) => !v)}
+                    className={`brg-btn ${isFullChart ? 'active cyan' : ''}`}
+                    title="Expand Breadth Rotation Graph to full viewport (Esc to exit)"
+                  >
+                    {isFullChart ? <><Minimize2 size={11} /> Exit</> : <><Maximize2 size={11} /> Full</>}
+                  </button>
+                </div>
+
+                <div className="brg-quad-chips">
+                  {(() => {
+                    const rk = activeVariant?.ranked || [];
+                    const qc = { Leading: 0, Improving: 0, Weakening: 0, Lagging: 0 };
+                    rk.forEach((r) => { if (qc[r.quadrant] != null) qc[r.quadrant] += 1; });
+                    return Object.entries(qc).map(([qn, cnt]) => (
+                      <span key={qn} className="brg-qchip" style={{ color: QUAD_COLORS[qn] }}>
+                        {qn.slice(0, 4)} {cnt}
+                      </span>
+                    ));
+                  })()}
+                </div>
+              </div>
+
               <div ref={brgPlotRef} className="brg-plotly-host" />
-              {/* DATE SCRUBBER SLIDER */}
+              {/* DATE SCRUBBER SLIDER + PLAY/PAUSE ROTATION ANIMATION */}
               <div className="brg-slider-row">
-                <span className="brg-lbl">HISTORY SCRUB ({activeDateStr})</span>
+                <button
+                  type="button"
+                  data-testid="brg-play-replay"
+                  onClick={togglePlayReplay}
+                  className={`brg-btn ${isPlaying ? 'active amber' : 'active emerald'}`}
+                  title="Animate historical breadth rotation trails chronologically"
+                >
+                  {isPlaying ? <><Pause size={11} /> Pause</> : <><Play size={11} /> Play</>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlaySpeedMs((ms) => (ms === 450 ? 220 : 450))}
+                  className="brg-btn"
+                  title="Toggle playback speed (1x / 2x)"
+                >
+                  {playSpeedMs < 350 ? '2x' : '1x'}
+                </button>
+                <span className="brg-lbl">SCRUB ({activeDateStr})</span>
                 <input
                   type="range"
                   min={Math.min(5, Math.max(0, tailDates.length - 1))}
                   max={Math.max(0, tailDates.length - 1)}
                   value={activeDateIdx}
-                  onChange={(e) => setDateIdxOffset(Math.max(0, tailDates.length - 1 - Number(e.target.value)))}
+                  onChange={(e) => {
+                    setIsPlaying(false);
+                    setDateIdxOffset(Math.max(0, tailDates.length - 1 - Number(e.target.value)));
+                  }}
                   className="brg-range"
                   title="Drag left = earlier session, right = latest"
                 />
-                <button type="button" onClick={() => setDateIdxOffset(0)} className="brg-btn">Latest</button>
+                <button type="button" onClick={() => { setIsPlaying(false); setDateIdxOffset(0); }} className="brg-btn">Latest</button>
               </div>
             </div>
 
@@ -921,6 +1366,8 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                       <tr>
                         <th>Ticker</th>
                         <th>Quad</th>
+                        <th>PBPE</th>
+                        <th>Ext</th>
                         <th>X</th>
                         <th>Y</th>
                         <th>Price</th>
@@ -928,6 +1375,8 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                         <th>Slope50</th>
                         <th>30D</th>
                         <th>Stack</th>
+                        <th>ATR Ext</th>
+                        <th>Confluence</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -935,6 +1384,12 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                         <tr key={s.ticker} onClick={() => onTickerClick && onTickerClick(s.ticker)} className="clickable-row">
                           <td title={s.company}><strong style={{ color: '#38bdf8' }}>{s.ticker}</strong></td>
                           <td><span className="brg-q-pill" style={{ color: QUAD_COLORS[s.quadrant], borderColor: `${QUAD_COLORS[s.quadrant]}55` }}>{s.quadrant.slice(0, 4)}</span></td>
+                          <td>{renderPbpeBadge(s.ticker)}</td>
+                          <td>
+                            {s.ext_flag ? (
+                              <span className={`brg-ext ${String(s.ext_flag).toLowerCase()}`}>{s.ext_flag}</span>
+                            ) : '—'}
+                          </td>
                           <td>{s.x.toFixed(1)}</td>
                           <td>{s.y.toFixed(1)}</td>
                           <td>${s.price}</td>
@@ -942,6 +1397,21 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                           <td style={{ color: s.slope_50 >= 0 ? '#10b981' : '#f43f5e' }}>{s.slope_50 >= 0 ? '+' : ''}{s.slope_50}%</td>
                           <td style={{ color: s.ret_30d >= 0 ? '#10b981' : '#f43f5e' }}>{s.ret_30d >= 0 ? '+' : ''}{s.ret_30d}%</td>
                           <td>{s.ma_aligned ? <span style={{ color: '#10b981', fontWeight: 900 }}>✓</span> : '—'}</td>
+                          <td>
+                            {s.ext_guard ? (
+                              <span className={`brg-conf-chip ${s.ext_guard === 'EXTENDED' ? 'bear' : 'bull'}`}>
+                                {s.atr_ext_20}x
+                              </span>
+                            ) : '—'}
+                          </td>
+                          <td>
+                            <div style={{ display: 'inline-flex', gap: 3, flexWrap: 'nowrap' }}>
+                              {(s.confluence_badges || []).slice(0, 3).map((b, bi) => (
+                                <span key={bi} className={`brg-conf-chip ${b.tone}`} title={b.title}>{b.tag}</span>
+                              ))}
+                              {(!s.confluence_badges || s.confluence_badges.length === 0) && <span className="brg-muted">—</span>}
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -969,13 +1439,23 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                   <th>%&gt;200d</th>
                   <th>Spread (20-200)</th>
                   <th>Slope50</th>
+                  <th>D×W MTF</th>
+                  <th>Divergence / CapW-EW</th>
+                  <th>Crossing ETA</th>
                   <th>Top%</th>
                   <th>Bot%</th>
                   <th>Signals / Flags</th>
                 </tr>
               </thead>
               <tbody>
-                {(activeVariant?.ranked || []).map((r) => (
+                {(activeVariant?.ranked || []).filter((r) => matchesBrgPreset(r)).map((r) => {
+                  const mtfCls = r.mtf_alignment === 'ALIGNED_BULL' || r.mtf_alignment === 'PULLBACK_UPTREND' || r.mtf_alignment === 'EMERGING_SYNC'
+                    ? 'bull'
+                    : r.mtf_alignment === 'ALIGNED_BEAR'
+                    ? 'bear'
+                    : 'warn';
+                  const divCls = r.div_state === 'STEALTH_ACCUM' ? 'stealth' : r.div_state === 'HOLLOW_RALLY' ? 'hollow' : 'broad';
+                  return (
                   <tr
                     key={r.group}
                     onClick={() => setSelectedGroup(r.group)}
@@ -994,11 +1474,30 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                     <td>{r.pct_200}%</td>
                     <td style={{ color: r.breadth_spread >= 0 ? '#10b981' : '#f43f5e' }}>{r.breadth_spread >= 0 ? '+' : ''}{r.breadth_spread}%</td>
                     <td style={{ color: r.med_slope_50 >= 0 ? '#10b981' : '#f43f5e' }}>{r.med_slope_50 >= 0 ? '+' : ''}{r.med_slope_50}%</td>
-                    <td style={{ color: r.top_prob >= 60 ? '#ff3366' : '#cbd5e1' }}>{r.top_prob}%</td>
-                    <td style={{ color: r.bot_prob >= 60 ? '#00E676' : '#cbd5e1' }}>{r.bot_prob}%</td>
+                    <td>
+                      {r.mtf_badge ? <span className={`brg-mtf-pill ${mtfCls}`}>{r.mtf_badge}</span> : '—'}
+                    </td>
+                    <td>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {r.div_label && r.div_label !== '—' && (
+                          <span className={`brg-div-pill ${divCls}`}>{r.div_label}</span>
+                        )}
+                        {r.capw_ew_spread != null && (
+                          <span className="brg-muted" title={`CapW X=${r.capw_x} vs EW Spread`}>
+                            {r.capw_ew_spread >= 0 ? '+' : ''}{r.capw_ew_spread}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td style={{ color: r.crossing_target === 'Leading' ? '#10b981' : '#94a3b8' }}>
+                      {r.crossing_target ? `→ ${r.crossing_target} ~${r.crossing_eta_days}d` : '—'}
+                    </td>
+                    <td style={{ color: r.top_prob >= 60 ? '#ff3366' : r.top_prob >= 42 ? '#fbbf24' : '#cbd5e1' }}>{r.top_prob}%</td>
+                    <td style={{ color: r.bot_prob >= 60 ? '#00E676' : r.bot_prob >= 42 ? '#38bdf8' : '#cbd5e1' }}>{r.bot_prob}%</td>
                     <td className="brg-flags-cell">{(r.flags || []).join(', ') || '—'}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1006,8 +1505,158 @@ export default function RrgSmaDashboard({ onTickerClick }) {
       )}
 
       {/* SUB-VIEW 2: SECTION 16 LEADER STOCKS FROM LEADING / EMERGING GROUPS */}
-      {subTab === 'leaders' && (
+      {subTab === 'leaders' && (() => {
+        const ft = leadersObj.focus_triage || {};
+        const ftAction = ft.actionable || [];
+        const ftWait = ft.wait_pullback || [];
+        const ftWatch = ft.watch_only || [];
+        const hasTriage = ftAction.length + ftWait.length + ftWatch.length > 0;
+        return (
         <div className="brg-leaders-wrap">
+          {hasTriage && (
+            <div className="brg-triage-deck" data-testid="brg-auto-triage-deck">
+              <div className="brg-triage-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 800, fontSize: '10.5px', color: '#f8fafc', letterSpacing: '0.03em' }}>
+                    🎯 AUTOMATED 4-FILTER LEADER FOCUS TRIAGE
+                  </span>
+                  <span className="brg-conf-chip bull" style={{ fontSize: '8.5px' }}>
+                    Daily EOD Auto-Sync
+                  </span>
+                  <span className="brg-muted" style={{ fontSize: '8.5px' }}>
+                    ATR ≤ 2.0x · U/D ≥ 1.2x or Bull Confluence · No FP:Bear · Green Tape
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {tgStatusMsg && (
+                    <span className="brg-conf-chip bull" style={{ fontSize: '8.5px' }}>{tgStatusMsg}</span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="brg-send-tg-btn"
+                    onClick={handleSendRrgTelegram}
+                    disabled={sendingTg}
+                    className="brg-btn active cyan"
+                  >
+                    {sendingTg ? 'Sending...' : '✈️ Send Summary to Telegram'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="brg-triage-grid">
+                {/* 1. Actionable Now */}
+                <div className={`brg-triage-col action ${triageFilter === 'ACTIONABLE' ? 'selected' : ''}`}>
+                  <button
+                    type="button"
+                    className="brg-triage-col-head"
+                    onClick={() => setTriageFilter((v) => (v === 'ACTIONABLE' ? 'ALL' : 'ACTIONABLE'))}
+                  >
+                    <span style={{ color: '#34d399' }}>🟢 Actionable Now ({ftAction.length})</span>
+                    <span className="brg-muted">{triageFilter === 'ACTIONABLE' ? 'Showing ✓' : 'Filter'}</span>
+                  </button>
+                  <div className="brg-triage-list">
+                    {ftAction.slice(0, 6).map((s) => {
+                      const tp = s.trade_plan || {};
+                      return (
+                        <button
+                          key={`ta-${s.ticker}`}
+                          type="button"
+                          className="brg-triage-row"
+                          onClick={() => onTickerClick && onTickerClick(s.ticker)}
+                        >
+                          <div className="brg-triage-row-top">
+                            <span>
+                              <strong style={{ color: '#38bdf8' }}>{s.ticker}</strong>{' '}
+                              <span style={{ color: '#94a3b8' }}>${s.price}</span>
+                            </span>
+                            <span style={{ fontFamily: 'monospace', fontSize: '8.5px', color: Number(s.ret_1d_pct ?? 0) >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
+                              {Number(s.ret_1d_pct ?? 0) >= 0 ? '+' : ''}{Number(s.ret_1d_pct ?? 0).toFixed(1)}% / {Number(s.ret_5d_pct ?? 0) >= 0 ? '+' : ''}{Number(s.ret_5d_pct ?? 0).toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="brg-triage-row-sub">
+                            <span style={{ color: '#6ee7b7' }}>{s.ext_guard} {s.atr_ext_20}x · U/D {s.ud_vol_ratio}x</span>
+                            {tp.entry && <span className="brg-muted">E${tp.entry}/S${tp.stop}/T1${tp.target_1}</span>}
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {ftAction.length === 0 && <span className="brg-muted" style={{ fontSize: '9px' }}>No names clear all 4 filters today.</span>}
+                  </div>
+                </div>
+
+                {/* 2. Wait for Pullback */}
+                <div className={`brg-triage-col pullback ${triageFilter === 'WAIT_PULLBACK' ? 'selected' : ''}`}>
+                  <button
+                    type="button"
+                    className="brg-triage-col-head"
+                    onClick={() => setTriageFilter((v) => (v === 'WAIT_PULLBACK' ? 'ALL' : 'WAIT_PULLBACK'))}
+                  >
+                    <span style={{ color: '#fbbf24' }}>🟡 Wait for Pullback ({ftWait.length})</span>
+                    <span className="brg-muted">{triageFilter === 'WAIT_PULLBACK' ? 'Showing ✓' : 'Filter'}</span>
+                  </button>
+                  <div className="brg-triage-list">
+                    {ftWait.slice(0, 6).map((s) => (
+                      <button
+                        key={`tw-${s.ticker}`}
+                        type="button"
+                        className="brg-triage-row"
+                        onClick={() => onTickerClick && onTickerClick(s.ticker)}
+                      >
+                        <div className="brg-triage-row-top">
+                          <span>
+                            <strong style={{ color: '#fcd34d' }}>{s.ticker}</strong>{' '}
+                            {s.fresh_tag && <span className="brg-conf-chip bull" style={{ fontSize: '7.5px' }}>{s.fresh_tag}</span>}
+                          </span>
+                          <span style={{ fontFamily: 'monospace', fontSize: '8.5px', color: '#fde68a', fontWeight: 700 }}>
+                            {Number(s.ret_1d_pct ?? 0) >= 0 ? '+' : ''}{Number(s.ret_1d_pct ?? 0).toFixed(1)}% / {Number(s.ret_5d_pct ?? 0) >= 0 ? '+' : ''}{Number(s.ret_5d_pct ?? 0).toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="brg-triage-row-sub">
+                          <span style={{ color: '#fda4af' }}>{s.atr_ext_20}x ATR stretched</span>
+                          <span className="brg-muted">Reset ~${s.pullback_target}</span>
+                        </div>
+                      </button>
+                    ))}
+                    {ftWait.length === 0 && <span className="brg-muted" style={{ fontSize: '9px' }}>No extended momentum names right now.</span>}
+                  </div>
+                </div>
+
+                {/* 3. Watch Only */}
+                <div className={`brg-triage-col watch ${triageFilter === 'WATCH_ONLY' ? 'selected' : ''}`}>
+                  <button
+                    type="button"
+                    className="brg-triage-col-head"
+                    onClick={() => setTriageFilter((v) => (v === 'WATCH_ONLY' ? 'ALL' : 'WATCH_ONLY'))}
+                  >
+                    <span style={{ color: '#cbd5e1' }}>⚪ Watch Only ({ftWatch.length})</span>
+                    <span className="brg-muted">{triageFilter === 'WATCH_ONLY' ? 'Showing ✓' : 'Filter'}</span>
+                  </button>
+                  <div className="brg-triage-list">
+                    {ftWatch.slice(0, 6).map((s) => (
+                      <button
+                        key={`to-${s.ticker}`}
+                        type="button"
+                        className="brg-triage-row"
+                        onClick={() => onTickerClick && onTickerClick(s.ticker)}
+                      >
+                        <div className="brg-triage-row-top">
+                          <strong style={{ color: '#cbd5e1' }}>{s.ticker}</strong>
+                          <span style={{ fontFamily: 'monospace', fontSize: '8.5px', color: Number(s.ret_1d_pct ?? 0) >= 0 ? '#94a3b8' : '#f87171' }}>
+                            {Number(s.ret_1d_pct ?? 0) >= 0 ? '+' : ''}{Number(s.ret_1d_pct ?? 0).toFixed(1)}% / {Number(s.ret_5d_pct ?? 0) >= 0 ? '+' : ''}{Number(s.ret_5d_pct ?? 0).toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="brg-triage-row-sub">
+                          <span className="brg-muted">{s.triage_reason}</span>
+                        </div>
+                      </button>
+                    ))}
+                    {ftWatch.length === 0 && <span className="brg-muted" style={{ fontSize: '9px' }}>All leaders clear caution flags.</span>}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="brg-cmdbar" style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap' }}>
             <div className="brg-pill-group">
               <button type="button" onClick={() => setLeaderView('top20')} className={`brg-btn ${leaderView === 'top20' ? 'active cyan' : ''}`}>
@@ -1018,6 +1667,26 @@ export default function RrgSmaDashboard({ onTickerClick }) {
               </button>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {hasTriage && (
+                <div className="brg-pill-group" data-testid="brg-triage-filter-bar">
+                  {[
+                    { id: 'ALL', lbl: 'All' },
+                    { id: 'ACTIONABLE', lbl: `🟢 Actionable (${ftAction.length})` },
+                    { id: 'WAIT_PULLBACK', lbl: `🟡 Pullback (${ftWait.length})` },
+                    { id: 'WATCH_ONLY', lbl: `⚪ Watch (${ftWatch.length})` },
+                  ].map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      data-testid={`brg-triage-btn-${b.id.toLowerCase()}`}
+                      onClick={() => setTriageFilter(b.id)}
+                      className={`brg-btn ${triageFilter === b.id ? (b.id === 'ACTIONABLE' ? 'active emerald' : b.id === 'WAIT_PULLBACK' ? 'active amber' : 'active cyan') : ''}`}
+                    >
+                      {b.lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setOnlyPbpeHigh((v) => !v)}
@@ -1053,14 +1722,17 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                   <th>Group (Quad · X/Y)</th>
                   <th>Score</th>
                   <th>PBPE</th>
+                  <th>Ext</th>
                   <th>Rk</th>
                   <th>Price</th>
+                  <th>1D / 5D · Fresh</th>
                   <th>30D Spark</th>
                   <th>%&gt;20/50/200</th>
                   <th>Slope 50/200 (Acc)</th>
                   <th>RS 3/6/12M vs BM</th>
                   <th>52W Hi</th>
-                  <th>Ext</th>
+                  <th>ATR / Plan</th>
+                  <th>Confluence</th>
                   <th>U/D Vol</th>
                   <th>Cap ($B)</th>
                   <th>Notes</th>
@@ -1072,21 +1744,12 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                   : (leadersObj.group_leaders || []).flatMap((g) => (excludeHighTopProb && g.top_warning ? [] : g.leaders || []))
                 )
                   .filter((l) => {
+                    if (triageFilter !== 'ALL' && l.triage_bucket !== triageFilter) return false;
                     if (!onlyPbpeHigh) return true;
                     const p = leaderPbpeMap[l.ticker];
                     return p && Number(p.total_probability || 0) >= 65;
                   })
-                  .map((l, idx) => {
-                    const pInfo = leaderPbpeMap[l.ticker];
-                    const pProb = pInfo ? Math.round(Number(pInfo.total_probability || 0)) : null;
-                    const pReg = pInfo?.regime_classification || '';
-                    const pCol = pReg === 'ABSORPTION_SQUEEZE' ? '#10b981' : pReg === 'DISTRIBUTION_TRAP' ? '#f43f5e' : '#f59e0b';
-                    const pTag = pReg === 'ABSORPTION_SQUEEZE' ? 'SQZ' : pReg === 'DISTRIBUTION_TRAP' ? 'TRAP' : 'NEU';
-                    const pSc = pInfo?.scores || {};
-                    const pTip = pInfo
-                      ? `PBPE ${pProb}% (${pReg}) | Pivot $${pInfo.pivot_price} | A:${pSc.pillar_a_structural}/30 B:${pSc.pillar_b_microstructure}/35 C:${pSc.pillar_c_options ?? 'N/A'}/20 D:${pSc.pillar_d_trigger}/15`
-                      : 'PBPE pending';
-                    return (
+                  .map((l, idx) => (
                   <tr key={`${l.group}-${l.ticker}-${idx}`} onClick={() => onTickerClick && onTickerClick(l.ticker)} className="clickable-row">
                     <td><strong style={{ color: '#38bdf8' }}>{l.ticker}</strong></td>
                     <td className="brg-company-cell" title={l.company}>{l.company}</td>
@@ -1097,17 +1760,26 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                       </span>
                     </td>
                     <td><span className="brg-score-pill">{l.leader_score}</span></td>
-                    <td title={pTip} style={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-                      {pProb !== null ? (
-                        <span style={{ color: pCol, fontWeight: 800 }}>
-                          {pProb}% <span style={{ fontSize: '0.62rem', opacity: 0.9 }}>{pTag}</span>
-                        </span>
-                      ) : (
-                        <span className="brg-muted">{leaderPbpeLoading ? '...' : '—'}</span>
-                      )}
-                    </td>
+                    <td>{renderPbpeBadge(l.ticker)}</td>
+                    <td><span className={`brg-ext ${String(l.ext_flag).toLowerCase()}`}>{l.ext_flag}</span></td>
                     <td>#{l.rank_in_group}</td>
                     <td>${l.price}</td>
+                    <td style={{ fontFamily: 'monospace', fontSize: '9.5px', whiteSpace: 'nowrap' }}>
+                      <div>
+                        <span style={{ color: Number(l.ret_1d_pct ?? 0) >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
+                          {l.ret_1d_pct != null ? `${Number(l.ret_1d_pct) >= 0 ? '+' : ''}${Number(l.ret_1d_pct).toFixed(1)}%` : '—'}
+                        </span>
+                        <span className="brg-muted"> / </span>
+                        <span style={{ color: Number(l.ret_5d_pct ?? 0) >= 0 ? '#6ee7b7' : '#fca5a5' }}>
+                          {l.ret_5d_pct != null ? `${Number(l.ret_5d_pct) >= 0 ? '+' : ''}${Number(l.ret_5d_pct).toFixed(1)}%` : '—'}
+                        </span>
+                      </div>
+                      {l.fresh_tag && (
+                        <span className="brg-conf-chip bull" style={{ fontSize: '8px', marginTop: '2px', display: 'inline-block' }}>
+                          {l.fresh_tag}
+                        </span>
+                      )}
+                    </td>
                     <td><SparklineSvg values={l.sparkline} color={l.rs_3m_bm >= 0 ? '#10b981' : '#38bdf8'} /></td>
                     <td>+{l.pct_above_20} / +{l.pct_above_50} / +{l.pct_above_200}%</td>
                     <td>{l.slope_50}% / {l.slope_200}% ({l.accel_50 >= 0 ? '+' : ''}{l.accel_50})</td>
@@ -1115,18 +1787,29 @@ export default function RrgSmaDashboard({ onTickerClick }) {
                       {l.rs_3m_bm >= 0 ? '+' : ''}{l.rs_3m_bm} / {l.rs_6m_bm >= 0 ? '+' : ''}{l.rs_6m_bm} / {l.rs_12m_bm >= 0 ? '+' : ''}{l.rs_12m_bm}%
                     </td>
                     <td>{l.pct_from_52w_high}%</td>
-                    <td><span className={`brg-ext ${String(l.ext_flag).toLowerCase()}`}>{l.ext_flag}</span></td>
+                    <td style={{ fontFamily: 'monospace', fontSize: '8.5px', color: '#cbd5e1', whiteSpace: 'nowrap' }} title={l.trade_plan?.note || ''}>
+                      {l.atr_ext_20 != null && <span className="brg-muted">{l.atr_ext_20}ATR · </span>}
+                      {l.trade_plan?.entry ? `E$${l.trade_plan.entry}/S$${l.trade_plan.stop}/T1$${l.trade_plan.target_1}` : '—'}
+                    </td>
+                    <td>
+                      <div style={{ display: 'inline-flex', gap: 3, flexWrap: 'nowrap' }}>
+                        {(l.confluence_badges || []).slice(0, 3).map((b, bi) => (
+                          <span key={bi} className={`brg-conf-chip ${b.tone}`} title={b.title}>{b.tag}</span>
+                        ))}
+                        {(!l.confluence_badges || l.confluence_badges.length === 0) && <span className="brg-muted">—</span>}
+                      </div>
+                    </td>
                     <td>{l.ud_vol_ratio}x</td>
                     <td>${l.market_cap_b}B</td>
                     <td className="brg-notes-cell" title={l.notes}>{l.notes}</td>
                   </tr>
-                    );
-                  })}
+                  ))}
               </tbody>
             </table>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* SUB-VIEW 3: SECTION 10-13 BACKTEST LOOP, LOCKED HOLDOUT & USE CASES */}
       {subTab === 'proof' && proof && (

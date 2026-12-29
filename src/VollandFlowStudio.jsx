@@ -1887,7 +1887,7 @@ export default function VollandFlowStudio({
             {fmtM(scopeData?.vanna_1vol_m || 0)}
           </strong>
           <span className="sg-tel-sub">
-            {(scopeData?.vanna_1vol_m || 0) >= 0 ? 'IV↓ Buy Tailwind' : 'IV↑ Sell Overhead'}
+            {(scopeData?.vanna_1vol_m || 0) >= 0 ? 'IV↓ Buy / IV↑ Sell' : 'IV↓ Sell / IV↑ Buy'}
           </span>
         </div>
 

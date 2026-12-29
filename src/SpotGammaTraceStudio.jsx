@@ -138,6 +138,7 @@ export default function SpotGammaTraceStudio({
   const [ladderStyle, setLadderStyle] = useState('net_curve'); // 'net_curve' | 'split' | 'abs'
   const [showLevels, setShowLevels] = useState(true);
   const [showSignals, setShowSignals] = useState(true);
+  const [showCharmClose, setShowCharmClose] = useState(true);
   const [ivShift, setIvShift] = useState(0); // -6 .. 6
   const [showGuide, setShowGuide] = useState(false);
 
@@ -146,6 +147,7 @@ export default function SpotGammaTraceStudio({
 
   const meta = LENS_META[lens] || LENS_META.gex;
   const spotVal = Number(spotgammaTrace?.spot_price || spot || 0);
+  const charmProj = spotgammaTrace?.charm_close_projection || null;
 
   const scopeData = useMemo(() => {
     const scopes = spotgammaTrace?.scopes;
@@ -260,11 +262,12 @@ export default function SpotGammaTraceStudio({
     maybeAddNearWall(scopeData?.put_wall);
     maybeAddNearWall(scopeData?.key_gamma_strike);
     maybeAddNearWall(ivStressResolved.zeroGamma);
+    maybeAddNearWall(charmProj?.projected_close);
 
     const lo = Math.max(spotVal * 0.85, Math.min(...candidates));
     const hi = Math.min(spotVal * 1.15, Math.max(...candidates));
     return [Number(lo.toFixed(2)), Number(hi.toFixed(2))];
-  }, [spotVal, spotgammaTrace, zoomMode, expectedMove, scopeData, ivStressResolved.zeroGamma]);
+  }, [spotVal, spotgammaTrace, zoomMode, expectedMove, scopeData, ivStressResolved.zeroGamma, charmProj]);
 
   const visibleStrikes = useMemo(() => {
     const raw = scopeData?.strikes || [];
@@ -372,6 +375,16 @@ export default function SpotGammaTraceStudio({
         if (lo1 <= yMax && lo1 >= yMin) {
           list.push({ val: lo1, label: `-1σ $${lo1.toFixed(1)}`, bg: '#00F0FF', line: 'rgba(0,240,255,0.45)', dash: 'dot', w: 1.1 });
         }
+      }
+      if (showCharmClose && charmProj?.projected_close && charmProj.projected_close >= yMin && charmProj.projected_close <= yMax) {
+        list.push({
+          val: Number(charmProj.projected_close),
+          label: `CHARM $${Number(charmProj.projected_close).toFixed(1)}`,
+          bg: '#c084fc',
+          line: 'rgba(192,132,252,0.75)',
+          dash: 'dash',
+          w: 1.6,
+        });
       }
       return list;
     };
@@ -584,6 +597,73 @@ export default function SpotGammaTraceStudio({
             marker: { symbol: 'star', size: 11, color: '#ffffff', line: { color: '#040812', width: 1.2 } },
             showlegend: false,
             hovertemplate: `Live Spot: <b>$${spotVal.toFixed(2)}</b><extra></extra>`,
+          });
+        }
+
+        if (showCharmClose && Array.isArray(charmProj?.path) && charmProj.path.length >= 2) {
+          const cp = charmProj.path;
+          traces.push({
+            type: 'scatter',
+            mode: 'lines',
+            name: 'Charm 1σ Upper',
+            x: cp.map((d) => d.min_idx),
+            y: cp.map((d) => d.hi),
+            xaxis: 'x2',
+            yaxis: 'y2',
+            line: { color: 'rgba(192, 132, 252, 0.45)', width: 1.1, dash: 'dot' },
+            showlegend: false,
+            hoverinfo: 'skip',
+          });
+          traces.push({
+            type: 'scatter',
+            mode: 'lines',
+            name: 'Charm 1σ Cone',
+            x: cp.map((d) => d.min_idx),
+            y: cp.map((d) => d.lo),
+            xaxis: 'x2',
+            yaxis: 'y2',
+            fill: 'tonexty',
+            fillcolor: 'rgba(192, 132, 252, 0.14)',
+            line: { color: 'rgba(192, 132, 252, 0.45)', width: 1.1, dash: 'dot' },
+            hovertemplate: '16:00 Charm Cone: <b>$%{y:.2f}</b><extra></extra>',
+          });
+          traces.push({
+            type: 'scatter',
+            mode: 'lines',
+            name: 'Charm Close Path',
+            x: cp.map((d) => d.min_idx),
+            y: cp.map((d) => d.mid),
+            xaxis: 'x2',
+            yaxis: 'y2',
+            line: { color: '#c084fc', width: 2.8, dash: 'dash' },
+            customdata: cp.map((d) => [d.t, d.lo.toFixed(2), d.hi.toFixed(2)]),
+            hovertemplate:
+              '<b>Charm Projected · %{customdata[0]} ET</b><br>' +
+              'Expected Path: <b>$%{y:.2f}</b><br>' +
+              '1σ Cone: $%{customdata[1]} – $%{customdata[2]}<extra></extra>',
+          });
+          const deltaS = Number(charmProj.close_delta_pct || 0);
+          traces.push({
+            type: 'scatter',
+            mode: 'markers',
+            name: `Charm 16:00 $${Number(charmProj.projected_close).toFixed(2)}`,
+            x: [390],
+            y: [Number(charmProj.projected_close)],
+            xaxis: 'x2',
+            yaxis: 'y2',
+            marker: {
+              symbol: 'diamond',
+              size: 12,
+              color: charmProj.bias_color || '#c084fc',
+              line: { color: '#ffffff', width: 1.6 },
+            },
+            showlegend: false,
+            hovertemplate:
+              `<b>🔮 CHARM 16:00 CLOSE TARGET</b><br>` +
+              `Target: <b>$${Number(charmProj.projected_close).toFixed(2)}</b> (${deltaS >= 0 ? '+' : ''}${deltaS.toFixed(2)}%)<br>` +
+              `Range: $${Number(charmProj.range_low).toFixed(2)} – $${Number(charmProj.range_high).toFixed(2)}<br>` +
+              `Pin Magnet: $${charmProj.charm_pin_magnet} · Flow: ${fmtMillions(charmProj.charm_hedge_flow_m)}` +
+              `<extra></extra>`,
           });
         }
 
@@ -825,6 +905,34 @@ export default function SpotGammaTraceStudio({
               borderpad: 3.5,
             });
           });
+        }
+
+        if (showCharmClose && charmProj?.projected_close) {
+          const pClose = Number(charmProj.projected_close);
+          if (pClose >= yMin && pClose <= yMax) {
+            const dPct = Number(charmProj.close_delta_pct || 0);
+            annotations.push({
+              xref: 'x2',
+              yref: 'y2',
+              x: 386,
+              y: pClose,
+              text: `<b>🔮 16:00 $${pClose.toFixed(2)} (${dPct >= 0 ? '+' : ''}${dPct.toFixed(2)}%)</b>`,
+              showarrow: true,
+              arrowhead: 2,
+              arrowsize: 0.8,
+              arrowwidth: 1.3,
+              arrowcolor: '#c084fc',
+              ax: -96,
+              ay: pClose >= spotVal ? -26 : 26,
+              xanchor: 'right',
+              yanchor: 'middle',
+              font: { color: '#ffffff', size: 9.5, family: 'JetBrains Mono, monospace' },
+              bgcolor: 'rgba(88, 28, 135, 0.9)',
+              bordercolor: '#c084fc',
+              borderwidth: 1,
+              borderpad: 3,
+            });
+          }
         }
 
         // Responsive Left-Bottom Desk Box (Live All-Expiry Flow OR Static HIRO Summary)
@@ -1294,6 +1402,7 @@ export default function SpotGammaTraceStudio({
     ladderStyle,
     showLevels,
     showSignals,
+    showCharmClose,
     ivShift,
     yBounds,
     strikeRowsM,
@@ -1304,6 +1413,7 @@ export default function SpotGammaTraceStudio({
     liveOptionFlow,
     dataMeta,
     flowPanelMode,
+    charmProj,
   ]);
 
   if (!spotgammaTrace) {
@@ -1406,6 +1516,7 @@ export default function SpotGammaTraceStudio({
                 </button>
                 <button type="button" onClick={() => setShowSignals((v) => !v)} className={`sg-trace-btn compact ${showSignals ? 'active emerald' : ''}`}>🎯 Sig</button>
                 <button type="button" onClick={() => setShowLevels((v) => !v)} className={`sg-trace-btn compact ${showLevels ? 'active' : ''}`}>📏 Levels</button>
+                <button type="button" onClick={() => setShowCharmClose((v) => !v)} className={`sg-trace-btn compact ${showCharmClose ? 'active' : ''}`} style={showCharmClose ? { borderColor: '#c084fc', color: '#e9d5ff', background: 'rgba(168,85,247,0.22)' } : undefined} title="Toggle Charm-Based 16:00 ET Session Close Projection">🔮 Charm Close</button>
               </div>
               {liveOptionFlow?.flow_series?.length > 0 && (
                 <div className="sg-trace-pill-group">
@@ -1537,6 +1648,67 @@ export default function SpotGammaTraceStudio({
           </span>
         </div>
       </div>
+
+      {/* CHARM 16:00 SESSION CLOSE PROJECTION HUD STRIP */}
+      {showCharmClose && charmProj && (
+        <div
+          data-testid="charm-close-proj-hud"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            padding: '8px 12px',
+            marginBottom: '10px',
+            borderRadius: '10px',
+            background: 'linear-gradient(90deg, rgba(88, 28, 135, 0.22) 0%, rgba(15, 23, 42, 0.92) 100%)',
+            border: '1px solid rgba(192, 132, 252, 0.45)',
+            fontFamily: 'JetBrains Mono, monospace',
+            fontSize: '11px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                padding: '3px 8px',
+                borderRadius: '6px',
+                fontWeight: 800,
+                fontSize: '10px',
+                color: charmProj.bias_color || '#c084fc',
+                background: `${charmProj.bias_color || '#c084fc'}1f`,
+                border: `1px solid ${(charmProj.bias_color || '#c084fc')}66`,
+              }}
+            >
+              🔮 {charmProj.bias}
+            </span>
+            <span style={{ color: '#e2e8f0', fontWeight: 700 }}>
+              Projected 16:00 Close:{' '}
+              <strong style={{ color: '#e9d5ff', fontSize: '12.5px' }}>
+                ${Number(charmProj.projected_close).toFixed(2)}
+              </strong>{' '}
+              <span style={{ color: Number(charmProj.close_delta_pct) >= 0 ? '#00E676' : '#f43f5e' }}>
+                ({Number(charmProj.close_delta_usd) >= 0 ? '+' : ''}${Number(charmProj.close_delta_usd).toFixed(2)} / {Number(charmProj.close_delta_pct) >= 0 ? '+' : ''}{Number(charmProj.close_delta_pct).toFixed(2)}%)
+              </span>
+            </span>
+            <span style={{ color: '#94a3b8' }}>
+              1σ Close Band: <strong style={{ color: '#cbd5e1' }}>${Number(charmProj.range_low).toFixed(2)}–${Number(charmProj.range_high).toFixed(2)}</strong>
+            </span>
+            <span style={{ color: '#94a3b8' }}>
+              Magnet: <strong style={{ color: '#38bdf8' }}>${charmProj.charm_pin_magnet}</strong>
+            </span>
+            <span style={{ color: '#94a3b8' }}>
+              Charm Flow: <strong style={{ color: Number(charmProj.charm_hedge_flow_m) >= 0 ? '#00E676' : '#f43f5e' }}>{fmtMillions(charmProj.charm_hedge_flow_m)}</strong>
+            </span>
+            <span style={{ color: '#c084fc', fontWeight: 800 }}>
+              Conf {charmProj.confidence_pct}%
+            </span>
+          </div>
+          <span style={{ color: '#cbd5e1', fontSize: '10px', fontFamily: 'Inter, sans-serif' }}>
+            {charmProj.narrative}
+          </span>
+        </div>
+      )}
 
       {/* ================================================================= */}
       {/* SYNCHRONIZED PLOTLY CANVAS                                        */}

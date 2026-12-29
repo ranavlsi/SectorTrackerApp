@@ -1,13 +1,13 @@
 # BRG (RRG_SMA) 50-Year Research & Locked Holdout Report
 
-Generated: `2026-12-04 21:39:59` | Universe Audit: `Kenneth French / CRSP Survivorship-Free Daily Library` (`1975-01-02..2026-09-30`, `13045` trading days)
+Generated: `2026-12-28 17:52:48` | Universe Audit: `Kenneth French / CRSP Survivorship-Free Daily Library` (`1975-01-02..2026-09-30`, `13045` trading days)
 
 ## Honest Verdict on >=80% Unseen Accuracy Target
 - **Did Locked Holdout (`2019-07-03..present`) meet >=80% everywhere?** **NO - honest unseen holdout did NOT meet >=80% across all metrics simultaneously**
 - **Holdout Bottom Signal Precision:** `41.7%` (95% CI `[16.7, 66.7]`, `12` signals, Recall `1.0%`, Lift `1.4x`, Brier `0.1909`, PR-AUC `0.493`, Med +13W `3.75%`)
 - **Holdout Top Signal Precision:** `0.0%` (95% CI `[0.0, 0.0]`, `0` signals, Recall `0.0%`, Lift `0.0x`, Brier `0.1764`, PR-AUC `0.244`)
 - **Holdout Quadrant Direction Accuracy (`conf >= thresh`):** `50.5%` (`2648` high-confidence sector calls)
-- **Use Case 10 Live Stock Leader Selection (2022-2026):** `N/A%` monthly outperformance vs group equal-weight (`CAGR 0%` vs benchmark `0%`, `0` rebalances).
+- **Use Case 10 Live Stock Leader Selection (2022-2026):** `41.9%` monthly outperformance vs group equal-weight (`CAGR 10.8%` vs benchmark `15.5%`, `43` rebalances).
 
 ## Honest Assessment of Limits
 1. Walk-forward real-time market top detection rarely clears 80% precision at high signal frequency because healthy bull pullbacks (-5% to -7%) mimic early breadth narrowing before resuming higher.

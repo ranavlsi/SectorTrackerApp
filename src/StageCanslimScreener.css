@@ -3451,5 +3451,436 @@
   cursor: not-allowed;
 }
 
+/* ========================================================================== */
+/* v3.5 Institutional Controls, Market Regime Strip, Action Desk & Badges      */
+/* ========================================================================== */
+.sc-scope-switch {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.sc-scope-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.42rem 0.75rem;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.sc-scope-btn.active {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.25), rgba(56, 189, 248, 0.25));
+  color: #f8fafc;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+}
+
+.sc-live-toggle-btn,
+.sc-export-btn,
+.sc-info-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+  padding: 0.48rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.sc-live-toggle-btn.active {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.sc-info-btn.active,
+.sc-info-btn:hover,
+.sc-export-btn:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #38bdf8;
+}
+
+.sc-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.sc-live-dot.on {
+  background: #10b981;
+  box-shadow: 0 0 8px #10b981;
+}
+
+.sc-regime-strip {
+  margin-top: 0.85rem;
+  padding: 0.58rem 0.9rem;
+  background: rgba(9, 14, 26, 0.82);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sc-regime-left,
+.sc-regime-right {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+}
+
+.sc-regime-pill {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid;
+  letter-spacing: 0.03em;
+}
+
+.sc-regime-detail strong {
+  color: #f8fafc;
+}
+
+.sc-live-ts {
+  font-size: 0.72rem;
+  color: #34d399;
+}
+
+.sc-desk-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 0.24rem 0.55rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sc-action-desk-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 1180px) {
+  .sc-action-desk-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .sc-action-desk-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sc-desk-card {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+  padding: 0.72rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.sc-desk-card.breakouts { border-top: 2px solid #10b981; }
+.sc-desk-card.coils { border-top: 2px solid #8b5cf6; }
+.sc-desk-card.confluence { border-top: 2px solid #38bdf8; }
+.sc-desk-card.warnings { border-top: 2px solid #f59e0b; }
+
+.sc-desk-title {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.sc-desk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.sc-desk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #f1f5f9;
+  border-radius: 6px;
+  padding: 0.22rem 0.5rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: transform 0.12s, border-color 0.12s;
+}
+
+.sc-desk-chip:hover {
+  transform: translateY(-1px);
+  border-color: #38bdf8;
+}
+
+.sc-desk-chip span {
+  color: #94a3b8;
+  font-size: 0.66rem;
+}
+
+.sc-desk-chip.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.sc-desk-empty {
+  font-size: 0.72rem;
+  color: #64748b;
+  font-style: italic;
+}
+
+.sc-ticker-top-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sc-rs-rank-chip {
+  font-size: 0.64rem;
+  font-weight: 800;
+  padding: 0.1rem 0.36rem;
+  border-radius: 4px;
+  background: rgba(100, 116, 139, 0.22);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.sc-rs-rank-chip.elite {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.sc-live-bo-badge,
+.sc-live-near-badge,
+.sc-earn-warn-badge {
+  display: inline-block;
+  margin-top: 0.2rem;
+  font-size: 0.64rem;
+  font-weight: 800;
+  padding: 0.12rem 0.4rem;
+  border-radius: 4px;
+}
+
+.sc-live-bo-badge {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.sc-live-near-badge {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.sc-earn-warn-badge {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.sc-conf-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.22rem;
+  margin-top: 0.28rem;
+}
+
+.sc-conf-mini {
+  font-size: 0.61rem;
+  font-weight: 700;
+  padding: 0.08rem 0.34rem;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.7);
+}
+
+.sc-conf-mini.bull {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.sc-conf-mini.bear,
+.sc-conf-mini.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.sc-stage-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.sc-transition-chip {
+  font-size: 0.63rem;
+  font-weight: 800;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+}
+
+.sc-transition-chip.bull {
+  background: rgba(16, 185, 129, 0.22);
+  color: #34d399;
+}
+
+.sc-transition-chip.warn {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.sc-transition-chip.info {
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+}
+
+.sc-vcp-badge.forming {
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+}
+
+.sc-fund-micro {
+  display: block;
+  font-size: 0.64rem;
+  color: #94a3b8;
+  margin-top: 0.18rem;
+  white-space: nowrap;
+}
+
+.sc-atr-ext-chip {
+  display: inline-block;
+  margin-top: 0.2rem;
+  font-size: 0.63rem;
+  font-weight: 800;
+  padding: 0.1rem 0.38rem;
+  border-radius: 4px;
+}
+
+.sc-atr-ext-chip.warn,
+.sc-atr-ext-chip.wall {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.sc-atr-ext-chip.ok {
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.sc-actions-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  align-items: flex-end;
+}
+
+.sc-deeplink-row {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.sc-dl-btn,
+.sc-modal-dl-btn {
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #7dd3fc;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.16rem 0.42rem;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+
+.sc-modal-dl-btn {
+  font-size: 0.74rem;
+  padding: 0.35rem 0.65rem;
+}
+
+.sc-dl-btn:hover,
+.sc-modal-dl-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.sc-institutional-guards-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 780px) {
+  .sc-institutional-guards-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sc-guard-card {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sc-guard-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.sc-guard-badges,
+.sc-guard-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+}
+
+.sc-guard-sub {
+  font-size: 0.74rem;
+  color: #94a3b8;
+}
+
 
 

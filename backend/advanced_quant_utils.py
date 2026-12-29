@@ -152,51 +152,52 @@ def is_vcp_adaptive(df):
     if df['BBWP'].iloc[-1] > 20.0 or compression_ratio > 0.70 or df['CHOP'].iloc[-1] < 40:
         return False
 
-    # Adaptive Swing Contraction
-    base_data = df['Close'].iloc[-90:].values
-    peaks, _ = find_peaks(base_data, distance=10)
-    troughs, _ = find_peaks(-base_data, distance=10)
-    
+    # Adaptive Swing Contraction on true intraday Highs & Lows
+    base_hi = df['High'].iloc[-90:].astype(float).values
+    base_lo = df['Low'].iloc[-90:].astype(float).values
+    peaks, _ = find_peaks(base_hi, distance=8)
+    troughs, _ = find_peaks(-base_lo, distance=8)
+
     if len(peaks) < 2 or len(troughs) < 2:
         return False
-        
-    drawdowns = []
-    trough_prices = []
-    peak_prices = []
+
+    waves = []
+    last_tr_idx = -1
     for peak in peaks:
+        if peak <= last_tr_idx:
+            continue
         subsequent_troughs = troughs[troughs > peak]
         if len(subsequent_troughs) > 0:
-            nearest_trough = subsequent_troughs[0]
-            peak_price = base_data[peak]
-            trough_price = base_data[nearest_trough]
-            drop = (peak_price - trough_price) / peak_price
-            drawdowns.append(drop)
-            trough_prices.append(trough_price)
-            peak_prices.append(peak_price)
-            
-    if len(drawdowns) < 2:
+            nearest_trough = int(subsequent_troughs[0])
+            peak_price = float(base_hi[peak])
+            trough_price = float(base_lo[nearest_trough])
+            drop = (peak_price - trough_price) / peak_price if peak_price > 0 else 0.0
+            if drop >= 0.02:
+                waves.append((int(peak), nearest_trough, peak_price, trough_price, drop))
+                last_tr_idx = nearest_trough
+
+    if len(waves) < 2:
         return False
 
-    d1 = drawdowns[-2]
-    d2 = drawdowns[-1]
-    p1 = peak_prices[-2]
-    p2 = peak_prices[-1]
-    t1 = trough_prices[-2]
-    t2 = trough_prices[-1]
-    
-    # Disqualify downward channel: Lower High AND Lower Low
-    if p2 < p1 and t2 < t1:
+    pk1, tr1, p1, t1, d1 = waves[-2]
+    pk2, tr2, p2, t2, d2 = waves[-1]
+
+    # Strict nested containment: subsequent H/L must stay inside preceding H/L + strict contraction
+    if p2 > p1 or t2 < t1:
         return False
-        
-    # Disqualify Lower Low: Troughs must form higher lows
-    if t2 < t1:
+    if (p2 - t2) >= (p1 - t1):
         return False
-    
+    # Intra-wave containment + right-edge containment
+    if float(np.max(base_hi[tr1:])) > p1 or float(np.min(base_lo[tr1:tr2 + 1])) < t1:
+        return False
+    if float(np.min(base_lo[tr2:])) < t2 * 0.998:
+        return False
+
     atr20 = calculate_atr(df, 20).iloc[-1]
     atr_pct = atr20 / current['Close']
-    
+
     # Successive contraction and depth tied to ATR
-    if (d2 < d1 * 0.85) and (d2 <= (3.0 * atr_pct)):
+    if (d2 <= d1 * 0.85) and (d2 <= (3.0 * atr_pct)):
         return True
 
     return False

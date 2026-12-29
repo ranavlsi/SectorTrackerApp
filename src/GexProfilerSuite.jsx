@@ -30,24 +30,39 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
   const [flowDistMetric, setFlowDistMetric] = useState('cash'); // 'cash' | 'volume'
   const [showMatrixModal, setShowMatrixModal] = useState(false);
   const [plotlyReady, setPlotlyReady] = useState(false);
-  const [pollIntervalSec, setPollIntervalSec] = useState(30); // 30 | 60 | 0
+  const [pollIntervalSec, setPollIntervalSec] = useState(15); // 15 | 30 | 60 | 0
+  const [countdownSec, setCountdownSec] = useState(15);
+  const [lastSyncFlash, setLastSyncFlash] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const abortRef = useRef(null);
+  const inFlightRef = useRef(false);
+  const reqSeqRef = useRef(0);
+  const countdownRef = useRef(15);
   const hasAutoInitRef = useRef(false);
+  const flashTimeoutRef = useRef(null);
 
   const quickTickers = ['SPY', 'QQQ', 'NVDA', 'AAPL', 'TSLA', 'MSFT', 'AMD', 'SMCI'];
 
-  const fetchGex = async (targetTicker, expiry = 'ALL', forceRefresh = false, isBackground = false) => {
-    if (abortRef.current) {
+  const fetchGex = async (targetTicker, expiry = 'ALL', mode = 'default', isBackground = false) => {
+    if (isBackground && inFlightRef.current) {
+      return;
+    }
+    if (!isBackground && abortRef.current) {
       try {
         abortRef.current.abort();
       } catch (_) {}
     }
+    const seq = ++reqSeqRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
+    inFlightRef.current = true;
+    if (!isBackground && pollIntervalSec > 0) {
+      countdownRef.current = pollIntervalSec;
+      setCountdownSec(pollIntervalSec);
+    }
 
     const showBlockingLoader = !isBackground && (!data || data?.ticker !== targetTicker);
     if (showBlockingLoader) {
@@ -57,26 +72,41 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
     }
     setError(null);
     try {
-      const qs = forceRefresh ? '&refresh=1' : '';
+      const resolvedMode = mode === true ? 'full_refresh' : (mode === false ? 'default' : mode);
+      const qs = resolvedMode === 'full_refresh'
+        ? '&refresh=1'
+        : (resolvedMode === 'live_tick' ? '&live_tick=1' : '');
       const res = await fetch(`/api/gex?ticker=${targetTicker}&expiry=${expiry}${qs}`, {
         signal: controller.signal,
       });
       const json = await res.json();
+      if (seq !== reqSeqRef.current) return;
       if (json.error) {
         setError(json.error);
       } else {
         setData(json);
+        setLastSyncFlash(true);
+        if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current);
+        flashTimeoutRef.current = setTimeout(() => setLastSyncFlash(false), 900);
         if (!hasAutoInitRef.current) {
           hasAutoInitRef.current = true;
-          setPollIntervalSec(json?.data_meta?.is_market_open ? 30 : 0);
+          const nextPoll = json?.data_meta?.is_market_open ? 15 : 0;
+          setPollIntervalSec(nextPoll);
+          countdownRef.current = nextPoll;
+          setCountdownSec(nextPoll);
+        } else if (pollIntervalSec > 0) {
+          countdownRef.current = pollIntervalSec;
+          setCountdownSec(pollIntervalSec);
         }
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
+      if (seq !== reqSeqRef.current) return;
       console.error('Failed to load GEX data:', err);
       setError(err.message || 'Failed to fetch options dealer gamma data');
     } finally {
-      if (abortRef.current === controller) {
+      if (seq === reqSeqRef.current) {
+        inFlightRef.current = false;
         setLoading(false);
         setIsRefreshing(false);
       }
@@ -84,8 +114,16 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
   };
 
   useEffect(() => {
-    fetchGex(ticker, selectedExpiry, false, false);
+    const clean = String(initialTicker || '').trim().toUpperCase();
+    if (clean && clean !== ticker) {
+      setTicker(clean);
+    }
+  }, [initialTicker]);
+
+  useEffect(() => {
+    fetchGex(ticker, selectedExpiry, 'default', false);
     return () => {
+      inFlightRef.current = false;
       if (abortRef.current) {
         try {
           abortRef.current.abort();
@@ -95,10 +133,24 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
   }, [ticker, selectedExpiry]);
 
   useEffect(() => {
-    if (!pollIntervalSec || pollIntervalSec <= 0) return undefined;
+    if (!pollIntervalSec || pollIntervalSec <= 0) {
+      countdownRef.current = 0;
+      setCountdownSec(0);
+      return undefined;
+    }
+    countdownRef.current = pollIntervalSec;
+    setCountdownSec(pollIntervalSec);
     const id = setInterval(() => {
-      fetchGex(ticker, selectedExpiry, true, true);
-    }, pollIntervalSec * 1000);
+      if (inFlightRef.current) return;
+      if (countdownRef.current <= 1) {
+        countdownRef.current = pollIntervalSec;
+        setCountdownSec(pollIntervalSec);
+        fetchGex(ticker, selectedExpiry, 'live_tick', true);
+      } else {
+        countdownRef.current -= 1;
+        setCountdownSec(countdownRef.current);
+      }
+    }, 1000);
     return () => clearInterval(id);
   }, [pollIntervalSec, ticker, selectedExpiry]);
 
@@ -127,6 +179,10 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
 
   // Extract key analytics from backend payload
   const spot = data?.spot_price || 0;
+  const dayChangePct = data?.day_change_pct;
+  const dayChangePts = data?.day_change_pts;
+  const overnightGapPct = data?.overnight_gap_pct;
+  const intradayMovePct = data?.intraday_move_pct;
   const keyLevels = data?.key_levels || {};
   const totals = data?.totals || {};
   const regime = data?.regime || {};
@@ -143,6 +199,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
   const liveOptionFlow = data?.live_option_flow || spotgammaTrace?.live_option_flow || null;
   const moveImpact = liveOptionFlow?.move_impact || null;
   const thirdOrder = data?.third_order_greeks || null;
+  const sessionProg = data?.session_progression || thirdOrder?.session_progression || null;
   const netPressure = thirdOrder?.net_pressure || null;
   const npChannels = netPressure
     ? [
@@ -160,6 +217,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
           subtitle: 'Spot Move Rate of ΔΓ',
           color: '#f59e0b',
           liveImpact: thirdOrder.live_speed_impact,
+          l1Impact: thirdOrder.l1_speed_impact,
           hedgePressure: netPressure?.spot_pressure_usd,
           sharePct: thirdOrder.speed_share_pct,
           unitSensitivity: thirdOrder.total_speed_1pct,
@@ -175,6 +233,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
           subtitle: 'Time Decay Pinning Drift',
           color: '#c084fc',
           liveImpact: thirdOrder.live_color_impact,
+          l1Impact: thirdOrder.l1_color_impact,
           hedgePressure: netPressure?.time_pressure_usd,
           sharePct: thirdOrder.color_share_pct,
           unitSensitivity: thirdOrder.total_color_1d,
@@ -190,6 +249,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
           subtitle: 'IV Shock Sensitivity',
           color: '#00F0FF',
           liveImpact: thirdOrder.live_zomma_impact,
+          l1Impact: thirdOrder.l1_zomma_impact,
           hedgePressure: netPressure?.vol_pressure_usd,
           sharePct: thirdOrder.zomma_share_pct,
           unitSensitivity: thirdOrder.total_zomma_1iv,
@@ -645,31 +705,41 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
             {data?.data_meta && (
               <div className="gex-live-feed-group">
                 <span
-                  className={`gex-live-status-pill ${data.data_meta.is_market_open ? 'open' : 'closed'}`}
-                  title={`Fetched ${data.data_meta.fetched_date} ${data.data_meta.fetched_at_et} · Session ${data.data_meta.session_date} (${data.data_meta.bars_source || '5m'}) · ${data.data_meta.all_expiries_count || expirations.length} Exps · ${data.data_meta.today_contracts_traded || 0} Traded`}
+                  className={`gex-live-status-pill ${data.data_meta.is_market_open ? 'open' : 'closed'} ${lastSyncFlash ? 'flash' : ''}`}
+                  title={`Feed: ${data.data_meta.source} | Bars: ${data.data_meta.bars_source || '5m'} | Fetched ${data.data_meta.fetched_date} ${data.data_meta.fetched_at_et} | ${data.data_meta.all_expiries_count || expirations.length} Exps | ${data.data_meta.today_contracts_traded || 0} Traded | Compute ${data.data_meta.compute_ms ?? '—'}ms`}
                 >
                   <span className="gex-live-dot" />
                   {data.data_meta.is_market_open
-                    ? `LIVE ${data.data_meta.source === 'ALPACA_LIVE' ? 'ALPACA' : data.data_meta.source} · ${data.data_meta.fetched_at_et}${data.data_meta.all_expiries_count ? ` · ${data.data_meta.all_expiries_count} Exps` : ''}`
+                    ? `LIVE ${data.data_meta.source === 'TRADIER+ALPACA_LIVE' ? 'TRADIER+ALPACA' : (data.data_meta.source === 'TRADIER_LIVE' ? 'TRADIER OPRA' : (data.data_meta.source === 'ALPACA_LIVE' ? 'ALPACA' : data.data_meta.source))} · ${data.data_meta.fetched_at_et}${data.data_meta.all_expiries_count ? ` · ${data.data_meta.all_expiries_count} Exps` : ''}`
                     : `RTH ${data.data_meta.session_date || data.data_meta.fetched_date} · ${data.data_meta.fetched_at_et}`}
                 </span>
                 <button
                   type="button"
-                  onClick={() => fetchGex(ticker, selectedExpiry, true, true)}
+                  onClick={() => fetchGex(ticker, selectedExpiry, 'live_tick', true)}
                   disabled={isRefreshing}
                   className="gex-live-ctrl-btn"
-                  title="Pull fresh live all-expiry option volume & intraday 5m bars in-place"
+                  title="Fast Tradier NBBO + Front-2 OPRA + 5m bars live tick (<2s)"
                 >
-                  <RefreshCw size={11} className={loading || isRefreshing ? 'animate-spin' : ''} />
+                  <Zap size={11} className={loading || isRefreshing ? 'animate-pulse' : ''} />
                   {isRefreshing ? 'Syncing' : 'Live'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPollIntervalSec((v) => (v === 30 ? 60 : (v === 60 ? 0 : 30)))}
+                  onClick={() => setPollIntervalSec((v) => (v === 15 ? 30 : (v === 30 ? 60 : (v === 60 ? 0 : 15))))}
                   className={`gex-live-ctrl-btn ${pollIntervalSec > 0 ? 'active' : ''}`}
-                  title="Cycle non-blocking auto-refresh cadence (30s → 60s → OFF)"
+                  title="Cycle non-blocking auto-stream cadence (15s → 30s → 60s → OFF)"
                 >
-                  {pollIntervalSec > 0 ? `Auto ${pollIntervalSec}s ON` : 'Auto OFF'}
+                  {pollIntervalSec > 0 ? `Auto ${pollIntervalSec}s · ${countdownSec}s` : 'Auto OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fetchGex(ticker, selectedExpiry, 'full_refresh', true)}
+                  disabled={isRefreshing}
+                  className="gex-live-ctrl-btn"
+                  title="Force full multi-expiry OCC Open Interest rebuild"
+                >
+                  <RefreshCw size={11} className={isRefreshing ? 'animate-spin' : ''} />
+                  Rebuild
                 </button>
               </div>
             )}
@@ -722,8 +792,382 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
         </div>
       )}
 
-      {!loading && data && (
-        <>
+      {!loading && data && (() => {
+        const meta = data.data_meta || {};
+        const ld = data.live_delta || {};
+        const recentTicks = Array.isArray(ld.recent_ticks) ? ld.recent_ticks : [];
+        const hasPrev = Boolean(ld.has_prev);
+        const spotDelta = Number(ld.spot_delta || 0);
+        const spotDeltaPct = Number(ld.spot_delta_pct || 0);
+        const netGexDeltaM = Number(ld.net_gex_delta_m || 0);
+        const callVolDelta = Number(ld.call_vol_delta || 0);
+        const putVolDelta = Number(ld.put_vol_delta || 0);
+        const wallShifts = Array.isArray(ld.wall_shifts) ? ld.wall_shifts : [];
+
+        let sparkPoints = '';
+        if (recentTicks.length >= 2) {
+          const vals = recentTicks.map((x) => Number(x.spot || spot));
+          const minV = Math.min(...vals);
+          const maxV = Math.max(...vals);
+          const span = Math.max(0.01, maxV - minV);
+          sparkPoints = vals
+            .map((v, idx) => {
+              const xPos = (idx / (vals.length - 1)) * 96;
+              const yPos = 22 - ((v - minV) / span) * 18;
+              return `${xPos.toFixed(1)},${yPos.toFixed(1)}`;
+            })
+            .join(' ');
+        }
+
+        const feedBadgeText = meta.tradier_spot_nbbo || (meta.tradier_overlay_contracts || 0) > 0
+          ? `Tradier NBBO + ${(meta.tradier_overlay_expiries || []).length || 2} Front OPRA (${meta.tradier_overlay_contracts || 0} cts)`
+          : (meta.source || 'LIVE FEED');
+
+        return (
+          <>
+          {/* LIVE GEX TAPE STREAM BANNER */}
+          <div className={`gex-live-tape-banner ${lastSyncFlash ? 'flash' : ''}`} data-testid="gex-live-tape-banner">
+            <div className="gex-live-tape-left">
+              <span className={`gex-live-stream-badge ${meta.is_market_open && pollIntervalSec > 0 ? 'streaming' : (meta.is_market_open ? 'open' : 'closed')}`}>
+                <span className="gex-live-dot" />
+                {meta.is_market_open
+                  ? (pollIntervalSec > 0 ? 'STREAMING LIVE' : 'LIVE SNAPSHOT')
+                  : 'RTH SNAPSHOT'}
+              </span>
+              <span className="gex-live-tape-chip" title={`Bars: ${meta.bars_source || '5m'} · Session ${meta.session_date || ''}`}>
+                {feedBadgeText} · {meta.bars_source || '5m'}
+              </span>
+              <span className="gex-live-tape-chip muted">
+                Tick #{ld.tick_count || 1}
+                {typeof meta.compute_ms === 'number' ? ` · ${meta.compute_ms}ms` : ''}
+              </span>
+            </div>
+
+            <div className="gex-live-tape-metrics">
+              <div className="gex-tape-kv">
+                <span className="k">SPOT</span>
+                <span className="v">${Number(spot || 0).toFixed(2)}</span>
+                {hasPrev && (
+                  <span className={`d ${spotDelta > 0 ? 'pos' : (spotDelta < 0 ? 'neg' : 'flat')}`}>
+                    {spotDelta > 0 ? '+' : ''}{spotDelta.toFixed(2)} ({spotDeltaPct > 0 ? '+' : ''}{spotDeltaPct.toFixed(2)}%)
+                  </span>
+                )}
+              </div>
+
+              <div className="gex-tape-kv">
+                <span className="k">NET GEX Δ</span>
+                <span className={`v ${netGexDeltaM > 0 ? 'pos' : (netGexDeltaM < 0 ? 'neg' : '')}`}>
+                  {hasPrev ? `${netGexDeltaM >= 0 ? '+' : '-'}$${Math.abs(netGexDeltaM).toFixed(2)}M` : '—'}
+                </span>
+              </div>
+
+              <div className="gex-tape-kv">
+                <span className="k">FLOW Δ</span>
+                <span className="v">
+                  {hasPrev ? (
+                    <>
+                      <span className={callVolDelta > 0 ? 'pos' : ''}>C {callVolDelta >= 0 ? '+' : ''}{callVolDelta.toLocaleString()}</span>
+                      {' / '}
+                      <span className={putVolDelta > 0 ? 'neg' : ''}>P {putVolDelta >= 0 ? '+' : ''}{putVolDelta.toLocaleString()}</span>
+                    </>
+                  ) : 'Baseline set'}
+                </span>
+              </div>
+            </div>
+
+            <div className="gex-live-tape-right">
+              {wallShifts.length > 0 && (
+                <span className="gex-tape-shift-pill" title="Structural wall or zero-gamma flip shifted on this tick">
+                  ⚡ {wallShifts.join(' · ')}
+                </span>
+              )}
+              {sparkPoints && (
+                <div className="gex-tape-spark-wrap" title={`Spot tape across last ${recentTicks.length} ticks`}>
+                  <svg width="96" height="24" viewBox="0 0 96 24">
+                    <polyline
+                      fill="none"
+                      stroke={spotDelta >= 0 ? '#00E676' : '#f43f5e'}
+                      strokeWidth="1.75"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={sparkPoints}
+                    />
+                  </svg>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* LIVE SESSION PRESSURE & GAMMA TREND (09:30 OPEN -> LIVE) */}
+          {sessionProg && Array.isArray(sessionProg.series) && sessionProg.series.length > 0 && (() => {
+            const fmtSignedM = (val) => {
+              const n = Number(val || 0);
+              return `${n >= 0 ? '+' : '-'}$${Math.abs(n).toFixed(2)}M`;
+            };
+            const spSeries = sessionProg.series;
+            const pressCol = sessionProg.pressure_color || '#38bdf8';
+            const gamCol = sessionProg.gamma_trend_color || '#00E676';
+            const strengthScore = Number(sessionProg.gamma_strength_score || 0);
+            const gexPositiveNow = Number(sessionProg.gex_now_m || 0) >= 0;
+
+            return (
+              <div className={`gex-prog-card ${lastSyncFlash ? 'flash' : ''}`} data-testid="gex-session-progression-card">
+                <div className="gex-prog-header">
+                  <div className="gex-prog-title-block">
+                    <div className="gex-prog-title-row">
+                      <Activity size={16} color="#00F0FF" />
+                      <h3>LIVE SESSION PRESSURE &amp; GAMMA TREND · 09:30 OPEN → {meta.fetched_at_et || 'NOW'}</h3>
+                      <span className="gex-prog-bars-pill">{spSeries.length} 5m Bars</span>
+                    </div>
+                    <p className="gex-prog-headline">{sessionProg.summary_headline}</p>
+                  </div>
+
+                  <div className="gex-prog-badges-right">
+                    <span
+                      className="gex-prog-verdict-pill"
+                      style={{ borderColor: `${pressCol}77`, backgroundColor: `${pressCol}18`, color: pressCol }}
+                      title={sessionProg.pressure_action}
+                    >
+                      <span>{sessionProg.pressure_badge}</span>
+                      <span className="sub">Retain {Number(sessionProg.retention_pct || 0).toFixed(0)}%</span>
+                    </span>
+                    <span
+                      className="gex-prog-verdict-pill"
+                      style={{ borderColor: `${gamCol}77`, backgroundColor: `${gamCol}18`, color: gamCol }}
+                      title={sessionProg.gamma_trend_note}
+                    >
+                      <span>{sessionProg.gamma_trend_badge}</span>
+                      <span className="sub">Strength {strengthScore}/100</span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* 4-Phase Session Breakdown Strip */}
+                {Array.isArray(sessionProg.phases) && sessionProg.phases.length > 0 && (
+                  <div className="gex-prog-phases">
+                    {sessionProg.phases.map((ph) => {
+                      const phColor = ph.color || '#94a3b8';
+                      return (
+                        <div key={ph.id} className={`gex-prog-phase-pill ${ph.status === 'LIVE' ? 'live' : ''}`}>
+                          <div className="gex-prog-phase-top">
+                            <span className="name">
+                              {ph.status === 'LIVE' && <span className="gex-live-dot" style={{ color: '#00E676' }} />}
+                              {ph.name} <span className="win">({ph.window})</span>
+                            </span>
+                            <span
+                              className="tag"
+                              style={{ color: phColor, borderColor: `${phColor}55`, backgroundColor: `${phColor}14` }}
+                            >
+                              {ph.status === 'LIVE' ? `LIVE · ${ph.tag}` : ph.tag}
+                            </span>
+                          </div>
+                          <div className="gex-prog-phase-vals">
+                            <span>
+                              Press Δ:{' '}
+                              <strong style={{ color: ph.pressure_delta_m >= 0 ? '#00E676' : '#f43f5e' }}>
+                                {ph.status === 'UPCOMING' ? '—' : fmtSignedM(ph.pressure_delta_m)}
+                              </strong>
+                            </span>
+                            <span>
+                              GEX Δ:{' '}
+                              <strong style={{ color: ph.gex_delta_m >= 0 ? '#38bdf8' : '#fbbf24' }}>
+                                {ph.status === 'UPCOMING' ? '—' : fmtSignedM(ph.gex_delta_m)}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* 4 Live Readout KPIs */}
+                <div className="gex-prog-kpis">
+                  <div className="gex-prog-kpi-box">
+                    <span className="k">NET PRESSURE SINCE OPEN</span>
+                    <span className="v" style={{ color: pressCol }}>
+                      {fmtSignedM(sessionProg.curr_pressure_m)}
+                    </span>
+                    <span className="s">
+                      Peak {fmtSignedM(sessionProg.peak_pressure_m)} @ {sessionProg.peak_pressure_time} ({Number(sessionProg.retention_pct || 0).toFixed(0)}% held)
+                    </span>
+                  </div>
+
+                  <div className="gex-prog-kpi-box">
+                    <span className="k">LAST 30M PRESSURE DELTA</span>
+                    <span
+                      className="v"
+                      style={{ color: Number(sessionProg.last_30m_press_delta_m || 0) >= 0 ? '#00E676' : '#f43f5e' }}
+                    >
+                      {fmtSignedM(sessionProg.last_30m_press_delta_m)}
+                    </span>
+                    <span className="s">{sessionProg.pressure_action}</span>
+                  </div>
+
+                  <div className="gex-prog-kpi-box">
+                    <span className="k">NET GEX (09:30 OPEN → NOW)</span>
+                    <span className="v" style={{ color: gamCol }}>
+                      {fmtSignedM(sessionProg.gex_open_m)} → {fmtSignedM(sessionProg.gex_now_m)}
+                    </span>
+                    <span className="s">
+                      Session Δ {fmtSignedM(sessionProg.gex_change_open_m)} ({Number(sessionProg.gex_change_open_pct || 0) >= 0 ? '+' : ''}{Number(sessionProg.gex_change_open_pct || 0).toFixed(1)}%) · 30m {fmtSignedM(sessionProg.gex_30m_delta_m)}
+                    </span>
+                  </div>
+
+                  <div className="gex-prog-kpi-box">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span className="k">GAMMA STRENGTH INDEX</span>
+                      <span style={{ fontSize: '12px', fontWeight: 800, color: gamCol }}>{strengthScore}/100</span>
+                    </div>
+                    <div className="gex-prog-strength-track">
+                      <div
+                        className="gex-prog-strength-fill"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, strengthScore))}%`,
+                          background: `linear-gradient(90deg, ${gamCol}88, ${gamCol})`,
+                        }}
+                      />
+                    </div>
+                    <span className="s">
+                      {sessionProg.zero_flip_count > 0
+                        ? `⚡ ${sessionProg.zero_flip_count} Zero-GEX cross (last @ ${sessionProg.last_zero_flip_time} ET)`
+                        : sessionProg.gamma_trend_note}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Dual Intraday Charts: Pressure Building/Fading + Gamma Trend Strength */}
+                <div className="gex-prog-charts-grid">
+                  <div className="gex-prog-chart-panel">
+                    <div className="gex-prog-chart-head">
+                      <span className="title">Dealer Pressure Since 09:30 Open (Building vs Fading)</span>
+                      <span className="legend">Cumulative Cyan · 5m Bar Δ · Spot Dashed</span>
+                    </div>
+                    <div style={{ width: '100%', height: 220 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={spSeries} margin={{ top: 8, right: 6, left: 6, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
+                          <XAxis dataKey="t" tick={{ fill: '#94a3b8', fontSize: 10 }} minTickGap={22} />
+                          <YAxis
+                            yAxisId="left"
+                            width={54}
+                            tick={{ fill: '#38bdf8', fontSize: 10 }}
+                            tickFormatter={(v) => {
+                              const n = Number(v || 0);
+                              const a = Math.abs(n);
+                              return a >= 1000 ? `${n >= 0 ? '+' : '-'}${(a / 1000).toFixed(1)}B` : `${n >= 0 ? '+' : ''}${n.toFixed(1)}M`;
+                            }}
+                          />
+                          <YAxis
+                            yAxisId="right"
+                            orientation="right"
+                            domain={['auto', 'auto']}
+                            tick={{ fill: '#94a3b8', fontSize: 10 }}
+                            tickFormatter={(v) => `$${Number(v).toFixed(0)}`}
+                          />
+                          <RechartsTooltip
+                            content={({ active, payload }) => {
+                              if (!active || !payload || !payload.length) return null;
+                              const p = payload[0].payload;
+                              return (
+                                <div style={{ background: '#090f1f', border: '1px solid rgba(0,240,255,0.35)', borderRadius: 8, padding: '8px 10px', fontSize: 11, fontFamily: 'JetBrains Mono, monospace', color: '#e2e8f0' }}>
+                                  <div style={{ fontWeight: 800, color: '#00F0FF', marginBottom: 4 }}>{p.t} ET · Spot ${Number(p.spot).toFixed(2)}</div>
+                                  <div>Cumulative Pressure: <strong style={{ color: p.net_pressure_m >= 0 ? '#00E676' : '#f43f5e' }}>{fmtSignedM(p.net_pressure_m)}</strong></div>
+                                  <div>5m Bar Pressure Δ: <strong style={{ color: p.bar_pressure_delta_m >= 0 ? '#00E676' : '#f43f5e' }}>{fmtSignedM(p.bar_pressure_delta_m)}</strong></div>
+                                  <div style={{ color: '#94a3b8', fontSize: 10, marginTop: 2 }}>
+                                    Greek: {fmtSignedM(p.greek_pressure_m)} · Flow: {fmtSignedM(p.flow_pressure_m)}
+                                  </div>
+                                </div>
+                              );
+                            }}
+                          />
+                          <ReferenceLine yAxisId="left" y={0} stroke="rgba(255,255,255,0.28)" strokeDasharray="3 3" />
+                          <Bar yAxisId="left" dataKey="bar_pressure_delta_m" barSize={6} radius={[2, 2, 0, 0]}>
+                            {spSeries.map((entry, idx) => (
+                              <Cell
+                                key={`pb-${idx}`}
+                                fill={Number(entry.bar_pressure_delta_m || 0) >= 0 ? 'rgba(0, 230, 118, 0.55)' : 'rgba(244, 63, 94, 0.55)'}
+                              />
+                            ))}
+                          </Bar>
+                          <Line yAxisId="left" type="monotone" dataKey="net_pressure_m" stroke="#00F0FF" strokeWidth={2.2} dot={false} />
+                          <Line yAxisId="right" type="monotone" dataKey="spot" stroke="#94a3b8" strokeWidth={1.3} strokeDasharray="4 3" dot={false} />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  <div className="gex-prog-chart-panel">
+                    <div className="gex-prog-chart-head">
+                      <span className="title">Gamma Trend Strength &amp; Cushion (09:30 Open → Live)</span>
+                      <span className="legend">Net GEX ($M/1%) · Open Ref · Zero Flip Line</span>
+                    </div>
+                    <div style={{ width: '100%', height: 220 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={spSeries} margin={{ top: 8, right: 6, left: 6, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="gexProgPosGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#00E676" stopOpacity={0.38} />
+                              <stop offset="95%" stopColor="#00E676" stopOpacity={0.04} />
+                            </linearGradient>
+                            <linearGradient id="gexProgNegGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.38} />
+                              <stop offset="95%" stopColor="#f43f5e" stopOpacity={0.04} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
+                          <XAxis dataKey="t" tick={{ fill: '#94a3b8', fontSize: 10 }} minTickGap={22} />
+                          <YAxis
+                            yAxisId="left"
+                            width={52}
+                            tick={{ fill: gamCol, fontSize: 10 }}
+                            tickFormatter={(v) => {
+                              const n = Number(v || 0);
+                              const a = Math.abs(n);
+                              return a >= 1000 ? `${n >= 0 ? '+' : '-'}${(a / 1000).toFixed(1)}B` : `${n >= 0 ? '+' : ''}${n.toFixed(0)}M`;
+                            }}
+                          />
+                          <YAxis
+                            yAxisId="right"
+                            orientation="right"
+                            domain={['auto', 'auto']}
+                            tick={{ fill: '#94a3b8', fontSize: 10 }}
+                            tickFormatter={(v) => `$${Number(v).toFixed(0)}`}
+                          />
+                          <RechartsTooltip
+                            content={({ active, payload }) => {
+                              if (!active || !payload || !payload.length) return null;
+                              const p = payload[0].payload;
+                              return (
+                                <div style={{ background: '#090f1f', border: `1px solid ${gamCol}66`, borderRadius: 8, padding: '8px 10px', fontSize: 11, fontFamily: 'JetBrains Mono, monospace', color: '#e2e8f0' }}>
+                                  <div style={{ fontWeight: 800, color: gamCol, marginBottom: 4 }}>{p.t} ET · Spot ${Number(p.spot).toFixed(2)}</div>
+                                  <div>Net GEX (1%): <strong style={{ color: p.net_gex_m >= 0 ? '#00E676' : '#f43f5e' }}>{fmtSignedM(p.net_gex_m)}</strong></div>
+                                  <div>Δ vs 09:30 Open: <strong style={{ color: p.gex_vs_open_m >= 0 ? '#00E676' : '#fbbf24' }}>{fmtSignedM(p.gex_vs_open_m)}</strong></div>
+                                  <div style={{ color: '#94a3b8', fontSize: 10, marginTop: 2 }}>VWAP: ${Number(p.vwap || p.spot).toFixed(2)}</div>
+                                </div>
+                              );
+                            }}
+                          />
+                          <ReferenceLine yAxisId="left" y={0} stroke="#c084fc" strokeDasharray="3 3" />
+                          <ReferenceLine yAxisId="left" y={sessionProg.gex_open_m} stroke="rgba(251,191,36,0.55)" strokeDasharray="4 4" />
+                          <Area
+                            yAxisId="left"
+                            type="monotone"
+                            dataKey="net_gex_m"
+                            stroke={gexPositiveNow ? '#00E676' : '#f43f5e'}
+                            strokeWidth={2.2}
+                            fill={`url(#${gexPositiveNow ? 'gexProgPosGrad' : 'gexProgNegGrad'})`}
+                          />
+                          <Line yAxisId="right" type="monotone" dataKey="spot" stroke="#94a3b8" strokeWidth={1.3} strokeDasharray="4 3" dot={false} />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* ===================================================================== */}
           {/* 2. EXECUTIVE AI DEALER GAMMA INTELLIGENCE HERO                        */}
           {/* ===================================================================== */}
@@ -926,16 +1370,30 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                   <span>Current Spot Price</span>
                   <span style={{ color: '#00F0FF', fontWeight: 700 }}>Real-Time Feed</span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
                   <span className="gex-corridor-num">${spot.toFixed(2)}</span>
+                  {dayChangePct !== undefined && dayChangePct !== null && (
+                    <span
+                      data-testid="hero-day-change"
+                      style={{
+                        fontSize: '12px',
+                        fontFamily: 'monospace',
+                        fontWeight: 800,
+                        color: Number(dayChangePct) >= 0 ? '#00E676' : '#f43f5e',
+                      }}
+                      title={Math.abs(overnightGapPct || 0) >= 0.25 ? `RTH Open: ${intradayMovePct >= 0 ? '+' : ''}${Number(intradayMovePct || 0).toFixed(2)}% | Overnight Gap: ${overnightGapPct >= 0 ? '+' : ''}${Number(overnightGapPct || 0).toFixed(2)}%` : 'Change vs Previous Close'}
+                    >
+                      {Number(dayChangePct) >= 0 ? '+' : ''}{Number(dayChangePct).toFixed(2)}%
+                    </span>
+                  )}
                   <span style={{ fontSize: '12px', fontFamily: 'monospace', color: spot >= keyLevels.zero_gamma ? '#00E676' : '#f43f5e', fontWeight: 800 }}>
                     {spot >= keyLevels.zero_gamma ? '▲ Above Flip' : '▼ Below Flip'}
                   </span>
                 </div>
                 <div className="gex-corridor-targets">
                   <span>Put Wall: <strong style={{ color: '#f43f5e' }}>${keyLevels.put_wall}</strong></span>
-                  <span>Flip: <strong style={{ color: '#00F0FF' }}>${keyLevels.zero_gamma}</strong></span>
-                  <span>Call Wall: <strong style={{ color: '#00E676' }}>${keyLevels.call_wall}</strong></span>
+                  <span>{' · '}Flip: <strong style={{ color: '#00F0FF' }}>${keyLevels.zero_gamma}</strong></span>
+                  <span>{' · '}Call Wall: <strong style={{ color: '#00E676' }}>${keyLevels.call_wall}</strong></span>
                 </div>
               </div>
             </div>
@@ -1182,7 +1640,12 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                       ${tradeSetup.target_primary}
                     </div>
                     <div className="gex-entry-sub" style={{ color: '#00E676' }}>
-                      +{tradeSetup.target_primary_pct !== undefined ? `${tradeSetup.target_primary_pct}%` : Math.abs(((tradeSetup.target_primary - tradeSetup.ideal_entry) / tradeSetup.ideal_entry) * 100).toFixed(1)}% Gain
+                      {(() => {
+                        const pct = tradeSetup.target_primary_pct !== undefined
+                          ? Number(tradeSetup.target_primary_pct)
+                          : ((tradeSetup.target_primary - tradeSetup.ideal_entry) / (tradeSetup.ideal_entry || 1)) * 100;
+                        return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% Target`;
+                      })()}
                     </div>
                   </div>
 
@@ -1196,7 +1659,11 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                       ${tradeSetup.target_secondary}
                     </div>
                     <div className="gex-entry-sub" style={{ color: '#c084fc' }}>
-                      +{tradeSetup.target_secondary_pct !== undefined ? `${tradeSetup.target_secondary_pct}%` : ''} Trailing
+                      {(() => {
+                        if (tradeSetup.target_secondary_pct === undefined || tradeSetup.target_secondary_pct === null) return 'Trailing';
+                        const pct = Number(tradeSetup.target_secondary_pct);
+                        return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% Trailing`;
+                      })()}
                     </div>
                   </div>
 
@@ -1581,10 +2048,16 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                       <span className="gex-mi-proof-lbl">TODAY MOVE</span>
                       <strong
                         className="gex-mi-proof-val"
+                        data-testid="move-impact-today"
                         style={{ color: moveImpact.stock_move_pct >= 0 ? '#00E676' : '#ff3366' }}
                       >
                         {moveImpact.stock_move_pct >= 0 ? '+' : ''}{moveImpact.stock_move_pct.toFixed(2)}% ({moveImpact.stock_move_pts >= 0 ? '+' : '-'}${Math.abs(moveImpact.stock_move_pts).toFixed(2)})
                       </strong>
+                      {Math.abs(moveImpact.overnight_gap_pct || 0) >= 0.25 && (
+                        <span style={{ fontSize: '10px', color: '#94a3b8', fontFamily: 'monospace' }}>
+                          RTH {moveImpact.intraday_move_pct >= 0 ? '+' : ''}{Number(moveImpact.intraday_move_pct || 0).toFixed(2)}% · Gap {moveImpact.overnight_gap_pct >= 0 ? '+' : ''}{Number(moveImpact.overnight_gap_pct || 0).toFixed(2)}%
+                        </span>
+                      )}
                     </div>
                     <div className="gex-mi-proof">
                       <span className="gex-mi-proof-lbl">5M FLOW↔PRICE ρ</span>
@@ -1936,8 +2409,10 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 </div>
 
                 <div className="gex-3og-controls">
-                  <span className="gex-3og-shock-chip">
-                    Spot {thirdOrder.spot_move_pct >= 0 ? '+' : ''}{Number(thirdOrder.spot_move_pct || 0).toFixed(2)}%
+                  <span className="gex-3og-shock-chip" title="Full-day change vs previous close and RTH intraday move since 09:30 ET open">
+                    {thirdOrder.day_change_pct !== undefined && Math.abs((thirdOrder.day_change_pct || 0) - (thirdOrder.spot_move_pct || 0)) >= 0.25
+                      ? `Day ${thirdOrder.day_change_pct >= 0 ? '+' : ''}${Number(thirdOrder.day_change_pct).toFixed(2)}% · RTH ${thirdOrder.spot_move_pct >= 0 ? '+' : ''}${Number(thirdOrder.spot_move_pct || 0).toFixed(2)}%`
+                      : `Spot ${thirdOrder.spot_move_pct >= 0 ? '+' : ''}${Number(thirdOrder.spot_move_pct || 0).toFixed(2)}%`}
                   </span>
                   <span className="gex-3og-shock-chip">
                     Time {Math.round(Number(thirdOrder.elapsed_day_frac || 0) * 100)}% Day
@@ -2092,11 +2567,17 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                           {formatDollarGex(card.liveImpact)}
                         </strong>
                         <span className="gex-3og-metric-share">
-                          {isWinner ? `${card.sharePct}% of live ΔGEX` : `vs #1 ${thirdOrder.dominant_code}`}
+                          {isWinner ? `${card.sharePct}% strike Γ shift` : `vs #1 ${thirdOrder.dominant_code}`}
                         </span>
                       </div>
 
                       <div className="gex-3og-meta-rows">
+                        {Number(card.l1Impact || 0) > 0 && (
+                          <div className="gex-3og-meta-item">
+                            <span>Strike Shift</span>
+                            <strong style={{ color: card.color }}>{formatDollarGex(card.l1Impact).replace(/^[+-]/, '')}</strong>
+                          </div>
+                        )}
                         <div className="gex-3og-meta-item">
                           <span>Sensitivity</span>
                           <strong style={{ color: '#e2e8f0' }}>{formatDollarGex(card.unitSensitivity)} {card.unitSuffix}</strong>
@@ -2684,19 +3165,21 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 )}
 
                 {activeChartMode === 'call_put_split' && (
-                  <ComposedChart data={filteredProfile} margin={{ top: 20, right: 30, left: 20, bottom: 20 }}>
+                  <ComposedChart data={filteredProfile} margin={{ top: 28, right: 30, left: 28, bottom: 24 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis
                       dataKey="strike"
+                      height={46}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
-                      label={{ value: 'Strike Price ($)', position: 'insideBottom', offset: -10, fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Strike Price ($)', position: 'insideBottom', offset: 2, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <YAxis
+                      width={84}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
                       tickFormatter={(val) => formatDollarGex(val)}
-                      label={{ value: 'Dealer Dollar Gamma ($)', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Dealer Dollar Gamma ($)', angle: -90, position: 'insideLeft', dx: -16, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <RechartsTooltip
                       contentStyle={{ backgroundColor: 'rgba(10, 14, 23, 0.95)', borderColor: '#334155', borderRadius: '8px', color: 'white', fontFamily: 'monospace' }}
@@ -2705,7 +3188,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         return [formatDollarGex(val), isCall ? 'Call Gamma (Long)' : 'Put Gamma (Short)'];
                       }}
                     />
-                    <Legend wrapperStyle={{ fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1' }} />
+                    <Legend verticalAlign="bottom" height={24} wrapperStyle={{ paddingTop: '6px', fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1' }} />
                     {spot > 0 && (
                       <ReferenceLine 
                         x={closestStrikeToSpot || spot} 
@@ -2820,22 +3303,25 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         label={{ position: 'top', dy: 4, value: `Spot $${spot.toFixed(2)}`, fill: '#ffffff', fontSize: 11, fontWeight: 800 }}
                       />
                     )}
-                    {thirdOrderChartMeta?.inflectionStrike && (
-                      <ReferenceLine
-                        x={thirdOrderChartMeta.inflectionStrike}
-                        stroke={thirdOrderChartMeta.posColor}
-                        strokeDasharray="3 3"
-                        strokeWidth={1.8}
-                        label={{
-                          position: 'insideTopRight',
-                          dy: 16,
-                          value: `${thirdOrderChartMeta.inflectionLabel} $${thirdOrderChartMeta.inflectionStrike}`,
-                          fill: thirdOrderChartMeta.posColor,
-                          fontSize: 10,
-                          fontWeight: 700,
-                        }}
-                      />
-                    )}
+                    {thirdOrderChartMeta?.inflectionStrike && (() => {
+                      const nearSpot = closestThirdOrderSpotStrike && (Math.abs(thirdOrderChartMeta.inflectionStrike - closestThirdOrderSpotStrike) / Math.max(spot, 1)) < 0.008;
+                      return (
+                        <ReferenceLine
+                          x={thirdOrderChartMeta.inflectionStrike}
+                          stroke={thirdOrderChartMeta.posColor}
+                          strokeDasharray="3 3"
+                          strokeWidth={1.8}
+                          label={{
+                            position: nearSpot ? 'insideBottomRight' : 'insideTopRight',
+                            dy: nearSpot ? -8 : 16,
+                            value: `${thirdOrderChartMeta.inflectionLabel} $${thirdOrderChartMeta.inflectionStrike}`,
+                            fill: thirdOrderChartMeta.posColor,
+                            fontSize: 10,
+                            fontWeight: 700,
+                          }}
+                        />
+                      );
+                    })()}
                     <ReferenceLine y={0} stroke="#475569" strokeWidth={1} />
                     {thirdOrderSubMode === 'live_impact' ? (
                       <>
@@ -2861,19 +3347,21 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 )}
 
                 {activeChartMode === 'term_structure' && (
-                  <ComposedChart data={termStructure} margin={{ top: 20, right: 30, left: 20, bottom: 20 }}>
+                  <ComposedChart data={termStructure} margin={{ top: 28, right: 30, left: 28, bottom: 24 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis
                       dataKey="expiry"
+                      height={46}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
-                      label={{ value: 'Expiration Date (OpEx)', position: 'insideBottom', offset: -10, fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Expiration Date (OpEx)', position: 'insideBottom', offset: 2, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <YAxis
+                      width={84}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
                       tickFormatter={(val) => formatDollarGex(val)}
-                      label={{ value: 'Net Gamma by Expiry ($)', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Net Gamma by Expiry ($)', angle: -90, position: 'insideLeft', dx: -16, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <RechartsTooltip
                       contentStyle={{ backgroundColor: 'rgba(10, 14, 23, 0.95)', borderColor: '#334155', borderRadius: '8px', color: 'white', fontFamily: 'monospace' }}
@@ -2885,7 +3373,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         return [formatDollarGex(val), label];
                       }}
                     />
-                    <Legend wrapperStyle={{ fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1' }} />
+                    <Legend verticalAlign="bottom" height={24} wrapperStyle={{ paddingTop: '6px', fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1' }} />
                     <ReferenceLine y={0} stroke="#475569" strokeWidth={1} />
                     <Bar dataKey="call_gex" name="Call GEX" fill="#00E676" fillOpacity={0.7} stackId="t" />
                     <Bar dataKey="put_gex" name="Put GEX" fill="#f43f5e" fillOpacity={0.7} stackId="t" />
@@ -2941,15 +3429,17 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 )}
 
                 {activeChartMode === 'price_projection' && (
-                  <ComposedChart data={projectionChartData} margin={{ top: 20, right: 30, left: 20, bottom: 20 }}>
+                  <ComposedChart data={projectionChartData} margin={{ top: 28, right: 36, left: 28, bottom: 24 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis
                       dataKey="label"
+                      height={46}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
-                      label={{ value: 'Time Horizon (Trading Days Ahead)', position: 'insideBottom', offset: -10, fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Time Horizon (Trading Days Ahead)', position: 'insideBottom', offset: 2, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <YAxis
+                      width={84}
                       stroke="#94a3b8"
                       domain={['auto', 'auto']}
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
@@ -2958,21 +3448,21 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         if (isNaN(n)) return val;
                         return n % 1 === 0 ? `$${n}` : `$${n.toFixed(2)}`;
                       }}
-                      label={{ value: 'Greek SDE Projected Price ($)', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Greek SDE Projected Price ($)', angle: -90, position: 'insideLeft', dx: -16, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <RechartsTooltip
                       contentStyle={{ backgroundColor: 'rgba(10, 14, 23, 0.95)', borderColor: '#334155', borderRadius: '8px', color: 'white', fontFamily: 'monospace' }}
                       formatter={(val, name) => [`$${Number(val).toFixed(2)}`, name]}
                       labelFormatter={(label) => `Horizon: ${label}`}
                     />
-                    <Legend wrapperStyle={{ fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1' }} />
+                    <Legend verticalAlign="bottom" height={24} wrapperStyle={{ paddingTop: '6px', fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1' }} />
                     {spot > 0 && (
                       <ReferenceLine
                         y={spot}
                         stroke="#ffffff"
                         strokeDasharray="4 4"
                         strokeWidth={1.5}
-                        label={{ position: 'top', value: `Spot $${spot.toFixed(2)}`, fill: '#ffffff', fontSize: 10, fontWeight: 700 }}
+                        label={{ position: 'insideLeft', value: `Spot $${spot.toFixed(2)}`, fill: '#ffffff', fontSize: 10, fontWeight: 700 }}
                       />
                     )}
                     {keyLevels.call_wall && (
@@ -2981,7 +3471,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         stroke="#00E676"
                         strokeDasharray="3 3"
                         strokeWidth={1.5}
-                        label={{ position: 'top', value: `Call Wall $${keyLevels.call_wall}`, fill: '#00E676', fontSize: 10 }}
+                        label={{ position: 'insideTopRight', value: `Call Wall $${keyLevels.call_wall}`, fill: '#00E676', fontSize: 10 }}
                       />
                     )}
                     {keyLevels.put_wall && (
@@ -2990,7 +3480,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         stroke="#f43f5e"
                         strokeDasharray="3 3"
                         strokeWidth={1.5}
-                        label={{ position: 'bottom', value: `Put Wall $${keyLevels.put_wall}`, fill: '#f43f5e', fontSize: 10 }}
+                        label={{ position: 'insideBottomRight', value: `Put Wall $${keyLevels.put_wall}`, fill: '#f43f5e', fontSize: 10 }}
                       />
                     )}
                     {greekProjection?.pin_equilibrium_anchor && (
@@ -2999,7 +3489,7 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                         stroke="#38bdf8"
                         strokeDasharray="2 2"
                         strokeWidth={1}
-                        label={{ position: 'insideTopLeft', value: `Gamma Pin Equilibrium $${greekProjection.pin_equilibrium_anchor}`, fill: '#38bdf8', fontSize: 10 }}
+                        label={{ position: 'insideTopLeft', value: `Gamma Pin $${greekProjection.pin_equilibrium_anchor}`, fill: '#38bdf8', fontSize: 10 }}
                       />
                     )}
                     <Line
@@ -3052,20 +3542,23 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
                 {activeChartMode === 'options_impact' && optionsImpact && (
                   <ComposedChart
                     data={optionsImpact.breakdown_chart_data || []}
-                    margin={{ top: 25, right: 30, left: 20, bottom: 25 }}
+                    margin={{ top: 28, right: 30, left: 28, bottom: 26 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis
                       dataKey="category"
+                      interval={0}
+                      height={48}
                       stroke="#94a3b8"
-                      tick={{ fill: '#cbd5e1', fontSize: 11, fontFamily: 'monospace' }}
-                      label={{ value: 'Market Volume Category', position: 'insideBottom', offset: -10, fill: '#94a3b8', fontSize: 11 }}
+                      tick={{ fill: '#cbd5e1', fontSize: 10, fontFamily: 'monospace' }}
+                      label={{ value: 'Market Volume Category', position: 'insideBottom', offset: 2, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <YAxis
+                      width={78}
                       stroke="#94a3b8"
                       tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' }}
                       tickFormatter={(val) => `${(val / 1e6).toFixed(1)}M`}
-                      label={{ value: 'Volume (Millions of Shares)', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+                      label={{ value: 'Volume (Millions of Shares)', angle: -90, position: 'insideLeft', dx: -12, fill: '#94a3b8', fontSize: 11 }}
                     />
                     <RechartsTooltip
                       contentStyle={{ backgroundColor: 'rgba(10, 14, 23, 0.95)', borderColor: '#334155', borderRadius: '8px', color: 'white', fontFamily: 'monospace' }}
@@ -3499,7 +3992,8 @@ export default function GexProfilerSuite({ initialTicker = 'SPY' }) {
               </div>
             )}
         </>
-      )}
+        );
+      })()}
     </div>
   );
 }

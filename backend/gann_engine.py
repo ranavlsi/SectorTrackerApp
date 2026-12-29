@@ -16,16 +16,221 @@ Implements institutional W.D. Gann price and time methodologies:
 
 import os
 import math
+import json
 import datetime
 import numpy as np
 import pandas as pd
 import yfinance as yf
 
-# Liquid core universe for screening
+try:
+    from backend.gann_calibrator import (
+        auto_price_scale,
+        sq9_degree_from_anchor,
+        sq9_price_from_anchor,
+        solar_longitude_deg,
+        compute_price_time_lock,
+        compute_sq9_respect_backtest,
+        score_gann_calibrated,
+        load_gann_calibration,
+    )
+except ImportError:
+    from gann_calibrator import (
+        auto_price_scale,
+        sq9_degree_from_anchor,
+        sq9_price_from_anchor,
+        solar_longitude_deg,
+        compute_price_time_lock,
+        compute_sq9_respect_backtest,
+        score_gann_calibrated,
+        load_gann_calibration,
+    )
+
+# Fallback liquid core universe (auto-expanded to top 200 liquid DuckDB equities during batch scans)
 CORE_GANN_UNIVERSE = [
     "SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA",
     "AMD", "AVGO", "SMCI", "ARM", "PLTR", "COIN", "NFLX", "OXY", "XYL"
 ]
+
+_CROSS_ENGINE_CACHE = {"ts": 0.0, "map": {}}
+
+
+def _load_cross_engine_confluence_map(ttl_sec=120.0):
+    """Caches Market Profile VAH/VAL/POC, Naked VPOCs, AVWAPs, and Options Max Pain per ticker."""
+    now_ts = datetime.datetime.now().timestamp()
+    if _CROSS_ENGINE_CACHE["map"] and (now_ts - _CROSS_ENGINE_CACHE["ts"]) < ttl_sec:
+        return _CROSS_ENGINE_CACHE["map"]
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    mp_path = os.path.join(base_dir, "data", "market_profile_screener.json")
+    out = {}
+    if os.path.exists(mp_path):
+        try:
+            with open(mp_path, "r") as f:
+                mp = json.load(f)
+            for s in mp.get("stocks") or []:
+                sym = str(s.get("ticker", "")).upper().strip()
+                if not sym:
+                    continue
+                levels = []
+                lv_sum = s.get("levels_summary") or {}
+                for h_key, h_lbl in (("21d", "MP 21D"), ("63d", "MP 63D")):
+                    h_obj = lv_sum.get(h_key) or {}
+                    for lv_k, lv_tag in (("vah", "VAH"), ("poc", "POC"), ("val", "VAL")):
+                        px = h_obj.get(lv_k)
+                        if px and float(px) > 0:
+                            levels.append({"price": float(px), "tag": f"{h_lbl} {lv_tag}"})
+                for nv in (s.get("naked_vpocs") or [])[:2]:
+                    if nv.get("price"):
+                        levels.append({"price": float(nv["price"]), "tag": "Naked VPOC"})
+                for av in (s.get("approaching_avwaps") or [])[:2]:
+                    if av.get("price"):
+                        levels.append({"price": float(av["price"]), "tag": av.get("label") or "AVWAP"})
+                opt = s.get("options_data") or {}
+                if opt.get("max_pain"):
+                    levels.append({"price": float(opt["max_pain"]), "tag": "Max Pain"})
+                tpo_sum = s.get("tpo_summary") or {}
+                for w_k, w_tag in (("call_wall", "Call Wall"), ("put_wall", "Put Wall"), ("wtd_avwap", "WTD AVWAP")):
+                    if tpo_sum.get(w_k):
+                        levels.append({"price": float(tpo_sum[w_k]), "tag": w_tag})
+                out[sym] = levels
+        except Exception:
+            pass
+
+    _CROSS_ENGINE_CACHE["ts"] = now_ts
+    _CROSS_ENGINE_CACHE["map"] = out
+    return out
+
+
+def _load_live_rth_overlay():
+    """Loads active-session live bars from intraday_live.parquet indexed by upper ticker."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    live_path = os.path.join(base_dir, "data", "intraday_live.parquet")
+    if not os.path.exists(live_path):
+        return {}
+    try:
+        import duckdb
+        con = duckdb.connect()
+        df = con.execute(f"SELECT Ticker, Open, High, Low, Close, Volume, Timestamp FROM '{live_path}'").df()
+        con.close()
+        if df is None or df.empty:
+            return {}
+        ts_utc = pd.to_datetime(df["Timestamp"], utc=True, errors="coerce")
+        try:
+            import pytz
+            et_tz = pytz.timezone("US/Eastern")
+            ts_et = ts_utc.dt.tz_convert(et_tz)
+            now_et = datetime.datetime.now(et_tz)
+            # Active ET date or most recent live date in parquet
+            latest_d = ts_et.max().date() if not ts_et.empty else now_et.date()
+            if (now_et.date() - latest_d).days > 4:
+                return {}
+            df = df[ts_et.dt.date == latest_d].copy()
+            df["_ts"] = ts_et[ts_et.dt.date == latest_d]
+        except Exception:
+            df["_ts"] = ts_utc
+        if df.empty:
+            return {}
+        df = df.sort_values("_ts")
+        out = {}
+        for sym, grp in df.groupby("Ticker"):
+            sym_u = str(sym).upper().strip()
+            last_row = grp.iloc[-1]
+            out[sym_u] = {
+                "date": str(last_row["_ts"])[:10],
+                "open": float(grp.iloc[0]["Open"]),
+                "high": float(grp["High"].astype(float).max()),
+                "low": float(grp["Low"].astype(float).min()),
+                "close": float(last_row["Close"]),
+                "volume": float(grp["Volume"].astype(float).sum()),
+            }
+        return out
+    except Exception:
+        return {}
+
+
+def _apply_live_overlay_to_df(df, live_bar):
+    """Applies live intraday RTH OHLC cleanly onto the daily DataFrame without lookahead/duplicate rows."""
+    if df is None or df.empty or not live_bar:
+        return df
+    df = df.copy()
+    live_dt = pd.to_datetime(live_bar["date"]).tz_localize(None)
+    last_dt = pd.to_datetime(df.iloc[-1]["Date"]).tz_localize(None)
+    if live_dt.date() == last_dt.date():
+        idx = df.index[-1]
+        df.at[idx, "High"] = max(float(df.at[idx, "High"]), live_bar["high"])
+        df.at[idx, "Low"] = min(float(df.at[idx, "Low"]), live_bar["low"])
+        df.at[idx, "Close"] = live_bar["close"]
+        if live_bar["volume"] > 0:
+            df.at[idx, "Volume"] = max(float(df.at[idx, "Volume"]), live_bar["volume"])
+    elif live_dt.date() > last_dt.date():
+        new_row = pd.DataFrame([{
+            "Date": live_dt,
+            "Open": live_bar["open"],
+            "High": live_bar["high"],
+            "Low": live_bar["low"],
+            "Close": live_bar["close"],
+            "Volume": max(1.0, live_bar["volume"]),
+        }])
+        df = pd.concat([df, new_row], ignore_index=True)
+    return df
+
+
+def _load_batch_ohlcv_duckdb(symbols=None, max_tickers=2000, min_avg_vol=1500000, lookback_days=340):
+    """Loads all liquid equities (avg vol >= min_avg_vol) up to max_tickers in ONE DuckDB scan + live RTH overlay."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    lakehouse_path = os.path.join(base_dir, "data", "daily_ohlcv.parquet")
+    if not os.path.exists(lakehouse_path):
+        return {}, False
+
+    try:
+        import duckdb
+        con = duckdb.connect()
+        if symbols:
+            target_syms = [str(s).upper().strip() for s in symbols if s]
+        else:
+            top_df = con.execute(
+                f"""
+                SELECT Ticker
+                FROM '{lakehouse_path}'
+                GROUP BY Ticker
+                HAVING count(*) >= 260 AND avg(Volume) >= {int(min_avg_vol)} AND max(Close) >= 8.0
+                ORDER BY avg(Volume) DESC
+                LIMIT {int(max_tickers)}
+                """
+            ).df()
+            target_syms = [str(x).upper().strip() for x in top_df["Ticker"].tolist()]
+
+        if not target_syms:
+            con.close()
+            return {}, False
+
+        ph = ",".join(f"'{t}'" for t in target_syms)
+        cutoff = (datetime.datetime.now() - datetime.timedelta(days=int(lookback_days * 1.6))).strftime("%Y-%m-%d")
+        raw = con.execute(
+            f"""
+            SELECT Date, Ticker, Open, High, Low, Close, Volume
+            FROM '{lakehouse_path}'
+            WHERE Ticker IN ({ph}) AND Date >= '{cutoff}'
+            ORDER BY Ticker, Date ASC
+            """
+        ).df()
+        con.close()
+
+        live_map = _load_live_rth_overlay()
+        raw["Date"] = pd.to_datetime(raw["Date"]).dt.tz_localize(None)
+        dfs = {}
+        for sym, grp in raw.groupby("Ticker", sort=False):
+            sym_u = str(sym).upper().strip()
+            gdf = grp[["Date", "Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close", "High", "Low"]).tail(lookback_days).reset_index(drop=True)
+            if len(gdf) < 30:
+                continue
+            if sym_u in live_map:
+                gdf = _apply_live_overlay_to_df(gdf, live_map[sym_u])
+            dfs[sym_u] = gdf
+        return dfs, bool(live_map)
+    except Exception as e:
+        print(f"[Gann Engine] Batch DuckDB load warning: {e}")
+        return {}, False
 
 def fetch_ohlcv_from_lakehouse(ticker, lookback_days=320):
     """Attempts to load daily OHLCV from the local Lakehouse parquet database."""
@@ -71,27 +276,34 @@ def fetch_ohlcv_from_yfinance(ticker, lookback_days=320):
         return None
 
 def get_stock_data(ticker, lookback_days=350):
-    """Loads OHLCV from lakehouse if present, otherwise fetches from Yahoo Finance."""
+    """Loads OHLCV from lakehouse + live RTH overlay if present, otherwise fetches from Yahoo Finance."""
     df = fetch_ohlcv_from_lakehouse(ticker, lookback_days)
     if df is None or len(df) < 30:
         df = fetch_ohlcv_from_yfinance(ticker, lookback_days)
     if df is not None:
         df = df.dropna(subset=['Close', 'High', 'Low']).reset_index(drop=True)
+        live_map = _load_live_rth_overlay()
+        sym_u = ticker.upper().strip()
+        if sym_u in live_map:
+            df = _apply_live_overlay_to_df(df, live_map[sym_u])
     return df
 
 def calculate_gann_indicators(df):
-    """Enriches OHLCV with True Range, ATR, 20/50 SMAs, and Volume moving averages."""
+    """Enriches OHLCV with vectorized True Range, ATR, 20/50/200 SMAs, and Volume moving averages."""
     if df is None or len(df) < 14:
         return df
-    
-    highs = df['High'].values
-    lows = df['Low'].values
-    closes = df['Close'].values
-    
-    tr = np.zeros(len(df))
+
+    highs = df['High'].to_numpy(dtype=float)
+    lows = df['Low'].to_numpy(dtype=float)
+    closes = df['Close'].to_numpy(dtype=float)
+
+    tr = np.empty(len(df), dtype=float)
     tr[0] = highs[0] - lows[0]
-    for i in range(1, len(df)):
-        tr[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
+    if len(df) > 1:
+        tr[1:] = np.maximum(
+            highs[1:] - lows[1:],
+            np.maximum(np.abs(highs[1:] - closes[:-1]), np.abs(lows[1:] - closes[:-1]))
+        )
     df['TR'] = tr
     df['ATR20'] = df['TR'].rolling(20, min_periods=5).mean()
     df['SMA20'] = df['Close'].rolling(20, min_periods=5).mean()
@@ -115,33 +327,38 @@ def compute_gann_mechanical_swings(df, min_bars=2):
     n = len(df)
     if n < 10:
         return {'swings': [], 'current_trend': 'NEUTRAL', 'bars_in_swing': 0, 'swing_change_pct': 0.0}
-        
+
+    highs = df['High'].to_numpy(dtype=float)
+    lows = df['Low'].to_numpy(dtype=float)
+    closes = df['Close'].to_numpy(dtype=float)
+    dates = pd.to_datetime(df['Date']).dt.strftime('%Y-%m-%d').to_numpy()
+
     swings = []
     cur_dir = 1  # 1 = Up Swing, -1 = Down Swing
-    swing_start_price = float(df.iloc[0]['Low'])
+    swing_start_price = float(lows[0])
     cur_extreme_idx = 0
-    cur_extreme_price = float(df.iloc[0]['High'])
-    
+    cur_extreme_price = float(highs[0])
+
     swings.append({
         'idx': 0,
-        'date': df.iloc[0]['Date'].strftime('%Y-%m-%d'),
+        'date': str(dates[0]),
         'price': swing_start_price,
         'type': 'LOW'
     })
-    
+
     for i in range(1, n):
-        h = float(df.iloc[i]['High'])
-        l = float(df.iloc[i]['Low'])
-        
+        h = float(highs[i])
+        l = float(lows[i])
+
         if cur_dir == 1:
             if h > cur_extreme_price:
                 cur_extreme_price = h
                 cur_extreme_idx = i
             # 2-bar reversal confirmation down
-            if i >= cur_extreme_idx + min_bars and l < float(df.iloc[i-1]['Low']) and float(df.iloc[i-1]['Low']) < float(df.iloc[i-2]['Low']):
+            if i >= 2 and i >= cur_extreme_idx + min_bars and l < lows[i - 1] and lows[i - 1] < lows[i - 2]:
                 swings.append({
                     'idx': cur_extreme_idx,
-                    'date': df.iloc[cur_extreme_idx]['Date'].strftime('%Y-%m-%d'),
+                    'date': str(dates[cur_extreme_idx]),
                     'price': round(cur_extreme_price, 2),
                     'type': 'HIGH'
                 })
@@ -153,30 +370,30 @@ def compute_gann_mechanical_swings(df, min_bars=2):
                 cur_extreme_price = l
                 cur_extreme_idx = i
             # 2-bar reversal confirmation up
-            if i >= cur_extreme_idx + min_bars and h > float(df.iloc[i-1]['High']) and float(df.iloc[i-1]['High']) > float(df.iloc[i-2]['High']):
+            if i >= 2 and i >= cur_extreme_idx + min_bars and h > highs[i - 1] and highs[i - 1] > highs[i - 2]:
                 swings.append({
                     'idx': cur_extreme_idx,
-                    'date': df.iloc[cur_extreme_idx]['Date'].strftime('%Y-%m-%d'),
+                    'date': str(dates[cur_extreme_idx]),
                     'price': round(cur_extreme_price, 2),
                     'type': 'LOW'
                 })
                 cur_dir = 1
                 cur_extreme_price = h
                 cur_extreme_idx = i
-                
+
     # Active swing tip
     swings.append({
         'idx': cur_extreme_idx,
-        'date': df.iloc[cur_extreme_idx]['Date'].strftime('%Y-%m-%d'),
+        'date': str(dates[cur_extreme_idx]),
         'price': round(cur_extreme_price, 2),
         'type': 'HIGH' if cur_dir == 1 else 'LOW',
         'is_active': True
     })
-    
+
     last_confirmed = swings[-2] if len(swings) >= 2 else swings[0]
-    current_close = float(df.iloc[-1]['Close'])
+    current_close = float(closes[-1])
     bars_in_swing = (n - 1) - cur_extreme_idx
-    swing_change_pct = round(((current_close - last_confirmed['price']) / last_confirmed['price']) * 100.0, 1)
+    swing_change_pct = round(((current_close - last_confirmed['price']) / max(0.01, last_confirmed['price'])) * 100.0, 1)
     
     return {
         'swings': swings,
@@ -422,11 +639,11 @@ def compute_dual_gann_fan_angles(anchors, current_close, days_ahead=40):
 # ==============================================================================
 # 4. SQUARE OF 9 NUMERICAL MATRIX (81-CELL SPIRAL TABLE GENERATOR)
 # ==============================================================================
-def generate_square_of_9_matrix(current_price, anchor_price, size=9):
+def generate_square_of_9_matrix(current_price, anchor_price, price_scale=None, size=9):
     """
     Generates the authentic W.D. Gann Square of 9 Spiral Matrix (81 concentric cells).
-    Maps Cardinal Cross (N, S, E, W axes) and Fixed Cross (NE, SE, SW, NW diagonals).
-    Identifies the exact coordinate cell (row, col) corresponding to current market price.
+    Uses canonical Square of 9 spiral root math (+2.0 in sqrt(P * scale) per 360° ring)
+    with price-tier normalization so $13 and $900 stocks share accurate wheel spacing.
     """
     center = size // 2
     int_grid = np.zeros((size, size), dtype=int)
@@ -452,7 +669,8 @@ def generate_square_of_9_matrix(current_price, anchor_price, size=9):
             m_idx += 1
         steps += 1
         
-    root_base = math.sqrt(max(1.0, anchor_price))
+    p_scale = float(price_scale) if (price_scale is not None and price_scale > 0) else auto_price_scale(max(current_price, anchor_price))
+    root_base = math.sqrt(max(0.01, anchor_price * p_scale))
     cells = []
     closest_dist = float('inf')
     active_cell = (center, center)
@@ -471,8 +689,14 @@ def generate_square_of_9_matrix(current_price, anchor_price, size=9):
             is_cardinal = (row == center) or (col == center)
             is_fixed = (abs(row - center) == abs(col - center)) and (ring > 0)
             
-            # Scaled price representation
-            cell_price = round((root_base + (num - 1) * 0.15) ** 2, 2)
+            # Canonical Square of 9 concentric progression: 8*ring cells advance Δsqrt = +2.0 per orbit
+            if ring == 0:
+                delta_root = 0.0
+            else:
+                inner_sq = (2 * ring - 1) ** 2
+                pos_in_ring = max(1, num - inner_sq)
+                delta_root = (ring - 1) * 2.0 + pos_in_ring * (2.0 / (8.0 * ring))
+            cell_price = round(((root_base + delta_root) ** 2) / p_scale, 2)
             dist = abs(cell_price - current_price)
             if dist < closest_dist:
                 closest_dist = dist
@@ -499,6 +723,8 @@ def generate_square_of_9_matrix(current_price, anchor_price, size=9):
             
     return {
         'size': size,
+        'price_scale': p_scale,
+        'anchor_price': round(anchor_price, 2),
         'active_cell': {'row': active_cell[0], 'col': active_cell[1]},
         'cells': cells
     }
@@ -521,95 +747,288 @@ SQ9_ASPECT_SPECS = [
     (360, '360° Full Cycle', 'COMPLETE_ORBIT', 2.00, '#fbbf24')
 ]
 
-def compute_square_of_9(p0, current_price, octaves=None):
+def _match_node_confluence(price, oct_prices, cross_levels):
+    """Matches a Gann price node against Octaves, Market Profile, AVWAP, and Options Walls within 1.25%."""
+    badges = []
+    seen = set()
+    for op in oct_prices:
+        if op > 0 and abs(price - op) / max(1.0, op) <= 0.0125:
+            tag = f"Octave ${op:.0f}"
+            if tag not in seen:
+                badges.append(tag)
+                seen.add(tag)
+            break
+    for cl in (cross_levels or []):
+        cp = float(cl.get("price") or 0.0)
+        tag = str(cl.get("tag") or "").strip()
+        if cp > 0 and tag and abs(price - cp) / max(1.0, cp) <= 0.0125:
+            if tag not in seen:
+                badges.append(tag)
+                seen.add(tag)
+    return {
+        "has_confluence": len(badges) > 0,
+        "confluence_count": len(badges),
+        "confluence_badges": badges[:4],
+        "confluence_label": " + ".join(badges[:3]),
+    }
+
+
+def _build_anchor_sq9_targets(anchor_px, current_price, p_scale, oct_prices, cross_levels):
+    """Builds non-drifting Pivot-Anchored Square of 9 resistance/support steps surrounding Spot."""
+    deg_traveled, orbit_pos = sq9_degree_from_anchor(current_price, anchor_px, p_scale)
+    spec_list = list(SQ9_ASPECT_SPECS[1:])
+    upside = []
+    # Find next 11 aspect stops strictly above current_price anchored to anchor_px
+    base_orbit = math.floor(deg_traveled / 360.0) * 360.0
+    k_orbit = 0
+    while len(upside) < 11 and k_orbit <= 8:
+        orb_offset = base_orbit + k_orbit * 360.0
+        for deg, name, aspect_type, _, col in spec_list:
+            abs_deg = orb_offset + deg
+            px = sq9_price_from_anchor(anchor_px, abs_deg, p_scale)
+            if px > current_price * 1.003:
+                gain_pct = round(((px - current_price) / current_price) * 100.0, 1)
+                conf = _match_node_confluence(px, oct_prices, cross_levels)
+                upside.append({
+                    "deg": deg,
+                    "abs_deg": round(abs_deg, 1),
+                    "name": name,
+                    "price": px,
+                    "gain_pct": gain_pct,
+                    "type": aspect_type,
+                    "color": col,
+                    **conf,
+                })
+                if len(upside) >= 11:
+                    break
+        k_orbit += 1
+
+    # Fallback if somehow empty
+    if not upside:
+        for deg, name, aspect_type, _, col in spec_list:
+            px = sq9_price_from_anchor(current_price, deg, p_scale)
+            conf = _match_node_confluence(px, oct_prices, cross_levels)
+            upside.append({
+                "deg": deg, "abs_deg": float(deg), "name": name, "price": px,
+                "gain_pct": round(((px - current_price) / current_price) * 100.0, 1),
+                "type": aspect_type, "color": col, **conf,
+            })
+
+    # Supports strictly below current_price along the same anchor spiral
+    downside = []
+    for k_back in range(0, 6):
+        orb_offset = base_orbit - k_back * 360.0
+        for deg, name, aspect_type, _, col in reversed(SQ9_ASPECT_SPECS):
+            abs_deg = orb_offset + deg
+            px = sq9_price_from_anchor(anchor_px, abs_deg, p_scale)
+            if 0.5 < px < current_price * 0.997:
+                drop_pct = round(abs((current_price - px) / current_price) * 100.0, 1)
+                conf = _match_node_confluence(px, oct_prices, cross_levels)
+                downside.append({
+                    "deg": deg if deg > 0 else 360,
+                    "abs_deg": round(abs_deg, 1),
+                    "name": name,
+                    "price": px,
+                    "drop_pct": drop_pct,
+                    "type": aspect_type,
+                    "color": col,
+                    **conf,
+                })
+                if len(downside) >= 11:
+                    break
+        if len(downside) >= 11:
+            break
+
+    if not downside:
+        for deg, name, aspect_type, _, col in spec_list:
+            px = sq9_price_from_anchor(current_price, -deg, p_scale)
+            conf = _match_node_confluence(px, oct_prices, cross_levels)
+            downside.append({
+                "deg": deg, "abs_deg": float(-deg), "name": name, "price": px,
+                "drop_pct": round(abs((current_price - px) / current_price) * 100.0, 1),
+                "type": aspect_type, "color": col, **conf,
+            })
+
+    return deg_traveled, orbit_pos, upside, downside
+
+
+def compute_square_of_9(
+    p0,
+    current_price,
+    octaves=None,
+    anchors=None,
+    current_date=None,
+    swings=None,
+    cross_levels=None,
+    price_scale_override=None,
+    include_full_studio=True,
+):
     """
-    Computes Square of 9 root spiral price vibration levels from current price and anchor.
-    Classifies aspect geometry and detects confluence nodes.
+    Upgraded Wheel v4.0 Square of 9 Harmonic Engine:
+      - Pivot-Anchored (non-drifting) + Auto-Scaled Square of 9 across 4 Anchor Sets
+      - True Astronomical Solar Longitude vs Cycle Elapsed Degree + Price-Time Lock
+      - Historical Gann Swing Respect Backtest (% turns on Cardinal/Fixed axes)
+      - Cross-Engine Confluence Tags (Market Profile VAH/VAL/POC, Naked VPOC, AVWAP, Options Walls)
+      - Wheel Geometry Modes: SQ9, HEXAGON_24 (Wheel of 24), SQ144 (1/8..8/8 Master Cycle)
     """
-    root_curr = math.sqrt(max(0.1, current_price))
-    root_p0 = math.sqrt(max(0.1, p0))
-    
-    ring_level = max(1, math.ceil((root_curr - 1.0) / 2.0))
-    deg_traveled = (root_curr - root_p0) * 180.0
-    orbit_position = round(deg_traveled % 360.0, 1)
-    if orbit_position < 0:
-        orbit_position += 360.0
-        
-    upside_targets = []
-    downside_supports = []
+    p_scale = float(price_scale_override) if (price_scale_override is not None and price_scale_override > 0) else auto_price_scale(max(current_price, p0))
     oct_prices = [e['price'] for e in (octaves or [])]
-    
-    for deg, name, aspect_type, root_shift, col in SQ9_ASPECT_SPECS[1:]:
-        target_p = round((root_curr + root_shift) ** 2, 2)
-        gain_pct = round(((target_p - current_price) / current_price) * 100.0, 1)
-        
-        has_confluence = False
-        confluence_label = ""
-        for op in oct_prices:
-            if abs(target_p - op) / max(1.0, op) <= 0.015:
-                has_confluence = True
-                confluence_label = f"Confluence with Octave ${op:.0f}"
-                break
-                
-        upside_targets.append({
-            'deg': deg,
-            'name': name,
-            'price': target_p,
-            'gain_pct': gain_pct,
-            'type': aspect_type,
-            'color': col,
-            'has_confluence': has_confluence,
-            'confluence_label': confluence_label
-        })
-        
-        sup_p = round(max(1.0, (root_curr - root_shift) ** 2), 2)
-        drop_pct = round(abs((current_price - sup_p) / current_price) * 100.0, 1)
-        
-        has_sup_confluence = False
-        sup_confluence_label = ""
-        for op in oct_prices:
-            if abs(sup_p - op) / max(1.0, op) <= 0.015:
-                has_sup_confluence = True
-                sup_confluence_label = f"Confluence with Octave ${op:.0f}"
-                break
-                
-        downside_supports.append({
-            'deg': deg,
-            'name': name,
-            'price': sup_p,
-            'drop_pct': drop_pct,
-            'type': aspect_type,
-            'color': col,
-            'has_confluence': has_sup_confluence,
-            'confluence_label': sup_confluence_label
-        })
-        
+
+    deg_traveled, orbit_position, upside_targets, downside_supports = _build_anchor_sq9_targets(
+        p0, current_price, p_scale, oct_prices, cross_levels
+    )
+    root_curr_s = math.sqrt(max(0.01, current_price * p_scale))
+    ring_level = max(1, math.ceil((root_curr_s - 1.0) / 2.0))
+
+    # Build 4 selectable Anchor Sets only when full Studio UI is requested
+    anchor_sets = {}
+    if include_full_studio:
+        if anchors:
+            low_a = anchors.get('anchor_low') or {}
+            high_a = anchors.get('anchor_high') or {}
+            if low_a.get('price'):
+                d_t, d_o, up_a, dn_a = _build_anchor_sq9_targets(low_a['price'], current_price, p_scale, oct_prices, cross_levels)
+                anchor_sets['ANCHOR_LOW'] = {
+                    'key': 'ANCHOR_LOW', 'label': 'Anchor Low', 'anchor_price': low_a['price'],
+                    'anchor_date': low_a.get('date', ''), 'elapsed_days': low_a.get('elapsed_days', 0),
+                    'current_degree': d_o, 'degrees_traveled': d_t,
+                    'upside_targets': up_a, 'downside_supports': dn_a,
+                }
+            if high_a.get('price'):
+                d_t, d_o, up_a, dn_a = _build_anchor_sq9_targets(high_a['price'], current_price, p_scale, oct_prices, cross_levels)
+                anchor_sets['ANCHOR_HIGH'] = {
+                    'key': 'ANCHOR_HIGH', 'label': 'Anchor High', 'anchor_price': high_a['price'],
+                    'anchor_date': high_a.get('date', ''), 'elapsed_days': high_a.get('elapsed_days', 0),
+                    'current_degree': d_o, 'degrees_traveled': d_t,
+                    'upside_targets': up_a, 'downside_supports': dn_a,
+                }
+        confirmed_sw = [s for s in (swings or []) if not s.get('is_active')]
+        if confirmed_sw:
+            ls = confirmed_sw[-1]
+            d_t, d_o, up_a, dn_a = _build_anchor_sq9_targets(ls['price'], current_price, p_scale, oct_prices, cross_levels)
+            anchor_sets['LAST_SWING'] = {
+                'key': 'LAST_SWING', 'label': f"Last Swing ({ls.get('type', 'PIVOT')})", 'anchor_price': ls['price'],
+                'anchor_date': ls.get('date', ''), 'elapsed_days': 0,
+                'current_degree': d_o, 'degrees_traveled': d_t,
+                'upside_targets': up_a, 'downside_supports': dn_a,
+            }
+        # Spot Anchor (traditional immediate spot spiral)
+        _, _, spot_up, spot_dn = _build_anchor_sq9_targets(current_price, current_price, p_scale, oct_prices, cross_levels)
+        anchor_sets['SPOT'] = {
+            'key': 'SPOT', 'label': 'Live Spot', 'anchor_price': round(current_price, 2),
+            'anchor_date': str(current_date)[:10] if current_date else '', 'elapsed_days': 0,
+            'current_degree': 0.0, 'degrees_traveled': 0.0,
+            'upside_targets': spot_up, 'downside_supports': spot_dn,
+        }
+
     next_sq9_res = upside_targets[0]
-    major_sq9_res = upside_targets[2]
+    major_sq9_res = next((t for t in upside_targets if t['deg'] in (90, 180, 270, 360)), upside_targets[min(2, len(upside_targets) - 1)])
     nearest_sq9_sup = downside_supports[0]
-    
-    is_cardinal = any(abs(orbit_position - c) <= 8.0 for c in [0, 90, 180, 270, 360])
-    is_fixed = any(abs(orbit_position - f) <= 8.0 for f in [45, 135, 225, 315])
-    is_trine = any(abs(orbit_position - t) <= 8.0 for t in [60, 120, 240, 300])
-    
-    aspect_label = "Cardinal Cross Alignment" if is_cardinal else "Fixed Cross Harmonic" if is_fixed else "Hexagon Trine Alignment" if is_trine else "Orbital Spiral"
-    
-    # Generate 81-cell matrix
-    matrix_grid = generate_square_of_9_matrix(current_price, p0, size=9)
-    
+
+    def _c_dist(a, b):
+        d = abs((a % 360.0) - (b % 360.0))
+        return 360.0 - d if d > 180.0 else d
+
+    is_cardinal = any(_c_dist(orbit_position, c) <= 8.0 for c in [0, 90, 180, 270])
+    is_fixed = any(_c_dist(orbit_position, f) <= 8.0 for f in [45, 135, 225, 315])
+    is_trine = any(_c_dist(orbit_position, t) <= 8.0 for t in [60, 120, 240, 300])
+
+    aspect_label = (
+        "Cardinal Cross Alignment" if is_cardinal else
+        "Fixed Cross Harmonic" if is_fixed else
+        "Hexagon Trine Alignment" if is_trine else
+        "Orbital Spiral"
+    )
+
+    # Dual Coordinate Solar + Cycle Time & Price-Time Lock
+    cur_dt = current_date
+    if cur_dt is None:
+        cur_dt = datetime.datetime.now()
+    elif hasattr(cur_dt, 'to_pydatetime'):
+        cur_dt = cur_dt.to_pydatetime()
+    elif isinstance(cur_dt, str):
+        cur_dt = datetime.datetime.strptime(cur_dt[:10], '%Y-%m-%d')
+
+    solar_deg = solar_longitude_deg(cur_dt)
+    primary_anchor_obj = (anchors or {}).get('primary_anchor') or {}
+    anchor_date_str = primary_anchor_obj.get('anchor_date')
+    anchor_solar_deg = solar_longitude_deg(anchor_date_str) if anchor_date_str else solar_deg
+    elapsed_days = int(primary_anchor_obj.get('elapsed_days') or 0)
+    cycle_time_deg = round(elapsed_days % 360.0, 1)
+    price_time_lock = compute_price_time_lock(orbit_position, solar_deg, cycle_time_deg, tol_deg=6.0)
+
+    # Wheel Geometry Modes & Matrix (only built when include_full_studio is True)
+    hex_nodes = []
+    sq144_nodes = []
+    upcoming_turn_dates = []
+    if include_full_studio:
+        if anchor_date_str:
+            anchor_dt_obj = datetime.datetime.strptime(anchor_date_str[:10], '%Y-%m-%d')
+            for cyc_d, cyc_lbl in [(30, '30d'), (45, '45d'), (90, '90d'), (120, '120d'), (144, '144d'), (180, '180d'), (270, '270d'), (360, '360d')]:
+                t_dt = anchor_dt_obj + datetime.timedelta(days=cyc_d)
+                delta_d = (t_dt - cur_dt).days
+                if -3 <= delta_d <= 150:
+                    upcoming_turn_dates.append({
+                        'name': cyc_lbl,
+                        'date': t_dt.strftime('%Y-%m-%d'),
+                        'short_date': t_dt.strftime('%b %d'),
+                        'delta_days': delta_d,
+                        'solar_deg': solar_longitude_deg(t_dt),
+                        'cycle_deg': cyc_d % 360,
+                    })
+
+        for h_deg in range(30, 361, 30):
+            h_px = sq9_price_from_anchor(current_price, h_deg, p_scale)
+            h_conf = _match_node_confluence(h_px, oct_prices, cross_levels)
+            hex_nodes.append({
+                'deg': h_deg,
+                'name': f"{h_deg}° ({'Hexagon' if h_deg % 60 == 0 else 'Wheel-24'})",
+                'price': h_px,
+                'gain_pct': round(((h_px - current_price) / current_price) * 100.0, 1),
+                **h_conf,
+            })
+
+        gbox = (anchors or {}).get('gann_box') or {}
+        box_lo = float(gbox.get('low_price') or p0)
+        box_rng = float(gbox.get('range_height') or max(1.0, current_price * 0.20))
+        for k_i in range(1, 9):
+            frac = k_i / 8.0
+            deg_eq = int(frac * 360)
+            px144 = round(box_lo + frac * box_rng, 2)
+            c144 = _match_node_confluence(px144, oct_prices, cross_levels)
+            sq144_nodes.append({
+                'deg': deg_eq,
+                'name': f"{int(k_i * 18)}/144 ({k_i}/8 Box)",
+                'price': px144,
+                'gain_pct': round(((px144 - current_price) / current_price) * 100.0, 1),
+                **c144,
+            })
+
+    # Historical Gann Swing Respect Backtest
+    respect_proof = compute_sq9_respect_backtest(swings or [], p0, p_scale, angle_tol_deg=9.0)
+
+    # Count total unique confluence tags across visible upside/downside nodes
+    all_badges = []
+    for n in upside_targets[:6] + downside_supports[:4]:
+        for b in (n.get('confluence_badges') or []):
+            if b not in all_badges:
+                all_badges.append(b)
+
+    matrix_grid = generate_square_of_9_matrix(current_price, p0, price_scale=p_scale, size=9) if include_full_studio else None
+
     channel_span = max(0.01, next_sq9_res['price'] - nearest_sq9_sup['price'])
     pos_in_channel = round(((current_price - nearest_sq9_sup['price']) / channel_span) * 100.0, 1)
-    
+
     sr_ladder = {
         'current_price': current_price,
-        'r1': {'name': 'R1 (45° Semi-Square)', 'deg': 45, 'price': upside_targets[0]['price'], 'gain_pct': upside_targets[0]['gain_pct'], 'has_confluence': upside_targets[0]['has_confluence']},
-        'r2': {'name': 'R2 (90° Square)', 'deg': 90, 'price': upside_targets[2]['price'], 'gain_pct': upside_targets[2]['gain_pct'], 'has_confluence': upside_targets[2]['has_confluence']},
-        'r3': {'name': 'R3 (135° Sesquisquare)', 'deg': 135, 'price': upside_targets[4]['price'] if len(upside_targets) > 4 else upside_targets[3]['price'], 'gain_pct': upside_targets[4]['gain_pct'] if len(upside_targets) > 4 else upside_targets[3]['gain_pct']},
-        'r4': {'name': 'R4 (180° Major Opposition)', 'deg': 180, 'price': upside_targets[5]['price'] if len(upside_targets) > 5 else upside_targets[4]['price'], 'gain_pct': upside_targets[5]['gain_pct'] if len(upside_targets) > 5 else upside_targets[4]['gain_pct']},
-        's1': {'name': 'S1 (45° Semi-Square)', 'deg': 45, 'price': downside_supports[0]['price'], 'drop_pct': abs(downside_supports[0]['drop_pct']), 'has_confluence': downside_supports[0]['has_confluence']},
-        's2': {'name': 'S2 (90° Square)', 'deg': 90, 'price': downside_supports[2]['price'], 'drop_pct': abs(downside_supports[2]['drop_pct']), 'has_confluence': downside_supports[2]['has_confluence']},
-        's3': {'name': 'S3 (135° Sesquisquare)', 'deg': 135, 'price': downside_supports[4]['price'] if len(downside_supports) > 4 else downside_supports[3]['price'], 'drop_pct': abs(downside_supports[4]['drop_pct']) if len(downside_supports) > 4 else abs(downside_supports[3]['drop_pct'])},
-        's4': {'name': 'S4 (180° Major Opposition)', 'deg': 180, 'price': downside_supports[5]['price'] if len(downside_supports) > 5 else downside_supports[4]['price'], 'drop_pct': abs(downside_supports[5]['drop_pct']) if len(downside_supports) > 5 else abs(downside_supports[4]['drop_pct'])},
+        'r1': {'name': f"R1 ({next_sq9_res['deg']}°)", 'deg': next_sq9_res['deg'], 'price': next_sq9_res['price'], 'gain_pct': next_sq9_res['gain_pct'], 'has_confluence': next_sq9_res['has_confluence']},
+        'r2': {'name': f"R2 ({major_sq9_res['deg']}°)", 'deg': major_sq9_res['deg'], 'price': major_sq9_res['price'], 'gain_pct': major_sq9_res['gain_pct'], 'has_confluence': major_sq9_res['has_confluence']},
+        'r3': {'name': 'R3 (+2 Nodes)', 'deg': upside_targets[4]['deg'] if len(upside_targets) > 4 else upside_targets[-1]['deg'], 'price': upside_targets[4]['price'] if len(upside_targets) > 4 else upside_targets[-1]['price'], 'gain_pct': upside_targets[4]['gain_pct'] if len(upside_targets) > 4 else upside_targets[-1]['gain_pct']},
+        'r4': {'name': 'R4 (+3 Nodes)', 'deg': upside_targets[6]['deg'] if len(upside_targets) > 6 else upside_targets[-1]['deg'], 'price': upside_targets[6]['price'] if len(upside_targets) > 6 else upside_targets[-1]['price'], 'gain_pct': upside_targets[6]['gain_pct'] if len(upside_targets) > 6 else upside_targets[-1]['gain_pct']},
+        's1': {'name': f"S1 (-{nearest_sq9_sup['deg']}°)", 'deg': nearest_sq9_sup['deg'], 'price': nearest_sq9_sup['price'], 'drop_pct': abs(nearest_sq9_sup['drop_pct']), 'has_confluence': nearest_sq9_sup['has_confluence']},
+        's2': {'name': 'S2 (-2 Nodes)', 'deg': downside_supports[2]['deg'] if len(downside_supports) > 2 else downside_supports[0]['deg'], 'price': downside_supports[2]['price'] if len(downside_supports) > 2 else downside_supports[0]['price'], 'drop_pct': abs(downside_supports[2]['drop_pct']) if len(downside_supports) > 2 else abs(downside_supports[0]['drop_pct']), 'has_confluence': downside_supports[2]['has_confluence'] if len(downside_supports) > 2 else False},
+        's3': {'name': 'S3 (-4 Nodes)', 'deg': downside_supports[4]['deg'] if len(downside_supports) > 4 else downside_supports[-1]['deg'], 'price': downside_supports[4]['price'] if len(downside_supports) > 4 else downside_supports[-1]['price'], 'drop_pct': abs(downside_supports[4]['drop_pct']) if len(downside_supports) > 4 else abs(downside_supports[-1]['drop_pct'])},
+        's4': {'name': 'S4 (-5 Nodes)', 'deg': downside_supports[5]['deg'] if len(downside_supports) > 5 else downside_supports[-1]['deg'], 'price': downside_supports[5]['price'] if len(downside_supports) > 5 else downside_supports[-1]['price'], 'drop_pct': abs(downside_supports[5]['drop_pct']) if len(downside_supports) > 5 else abs(downside_supports[-1]['drop_pct'])},
         'channel_spread_pct': round(((next_sq9_res['price'] - nearest_sq9_sup['price']) / current_price) * 100.0, 1),
         'channel_position_pct': pos_in_channel,
         'tactical_posture': (
@@ -621,9 +1040,10 @@ def compute_square_of_9(p0, current_price, octaves=None):
 
     return {
         'anchor_price': round(p0, 2),
+        'price_scale': p_scale,
         'ring_level': ring_level,
         'current_degree': orbit_position,
-        'degrees_traveled': round(deg_traveled, 1),
+        'degrees_traveled': deg_traveled,
         'aspect_label': aspect_label,
         'next_target_price': next_sq9_res['price'],
         'next_target_gain': next_sq9_res['gain_pct'],
@@ -635,9 +1055,23 @@ def compute_square_of_9(p0, current_price, octaves=None):
         'nearest_support_drop': nearest_sq9_sup['drop_pct'],
         'upside_targets': upside_targets,
         'downside_supports': downside_supports,
+        'anchor_sets': anchor_sets,
+        'solar_longitude_deg': solar_deg,
+        'anchor_solar_deg': anchor_solar_deg,
+        'cycle_time_deg': cycle_time_deg,
+        'price_time_lock': price_time_lock,
+        'upcoming_turn_dates': upcoming_turn_dates[:6],
+        'respect_proof': respect_proof,
+        'wheel_modes': {
+            'SQ9': {'label': 'Square of 9 (Spiral)'},
+            'HEXAGON_24': {'label': 'Hexagon / Wheel of 24 (60°/120°)', 'nodes': hex_nodes},
+            'SQ144': {'label': 'Square of 144 (Price-Time Box)', 'nodes': sq144_nodes},
+        },
+        'confluence_count': len(all_badges),
+        'top_confluence_badges': all_badges[:4],
         'sr_ladder': sr_ladder,
         'cardinal_aligned': is_cardinal or is_fixed,
-        'matrix_grid': matrix_grid
+        'matrix_grid': matrix_grid,
     }
 
 # ==============================================================================
@@ -1294,41 +1728,73 @@ def generate_annotated_gann_chart(df, anchors, fan_info, sq9_info, cycle_info, o
 # ==============================================================================
 # 10. PUBLIC API EXPORTS
 # ==============================================================================
-def get_detailed_stock_gann(ticker, lookback_bars=260):
-    """
-    Complete quantitative W.D. Gann analysis suite for a single stock.
-    """
-    df = get_stock_data(ticker, lookback_days=350)
+def _analyze_gann_from_df(ticker, df, lookback_bars=260, live_rth_applied=False, cross_map=None, cal_params=None):
+    """Shared quantitative W.D. Gann pipeline used identically for single stock detail & 200-stock screener."""
     if df is None or len(df) < 30:
         return {'error': f"Insufficient historical data to construct Gann geometry for {ticker}."}
-        
+
+    sym_u = ticker.upper().strip()
     df = calculate_gann_indicators(df)
-    current_close = float(df.iloc[-1]['Close'])
-    atr = float(df.iloc[-1].get('ATR20', 2.0))
-    current_date = df.iloc[-1]['Date']
-    
+    last_row = df.iloc[-1]
+    current_close = float(last_row['Close'])
+    atr = float(last_row.get('ATR20', 2.0))
+    if np.isnan(atr) or atr <= 0:
+        atr = max(0.5, current_close * 0.02)
+    current_date = last_row['Date']
+    sma50 = float(last_row.get('SMA50', current_close)) if not pd.isna(last_row.get('SMA50')) else current_close
+    sma200 = float(last_row.get('SMA200', current_close)) if not pd.isna(last_row.get('SMA200')) else current_close
+    rvol = float(last_row.get('RVOL', 1.0)) if not pd.isna(last_row.get('RVOL')) else 1.0
+
     anchors = detect_dual_gann_anchors(df)
     if not anchors:
         return {'error': f"Could not establish Gann dual anchors for {ticker}."}
-        
+
     primary = anchors['primary_anchor']
     fan_info = compute_dual_gann_fan_angles(anchors, current_close)
     octave_info = compute_three_squaring_methods_and_octaves(anchors, current_close)
-    sq9_info = compute_square_of_9(primary['anchor_price'], current_close, octave_info['eighths'])
-    cycle_info = compute_gann_time_confluence(anchors, current_date)
     swing_info = compute_gann_mechanical_swings(df, min_bars=2)
-    
+    c_levels = (cross_map if cross_map is not None else _load_cross_engine_confluence_map()).get(sym_u, [])
+
+    sq9_info = compute_square_of_9(
+        primary['anchor_price'],
+        current_close,
+        octaves=octave_info['eighths'],
+        anchors=anchors,
+        current_date=current_date,
+        swings=swing_info.get('swings', []),
+        cross_levels=c_levels,
+        include_full_studio=(lookback_bars > 0),
+    )
+    cycle_info = compute_gann_time_confluence(anchors, current_date)
     playbook = classify_enhanced_gann_setup(
         anchors, fan_info, sq9_info, cycle_info, octave_info, swing_info, current_close, atr, current_date=current_date
     )
-    
+
+    resp_proof = sq9_info.get('respect_proof') or {}
+    pt_lock = sq9_info.get('price_time_lock') or {}
+    cal_res = score_gann_calibrated({
+        'above_1x1': fan_info['above_1x1'],
+        'gann_swing_up': (swing_info['current_trend'] == 'UP'),
+        'above_sma50': (current_close >= sma50),
+        'above_sma200': (current_close >= sma200),
+        'respect_score': resp_proof.get('respect_score', 50.0),
+        'price_time_locked': bool(pt_lock.get('is_locked')),
+        'at_cardinal_fixed': bool(sq9_info.get('cardinal_aligned')),
+        'confluence_count': int(sq9_info.get('confluence_count', 0)),
+        'second_square_active': bool(anchors['second_square'].get('is_active')),
+        'is_squared': bool(octave_info.get('is_squared')),
+        'active_time_cluster': bool(cycle_info.get('active_window')),
+        'rvol': rvol,
+    }, params=cal_params)
+
     chart_data = generate_annotated_gann_chart(
         df, anchors, fan_info, sq9_info, cycle_info, octave_info, swing_info, limit_bars=lookback_bars
-    )
-    
+    ) if lookback_bars > 0 else None
+
     return {
-        'ticker': ticker.upper(),
-        'current_price': current_close,
+        'ticker': sym_u,
+        'current_price': round(current_close, 2),
+        'live_rth_applied': bool(live_rth_applied),
         'anchors': anchors,
         'anchor': primary,
         'gann_box': anchors['gann_box'],
@@ -1338,29 +1804,56 @@ def get_detailed_stock_gann(ticker, lookback_bars=260):
         'time_cycles': cycle_info,
         'octaves_and_squaring': octave_info,
         'gann_swings': swing_info,
+        'calibrated': cal_res,
         'playbook': playbook,
         'chart_data': chart_data
     }
 
+
+def get_detailed_stock_gann(ticker, lookback_bars=260):
+    """Complete quantitative W.D. Gann analysis suite for a single stock."""
+    df = get_stock_data(ticker, lookback_days=350)
+    live_map = _load_live_rth_overlay()
+    cal_data = load_gann_calibration()
+    return _analyze_gann_from_df(
+        ticker,
+        df,
+        lookback_bars=lookback_bars,
+        live_rth_applied=(ticker.upper().strip() in live_map),
+        cross_map=_load_cross_engine_confluence_map(),
+        cal_params=cal_data.get('deployed_params'),
+    )
+
+
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 GANN_CACHE_FILE = os.path.join(DATA_DIR, 'gann_screener.json')
 
-def run_gann_screener(symbols=None, force_refresh=False):
+def run_gann_screener(symbols=None, force_refresh=False, max_tickers=2000, min_avg_vol=1500000):
     """
-    Scans liquid universe across all Gann quantitative pillars and returns market breadth and scored setups.
+    Scans all liquid equities (avg vol >= 1.5M, ~1,735 stocks) via batch DuckDB + live RTH overlay.
     """
-    if not symbols:
-        symbols = CORE_GANN_UNIVERSE
-        
-    if not force_refresh and os.path.exists(GANN_CACHE_FILE):
+    if not force_refresh and not symbols and os.path.exists(GANN_CACHE_FILE):
         try:
             mtime = os.path.getmtime(GANN_CACHE_FILE)
             if (datetime.datetime.now().timestamp() - mtime) < 1800:
-                import json
                 with open(GANN_CACHE_FILE, 'r') as f:
-                    return json.load(f)
+                    cached = json.load(f)
+                if (cached.get('posture') or {}).get('total_scanned', 0) >= 500:
+                    return cached
         except Exception:
             pass
+
+    dfs_map, live_active = _load_batch_ohlcv_duckdb(symbols=symbols, max_tickers=max_tickers, min_avg_vol=min_avg_vol, lookback_days=340)
+    if not dfs_map:
+        for sym in (symbols or CORE_GANN_UNIVERSE):
+            d_single = get_stock_data(sym, lookback_days=340)
+            if d_single is not None and len(d_single) >= 30:
+                dfs_map[sym.upper()] = d_single
+
+    live_map = _load_live_rth_overlay() if live_active else {}
+    cross_map = _load_cross_engine_confluence_map()
+    cal_data = load_gann_calibration()
+    cal_params = cal_data.get('deployed_params')
 
     results = []
     bullish_1x1_count = 0
@@ -1370,13 +1863,23 @@ def run_gann_screener(symbols=None, force_refresh=False):
     confluence_window_count = 0
     second_square_count = 0
     swing_uptrend_count = 0
-    
-    for sym in symbols:
+    price_time_lock_count = 0
+    high_respect_count = 0
+    confluence_magnet_count = 0
+
+    for sym, df_sym in dfs_map.items():
         try:
-            res = get_detailed_stock_gann(sym, lookback_bars=180)
+            res = _analyze_gann_from_df(
+                sym,
+                df_sym,
+                lookback_bars=0,
+                live_rth_applied=(sym in live_map),
+                cross_map=cross_map,
+                cal_params=cal_params,
+            )
             if 'error' in res:
                 continue
-                
+
             pb = res['playbook']
             fan = res['fan_angles']
             sq9 = res['square_of_9']
@@ -1384,7 +1887,10 @@ def run_gann_screener(symbols=None, force_refresh=False):
             octv = res['octaves_and_squaring']
             sw = res['gann_swings']
             sec_sq = res['second_square']
-            
+            cal_res = res['calibrated']
+            resp = sq9.get('respect_proof') or {}
+            pt_lock = sq9.get('price_time_lock') or {}
+
             if fan['above_1x1']:
                 bullish_1x1_count += 1
             if octv['is_squared']:
@@ -1399,22 +1905,42 @@ def run_gann_screener(symbols=None, force_refresh=False):
                 second_square_count += 1
             if sw['current_trend'] == 'UP':
                 swing_uptrend_count += 1
-                
+            if pt_lock.get('is_locked'):
+                price_time_lock_count += 1
+            if float(resp.get('respect_score') or 0) >= 60.0:
+                high_respect_count += 1
+            if int(sq9.get('confluence_count') or 0) > 0:
+                confluence_magnet_count += 1
+
             next_turn_str = tc['milestones'][0]['target_date'] if tc['milestones'] else 'N/A'
             next_cycle_str = tc['milestones'][0]['name'] if tc['milestones'] else 'N/A'
-            
+
             results.append({
                 'ticker': sym,
                 'current_price': res['current_price'],
+                'live_rth_applied': res['live_rth_applied'],
                 'setup_name': pb['setup_name'],
                 'setup_key': pb['setup_key'],
                 'direction': pb['direction'],
                 'conviction': pb['conviction'],
+                'calibrated_score': cal_res['calibrated_score'],
+                'calibrated_tier': cal_res['calibrated_tier'],
+                'passed_gates': cal_res['passed_gates'],
                 'active_angle': fan['active_angle'],
                 'above_1x1': fan['above_1x1'],
                 'gann_swing_trend': sw['current_trend'],
                 'second_square_active': sec_sq['is_active'],
                 'current_sq9_degree': sq9['current_degree'],
+                'price_scale': sq9.get('price_scale', 1.0),
+                'solar_longitude_deg': sq9.get('solar_longitude_deg'),
+                'price_time_locked': bool(pt_lock.get('is_locked')),
+                'price_time_lock_label': pt_lock.get('label', ''),
+                'respect_score': resp.get('respect_score', 50.0),
+                'respect_tier': resp.get('respect_tier', 'MODERATE'),
+                'respect_hits': resp.get('hits_count', 0),
+                'respect_total': resp.get('total_swings', 0),
+                'confluence_count': sq9.get('confluence_count', 0),
+                'top_confluence_badges': sq9.get('top_confluence_badges', []),
                 'aspect_label': sq9.get('aspect_label', 'Orbital Spiral'),
                 'next_sq9_target': sq9['next_target_price'],
                 'next_sq9_gain': sq9['next_target_gain'],
@@ -1433,12 +1959,13 @@ def run_gann_screener(symbols=None, force_refresh=False):
             })
         except Exception:
             continue
-            
-    results.sort(key=lambda x: x['conviction'], reverse=True)
+
+    results.sort(key=lambda x: (x['calibrated_score'], x['conviction']), reverse=True)
     total_scanned = len(results)
-    
+
     posture = {
         'total_scanned': total_scanned,
+        'live_rth_active': bool(live_active),
         'bullish_1x1_count': bullish_1x1_count,
         'bullish_1x1_pct': round((bullish_1x1_count / max(1, total_scanned)) * 100.0, 1),
         'squared_count': squared_count,
@@ -1447,17 +1974,20 @@ def run_gann_screener(symbols=None, force_refresh=False):
         'second_square_count': second_square_count,
         'swing_uptrend_count': swing_uptrend_count,
         'sq9_target_count': sq9_target_count,
+        'price_time_lock_count': price_time_lock_count,
+        'high_respect_count': high_respect_count,
+        'confluence_magnet_count': confluence_magnet_count,
+        'oos_summary': cal_data.get('oos_summary'),
         'primary_regime': "Geometric Markup Dominance" if (bullish_1x1_count / max(1, total_scanned)) >= 0.60 else "Cycle Transition & Defense"
     }
-    
+
     payload = {
         'last_updated': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'posture': posture,
         'stocks': results
     }
-    
+
     try:
-        import json
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(GANN_CACHE_FILE, 'w') as f:
             json.dump(payload, f, indent=2)

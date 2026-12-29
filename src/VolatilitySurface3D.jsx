@@ -10,16 +10,32 @@ import {
 } from 'lucide-react';
 
 const COLOR_PALETTES = [
-  { id: 'HedgingRegimes', label: '🛡️ Hedging Regimes (Over/Under)' },
-  { id: 'LocalVol', label: '🔥 Dupire Local Vol (σ_loc)' },
-  { id: 'Plasma', label: 'Plasma (Purple / Gold)' },
+  { id: 'Plasma', label: 'Plasma (Indigo / Gold)' },
+  { id: 'CyberQuant', label: 'CyberQuant (Navy / Crimson)' },
   { id: 'Viridis', label: 'Viridis (Teal / Emerald)' },
-  { id: 'Turbo', label: 'Turbo (Full Spectrum)' },
-  { id: 'Inferno', label: 'Inferno (Fire / Gold)' },
-  { id: 'Electric', label: 'Electric (Neon Cyan)' },
+  { id: 'Inferno', label: 'Inferno (Magma / Gold)' },
+  { id: 'Turbo', label: 'Turbo (Spectrum)' },
+  { id: 'Electric', label: 'Electric (Cyan)' },
   { id: 'Cividis', label: 'Cividis (Navy / Titanium)' },
-  { id: 'Hot', label: 'Thermal Hot (Maroon / White)' },
-  { id: 'Ice', label: 'Arctic Ice (Cyan / White)' }
+  { id: 'Ice', label: 'Arctic Ice' }
+];
+
+const PLASMA_SCALE = [
+  [0.0, '#0d0828'],
+  [0.20, '#3e0e7a'],
+  [0.40, '#7e1e8a'],
+  [0.60, '#b93289'],
+  [0.80, '#ef6f4f'],
+  [1.0, '#f9d423']
+];
+
+const CYBERQUANT_SCALE = [
+  [0.0, '#081126'],
+  [0.18, '#1d4ed8'],
+  [0.36, '#06b6d4'],
+  [0.54, '#10b981'],
+  [0.74, '#f59e0b'],
+  [1.0, '#ef4444']
 ];
 
 const BG_THEMES = [
@@ -32,10 +48,10 @@ const BG_THEMES = [
 ];
 
 const CAMERA_PRESETS = {
-  iso: { eye: { x: 1.72, y: -1.18, z: 0.56 }, label: '📐 Isometric' },
-  skew: { eye: { x: 0.05, y: -2.15, z: 0.25 }, label: '📉 Skew Face' },
-  term: { eye: { x: 2.15, y: 0.05, z: 0.28 }, label: '⏳ Term Side' },
-  top: { eye: { x: 0.01, y: 0.01, z: 2.5 }, label: '🗺️ Top-Down' }
+  iso: { eye: { x: 1.42, y: -1.24, z: 0.68 }, label: '📐 Iso' },
+  skew: { eye: { x: 0.04, y: -1.85, z: 0.24 }, label: '📉 Skew' },
+  term: { eye: { x: 1.85, y: 0.04, z: 0.26 }, label: '⏳ Term' },
+  top: { eye: { x: 0.01, y: -0.01, z: 2.15 }, label: '🗺️ Top' }
 };
 
 const HORIZON_OPTIONS = [
@@ -55,15 +71,23 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
   const [selectedExpiry, setSelectedExpiry] = useState('All');
   const [activeViewMode, setActiveViewMode] = useState('3d_surface'); // '3d_surface' | 'heatmap' | '2d_skew' | 'term_structure'
   const [surfaceColor, setSurfaceColor] = useState('Plasma');
+  const [surfaceMetric, setSurfaceMetric] = useState('iv'); // 'iv' | 'hedging' | 'local_vol' | 'vanna' | 'gamma'
+  const [meshBasis, setMeshBasis] = useState('svi'); // 'svi' | 'raw'
   const [surfaceBg, setSurfaceBg] = useState('#060910');
   const [cameraPreset, setCameraPreset] = useState('iso');
   const [autoRotate, setAutoRotate] = useState(false);
   const [strikeMode, setStrikeMode] = useState('strike'); // 'strike' | 'moneyness'
   const [heatmapFilter, setHeatmapFilter] = useState('core'); // 'core' | 'all'
   const [showHvPlane, setShowHvPlane] = useState(true);
-  const [show3dLabels, setShow3dLabels] = useState(true);
+  const [showExpectedMoveCone, setShowExpectedMoveCone] = useState(true);
+  const [show25DeltaSpines, setShow25DeltaSpines] = useState(true);
+  const [showMarketDots, setShowMarketDots] = useState(false);
+  const [isFullscreen3D, setIsFullscreen3D] = useState(false);
+  const [selected3dNode, setSelected3dNode] = useState(null);
+  const [show3dLabels, setShow3dLabels] = useState(false);
   const [showHedgingGuide, setShowHedgingGuide] = useState(false);
   const [showAxesGuide, setShowAxesGuide] = useState(false);
+  const [showLocalVolDesk, setShowLocalVolDesk] = useState(false);
   const [showCalibrationPanel, setShowCalibrationPanel] = useState(false);
   const [showSviChartInfo, setShowSviChartInfo] = useState(true);
   const [highlightedSetupId, setHighlightedSetupId] = useState(null);
@@ -103,10 +127,13 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
   const surfaceCardRef = useRef(null);
   const rotateAngleRef = useRef(0);
   const animFrameRef = useRef(null);
+  const prevViewModeRef = useRef(activeViewMode);
+  const fetchAbortRef = useRef(null);
 
   // Reset ticker-scoped focus locks & selections whenever switching tickers
   useEffect(() => {
     setFocusedHotspot(null);
+    setSelected3dNode(null);
     setHighlightedSetupId(null);
     setExpandedSetupId(null);
     setSelectedExpiry('All');
@@ -347,6 +374,237 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
     };
   }, [data, tenorHorizon]);
 
+  // Live Dupire Local Volatility (σ_loc) Intelligence & Playbook Analytics
+  const localVolAnalytics = useMemo(() => {
+    const src = horizonData || data;
+    if (!src || !Array.isArray(src.surface) || src.surface.length === 0) return null;
+    const spotVal = Number(src.spot || 0);
+    const surface = src.surface;
+    const termList = Array.isArray(src.term_structure) ? src.term_structure : [];
+
+    const validBase = (maxRelDist) =>
+      surface.filter(p => {
+        const loc = Number(p.local_vol);
+        const refIv = Number(p.fit_iv || p.iv);
+        if (p.local_vol == null || !isFinite(loc) || loc <= 0 || loc >= 250) return false;
+        if (!isFinite(refIv) || refIv <= 0) return false;
+        if (spotVal > 0 && Math.abs(p.strike - spotVal) / spotVal > maxRelDist) return false;
+        return true;
+      });
+
+    let coreRaw = validBase(0.16);
+    if (coreRaw.length < 8) coreRaw = validBase(0.25);
+    if (coreRaw.length === 0) return null;
+
+    const core = coreRaw.map(p => {
+      const loc = Number(p.local_vol);
+      const refIv = Number(p.fit_iv || p.iv);
+      return {
+        ...p,
+        loc,
+        refIv,
+        spread: Number((loc - refIv).toFixed(2))
+      };
+    });
+
+    const nodePool = core.filter(p => (p.dte || 0) >= 4);
+    const extPool = nodePool.length >= 4 ? nodePool : core;
+
+    const peakNode = extPool.reduce((best, p) => (p.loc > best.loc ? p : best), extPool[0]);
+    const hotSpreadNode = extPool.reduce((best, p) => (p.spread > best.spread ? p : best), extPool[0]);
+    const coolCandidates = extPool.filter(p => p.loc >= 2);
+    const coolPool = coolCandidates.length > 0 ? coolCandidates : extPool;
+    const coolNode = coolPool.reduce((best, p) => (p.loc < best.loc ? p : best), coolPool[0]);
+
+    // ATM term series across expiries using nearest valid local_vol strike to spot
+    const atmByExp = termList
+      .map(t => {
+        const expPts = surface.filter(
+          p =>
+            p.expiry === t.expiry &&
+            p.local_vol != null &&
+            isFinite(Number(p.local_vol)) &&
+            Number(p.local_vol) > 0 &&
+            Number(p.local_vol) < 250 &&
+            Number(p.fit_iv || p.iv) > 0
+        );
+        if (expPts.length === 0) return null;
+        const atmPt = spotVal > 0
+          ? expPts.reduce((best, p) => (Math.abs(p.strike - spotVal) < Math.abs(best.strike - spotVal) ? p : best), expPts[0])
+          : expPts[Math.floor(expPts.length / 2)];
+        const atmLoc = Number(atmPt.local_vol);
+        const atmIv = Number(atmPt.fit_iv || atmPt.iv);
+        return {
+          expiry: t.expiry,
+          dte: Number(t.dte ?? atmPt.dte ?? 30),
+          strike: atmPt.strike,
+          atmLoc: Number(atmLoc.toFixed(1)),
+          atmIv: Number(atmIv.toFixed(1)),
+          atmSpread: Number((atmLoc - atmIv).toFixed(2))
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.dte - b.dte);
+
+    const summarizeBucket = (label, arr) => {
+      if (!arr || arr.length === 0) return { label, count: 0, avgLoc: null, avgIv: null, avgSpread: null };
+      const avgLoc = arr.reduce((s, r) => s + r.atmLoc, 0) / arr.length;
+      const avgIv = arr.reduce((s, r) => s + r.atmIv, 0) / arr.length;
+      return {
+        label,
+        count: arr.length,
+        avgLoc: Number(avgLoc.toFixed(1)),
+        avgIv: Number(avgIv.toFixed(1)),
+        avgSpread: Number((avgLoc - avgIv).toFixed(1))
+      };
+    };
+
+    const buckets = {
+      front: summarizeBucket('Front (≤30D)', atmByExp.filter(r => r.dte <= 30)),
+      belly: summarizeBucket('Belly (31–90D)', atmByExp.filter(r => r.dte > 30 && r.dte <= 90)),
+      back: summarizeBucket('Back (>90D)', atmByExp.filter(r => r.dte > 90))
+    };
+
+    // Event Cliff Detector across consecutive front/belly tenors
+    let cliff = null;
+    for (let i = 0; i < atmByExp.length - 1; i++) {
+      const curr = atmByExp[i];
+      const next = atmByExp[i + 1];
+      if (curr.dte < 3 || curr.dte > 60) continue;
+      const drop = Number((curr.atmLoc - next.atmLoc).toFixed(1));
+      if (!cliff || drop > cliff.drop) {
+        cliff = {
+          fromExp: curr.expiry,
+          fromDte: curr.dte,
+          fromLoc: curr.atmLoc,
+          toExp: next.expiry,
+          toDte: next.dte,
+          toLoc: next.atmLoc,
+          drop,
+          isActionable: drop >= 2.0
+        };
+      }
+    }
+
+    // Spot-Path Wing Dynamics (7D-90D preferred)
+    const wingPoolRaw = core.filter(p => (p.dte || 0) >= 7 && (p.dte || 0) <= 90);
+    const wingPool = wingPoolRaw.length >= 8 ? wingPoolRaw : core;
+    const meanLoc = (arr) => (arr.length ? arr.reduce((s, p) => s + p.loc, 0) / arr.length : null);
+
+    const atmBand = spotVal > 0 ? wingPool.filter(p => Math.abs(p.strike - spotVal) / spotVal <= 0.025) : [];
+    const atmWingRaw = meanLoc(atmBand);
+    const atmWingLoc = atmWingRaw != null
+      ? Number(atmWingRaw.toFixed(1))
+      : (buckets.front.avgLoc ?? buckets.belly.avgLoc ?? null);
+
+    const putWingBand = spotVal > 0
+      ? wingPool.filter(p => {
+          const rel = (p.strike - spotVal) / spotVal;
+          return rel >= -0.12 && rel <= -0.04;
+        })
+      : [];
+    const callWingBand = spotVal > 0
+      ? wingPool.filter(p => {
+          const rel = (p.strike - spotVal) / spotVal;
+          return rel >= 0.04 && rel <= 0.12;
+        })
+      : [];
+
+    const putWingRaw = meanLoc(putWingBand);
+    const callWingRaw = meanLoc(callWingBand);
+    const putWingLoc = putWingRaw != null ? Number(putWingRaw.toFixed(1)) : null;
+    const callWingLoc = callWingRaw != null ? Number(callWingRaw.toFixed(1)) : null;
+    const putRatio = atmWingLoc && atmWingLoc > 0 && putWingLoc != null ? Number((putWingLoc / atmWingLoc).toFixed(2)) : null;
+    const callRatio = atmWingLoc && atmWingLoc > 0 && callWingLoc != null ? Number((callWingLoc / atmWingLoc).toFixed(2)) : null;
+
+    let pathRegime = {
+      label: 'BALANCED SPOT-VOL PATH',
+      tone: 'emerald',
+      desc: 'Put and call local vol wings track close to ATM — realized vol shifts modestly across spot.'
+    };
+    if (putRatio != null && putRatio >= 1.25 && (callRatio == null || callRatio <= 0.94)) {
+      pathRegime = {
+        label: 'CRASH ACCELERATION / UPSIDE GRIND',
+        tone: 'rose',
+        desc: 'Drops trigger surging realized vol; rallies compress vol into a slower grind higher.'
+      };
+    } else if (putRatio != null && putRatio >= 1.25 && callRatio != null && callRatio >= 1.06) {
+      pathRegime = {
+        label: 'BI-DIRECTIONAL BREAKOUT WINGS',
+        tone: 'amber',
+        desc: 'Both wings price faster realized moves away from spot — favor convex structures over naked strangles.'
+      };
+    } else if (callRatio != null && callRatio >= 1.12 && (putRatio == null || callRatio > putRatio)) {
+      pathRegime = {
+        label: 'UPSIDE SQUEEZE / CALL-WING FUEL',
+        tone: 'cyan',
+        desc: 'Upside strikes price hotter instantaneous vol than ATM — breakout moves can expand vol.'
+      };
+    } else if (putRatio != null && putRatio >= 1.12) {
+      pathRegime = {
+        label: 'DOWNSIDE VOL EXPANSION',
+        tone: 'amber',
+        desc: 'Pullbacks into the put wing carry elevated instantaneous vol vs ATM — size short puts cautiously.'
+      };
+    }
+
+    // Build concise live ticker verdict
+    const verdictParts = [];
+    if (cliff?.isActionable) {
+      verdictParts.push(
+        `Event cliff detected: sell hot front ${cliff.fromExp} (${cliff.fromLoc.toFixed(1)}% σ_loc) vs. cooler ${cliff.toExp} (${cliff.toLoc.toFixed(1)}%) — a ${cliff.drop.toFixed(1)}v forward drop favors Calendars/Diagonals.`
+      );
+    } else if (cliff && cliff.drop > 0) {
+      verdictParts.push(
+        `Mild front slope: ${cliff.fromExp}→${cliff.toExp} drops ${cliff.drop.toFixed(1)}v (${cliff.fromLoc.toFixed(1)}%→${cliff.toLoc.toFixed(1)}%), below the 2.0v event-cliff threshold.`
+      );
+    }
+    if (putRatio != null && callRatio != null) {
+      verdictParts.push(
+        `Spot-path pricing: Puts run ${putRatio.toFixed(2)}× ATM while Calls run ${callRatio.toFixed(2)}× ATM (${pathRegime.label.toLowerCase()}).`
+      );
+    } else if (putRatio != null) {
+      verdictParts.push(`Downside put wing runs ${putRatio.toFixed(2)}× ATM σ_loc (${pathRegime.label.toLowerCase()}).`);
+    }
+    const leadBucket = buckets.front.avgSpread != null ? buckets.front : buckets.belly;
+    if (leadBucket && leadBucket.avgSpread != null) {
+      if (leadBucket.avgSpread >= 1.2) {
+        verdictParts.push(
+          `${leadBucket.label} σ_loc averages +${leadBucket.avgSpread.toFixed(1)}v above σ_IV — forward variance is accelerating; avoid naked front short gamma.`
+        );
+      } else if (leadBucket.avgSpread <= -1.2) {
+        verdictParts.push(
+          `${leadBucket.label} σ_loc averages ${leadBucket.avgSpread.toFixed(1)}v below σ_IV — market prices post-event vol calm; constructive zone to own back-month vega.`
+        );
+      } else {
+        verdictParts.push(
+          `${leadBucket.label} σ_loc tracks inline with σ_IV (${leadBucket.avgSpread >= 0 ? '+' : ''}${leadBucket.avgSpread.toFixed(1)}v) — no extreme term acceleration priced.`
+        );
+      }
+    }
+
+    const dupireStablePct = src?.calibration_metrics?.dupire_stable_pct ?? data?.calibration_metrics?.dupire_stable_pct ?? null;
+
+    return {
+      spot: spotVal,
+      sampleCount: core.length,
+      peakNode,
+      hotSpreadNode,
+      coolNode,
+      atmByExp,
+      buckets,
+      cliff,
+      atmWingLoc,
+      putWingLoc,
+      callWingLoc,
+      putRatio,
+      callRatio,
+      pathRegime,
+      verdict: verdictParts.join(' '),
+      dupireStablePct
+    };
+  }, [horizonData, data]);
+
   // Algorithmic Air Pocket Scanner (Cheapest Volatility Valleys across the Active Horizon Surface)
   const detectedAirPockets = useMemo(() => {
     const activeData = horizonData || data;
@@ -420,6 +678,11 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
 
   const fetchSurface = React.useCallback(async (forceRefresh = false) => {
     if (!ticker) return;
+    if (fetchAbortRef.current) {
+      try { fetchAbortRef.current.abort(); } catch (_) {}
+    }
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
     setLoading(true);
     setError(null);
     const qs = `ticker=${encodeURIComponent(ticker)}${forceRefresh ? '&refresh=true' : ''}`;
@@ -433,16 +696,16 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
     for (let i = 0; i < candidateUrls.length; i++) {
       const url = candidateUrls[i];
       try {
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: ctrl.signal });
         if (!response.ok) {
           const errData = await response.json().catch(() => null);
-          // If client error (e.g. 400 Invalid ticker / No options chain), stop immediately and show server message
           if (response.status >= 400 && response.status < 500 && errData?.error) {
             throw Object.assign(new Error(errData.error), { isClientError: true });
           }
           throw new Error(errData?.error || `HTTP ${response.status}: Failed to load volatility surface for ${ticker}`);
         }
         const result = await response.json();
+        if (ctrl.signal.aborted) return;
         if (result && result.surface) {
           setData(result);
           setError(null);
@@ -452,13 +715,14 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           throw Object.assign(new Error(result.error), { isClientError: true });
         }
       } catch (err) {
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
         lastErr = err;
         if (err?.isClientError) break;
-        // Brief pause before trying direct backend fallback URL
         await new Promise(res => setTimeout(res, 250));
       }
     }
 
+    if (ctrl.signal.aborted) return;
     console.error("Error fetching volatility surface", lastErr);
     setError(lastErr?.message || "Failed to load options volatility surface");
     setLoading(false);
@@ -466,6 +730,11 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
 
   useEffect(() => {
     fetchSurface(false);
+    return () => {
+      if (fetchAbortRef.current) {
+        try { fetchAbortRef.current.abort(); } catch (_) {}
+      }
+    };
   }, [fetchSurface, refreshKey]);
 
   // Automatic self-healing retry if browser hit transient "Load failed" / "Failed to fetch" during server/proxy restart
@@ -553,6 +822,7 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
       if (plotRef.current && window.Plotly) {
         try { window.Plotly.purge(plotRef.current); } catch (_) {}
       }
+      prevViewModeRef.current = activeViewMode;
       return;
     }
     const activeData = horizonData || data;
@@ -560,10 +830,14 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
       return;
     }
 
-    try {
-      window.Plotly.purge(plotRef.current);
-    } catch (e) {
-      // ignore
+    const modeChanged = prevViewModeRef.current !== activeViewMode;
+    prevViewModeRef.current = activeViewMode;
+    if (modeChanged || activeViewMode !== '3d_surface') {
+      try {
+        window.Plotly.purge(plotRef.current);
+      } catch (e) {
+        // ignore
+      }
     }
 
     const { spot, surface, term_structure = [], hotspots = [] } = activeData;
@@ -631,12 +905,27 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           const right = arr[i + 1];
           if (targetStrike >= left.strike && targetStrike <= right.strike) {
             const w = (right.strike - left.strike) > 0 ? (targetStrike - left.strike) / (right.strike - left.strike) : 0;
-            const iv = Number((left.iv + w * (right.iv - left.iv)).toFixed(2));
-            const fit_iv = Number(((left.fit_iv || left.iv) + w * ((right.fit_iv || right.iv) - (left.fit_iv || left.iv))).toFixed(2));
-            const local_vol = Number(((left.local_vol || fit_iv) + w * ((right.local_vol || fit_iv) - (left.local_vol || fit_iv))).toFixed(2));
-            const iv_bid = (left.iv_bid && right.iv_bid) ? Number((left.iv_bid + w * (right.iv_bid - left.iv_bid)).toFixed(2)) : null;
-            const iv_ask = (left.iv_ask && right.iv_ask) ? Number((left.iv_ask + w * (right.iv_ask - left.iv_ask)).toFixed(2)) : null;
-            const dislocation_pct = Number(((left.dislocation_pct || 0) + w * ((right.dislocation_pct || 0) - (left.dislocation_pct || 0))).toFixed(1));
+            const lerpN = (a, b, fb = 0) => {
+              const na = (a !== undefined && a !== null && !isNaN(Number(a))) ? Number(a) : null;
+              const nb = (b !== undefined && b !== null && !isNaN(Number(b))) ? Number(b) : null;
+              if (na === null && nb === null) return fb;
+              if (na === null) return nb;
+              if (nb === null) return na;
+              return na + w * (nb - na);
+            };
+            const iv = Number(lerpN(left.iv, right.iv, 25).toFixed(2));
+            const fit_iv = Number(lerpN(left.fit_iv ?? left.iv, right.fit_iv ?? right.iv, iv).toFixed(2));
+            const local_vol = Number(lerpN(left.local_vol ?? fit_iv, right.local_vol ?? fit_iv, fit_iv).toFixed(2));
+            const iv_bid = (left.iv_bid && right.iv_bid) ? Number(lerpN(left.iv_bid, right.iv_bid).toFixed(2)) : null;
+            const iv_ask = (left.iv_ask && right.iv_ask) ? Number(lerpN(left.iv_ask, right.iv_ask).toFixed(2)) : null;
+            const dislocation_pct = Number(lerpN(left.dislocation_pct, right.dislocation_pct, 0).toFixed(1));
+            const residual_vp = Number(lerpN(left.residual_vp, right.residual_vp, 0).toFixed(2));
+            const delta = Number(lerpN(left.delta, right.delta, targetStrike < (spot || left.strike) ? -0.25 : 0.25).toFixed(3));
+            const gamma = Number(lerpN(left.gamma, right.gamma, 0).toFixed(5));
+            const vega = Number(lerpN(left.vega, right.vega, 0).toFixed(4));
+            const theta = Number(lerpN(left.theta, right.theta, 0).toFixed(4));
+            const vanna_1pct = Number(lerpN(left.vanna_1pct, right.vanna_1pct, 0).toFixed(5));
+            const vex_1v_usd = Math.round(lerpN(left.vex_1v_usd, right.vex_1v_usd, 0));
             return {
               expiry: exp,
               dte: left.dte,
@@ -647,6 +936,16 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
               iv_bid,
               iv_ask,
               dislocation_pct,
+              residual_vp,
+              delta,
+              gamma,
+              vega,
+              theta,
+              vanna_1pct,
+              vex_1v_usd,
+              oi: Math.round(lerpN(left.oi, right.oi, 0)),
+              volume: Math.round(lerpN(left.volume, right.volume, 0)),
+              is_interpolated: true,
               type: targetStrike < (spot || left.strike) ? 'otm_put' : 'otm_call',
               hedge_label: dislocation_pct >= 4 ? 'OVERHEDGED (Rich vs SVI)' : (dislocation_pct <= -4 ? 'UNDERHEDGED (Cheap vs SVI)' : 'BALANCED (Fair SVI Value)')
             };
@@ -656,7 +955,11 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
       };
 
       const evalGrid = expirations.map(exp => strikes.map(st => evalExpAtStrike(exp, st)));
-      let zData = evalGrid.map(row => row.map(cell => (cell ? cell.iv : null)));
+      const todayRawIvData = evalGrid.map(row => row.map(cell => (cell ? cell.iv : null)));
+      let zData = evalGrid.map(row => row.map(cell => {
+        if (!cell) return null;
+        return meshBasis === 'svi' ? (cell.fit_iv || cell.iv) : cell.iv;
+      }));
 
       // Build a reference mean smile profile across strikes from expirations that cover each strike
       const defaultIv = (activeData.desk_metrics && activeData.desk_metrics.atm_iv_30d) || 25.0;
@@ -973,59 +1276,87 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
         ? `${activeIntraCp?.label_et || 'Intraday'} vs Open`
         : `${volMoveLookback} Ago`;
 
+      const effectiveMetric = surfaceColor === 'HedgingRegimes'
+        ? 'hedging'
+        : (surfaceColor === 'LocalVol' ? 'local_vol' : surfaceMetric);
+
       if (hasMotionLookback && (volMoveColorByDelta || isInterdayDeltaZ || isBeforeAfterMode) && deltaIvMatrix) {
         surfaceColorMatrix = deltaIvMatrix;
         surfaceColorscale = [
-          [0.0, '#10b981'],  // Deep Vol Crush (Emerald)
-          [0.35, '#06b6d4'], // Mild Vol Crush (Cyan)
-          [0.50, '#334155'], // Unchanged 0% ΔIV (Slate)
-          [0.65, '#f59e0b'], // Mild Vol Expansion (Amber)
-          [1.0, '#ef4444']   // Strong Vol Expansion (Crimson)
+          [0.0, '#10b981'],
+          [0.35, '#06b6d4'],
+          [0.50, '#334155'],
+          [0.65, '#f59e0b'],
+          [1.0, '#ef4444']
         ];
         cminVal = motionZBounds ? motionZBounds[0] : -6;
         cmaxVal = motionZBounds ? motionZBounds[1] : 6;
         colorbarTitle = isIntradayMode
-          ? `Intraday ${coordTagLabel} ΔIV (%)`
-          : (hasTrueV4Motion ? `Real ${volMoveLookback} ${coordTagLabel} ΔIV (%)` : `ΔIV vs ${volMoveLookback} Ago (%)`);
-      } else if (surfaceColor === 'LocalVol') {
-        surfaceColorMatrix = expirations.map((exp, i) =>
-          strikes.map((st, j) => {
+          ? `Intraday ΔIV (%)`
+          : (hasTrueV4Motion ? `${volMoveLookback} ΔIV (%)` : `ΔIV vs ${volMoveLookback} (%)`);
+      } else if (effectiveMetric === 'local_vol') {
+        surfaceColorMatrix = expirations.map((_, i) =>
+          strikes.map((__, j) => {
             const cell = evalGrid[i][j];
             return cell ? (cell.local_vol || cell.fit_iv || todayZData[i][j]) : todayZData[i][j];
           })
         );
         surfaceColorscale = 'Inferno';
-        colorbarTitle = 'Dupire Local Vol (%)';
-      } else if (surfaceColor === 'HedgingRegimes') {
-        surfaceColorMatrix = expirations.map((exp, i) => {
-          return strikes.map((st, j) => {
+        colorbarTitle = 'Dupire σ_loc (%)';
+      } else if (effectiveMetric === 'hedging') {
+        surfaceColorMatrix = expirations.map((_, i) =>
+          strikes.map((__, j) => {
             const cell = evalGrid[i][j];
             return cell ? (cell.dislocation_pct || 0) : 0;
-          });
-        });
-
+          })
+        );
         surfaceColorscale = [
-          [0.0, '#10b981'],  // Deep Underhedged (Emerald Green)
-          [0.35, '#059669'], // Mild Underhedged
-          [0.45, '#1e293b'], // Approaching Balanced (Slate)
-          [0.5, '#334155'],  // Balanced 0% Dislocation
-          [0.55, '#1e293b'], // Approaching Balanced
-          [0.65, '#dc2626'], // Mild Overhedged
-          [1.0, '#ef4444']   // Deep Overhedged (Crimson Red)
+          [0.0, '#10b981'],
+          [0.28, '#0d9488'],
+          [0.50, '#334155'],
+          [0.72, '#f59e0b'],
+          [1.0, '#ef4444']
         ];
-        cminVal = -20;
-        cmaxVal = 20;
-        colorbarTitle = 'Hedge Dislocation (%)';
+        cminVal = -12;
+        cmaxVal = 12;
+        colorbarTitle = 'Edge vs SVI (%)';
+      } else if (effectiveMetric === 'vanna') {
+        const rawV = expirations.map((_, i) =>
+          strikes.map((__, j) => {
+            const cell = evalGrid[i][j];
+            if (!cell) return 0;
+            const vex = Number(cell.vex_1v_usd || 0);
+            if (Math.abs(vex) > 0) return Number((vex / 1000).toFixed(1));
+            return Number((Number(cell.vanna_1pct || 0) * 1000).toFixed(2));
+          })
+        );
+        const absVals = rawV.flat().map(v => Math.abs(v)).filter(v => v > 0).sort((a, b) => a - b);
+        const p95v = absVals.length ? absVals[Math.floor(absVals.length * 0.92)] : 50;
+        const boundV = Math.max(5, Number(p95v.toFixed(1)));
+        surfaceColorMatrix = rawV;
+        surfaceColorscale = [
+          [0.0, '#ef4444'],
+          [0.25, '#f97316'],
+          [0.50, '#1e293b'],
+          [0.75, '#06b6d4'],
+          [1.0, '#10b981']
+        ];
+        cminVal = -boundV;
+        cmaxVal = boundV;
+        colorbarTitle = 'VEX -1v ($k)';
+      } else if (effectiveMetric === 'gamma') {
+        surfaceColorMatrix = expirations.map((_, i) =>
+          strikes.map((__, j) => {
+            const cell = evalGrid[i][j];
+            return cell ? Number((Number(cell.gamma || 0) * 100).toFixed(3)) : 0;
+          })
+        );
+        surfaceColorscale = CYBERQUANT_SCALE;
+        colorbarTitle = 'Gamma ×100';
       } else if (surfaceColor === 'Plasma') {
-        surfaceColorscale = [
-          [0.0, '#0f172a'],
-          [0.16, '#1d4ed8'],
-          [0.34, '#06b6d4'],
-          [0.52, '#10b981'],
-          [0.70, '#f59e0b'],
-          [0.86, '#ef4444'],
-          [1.0, '#ec4899']
-        ];
+        surfaceColorscale = PLASMA_SCALE;
+      } else if (surfaceColor === 'CyberQuant') {
+        surfaceColorscale = CYBERQUANT_SCALE;
       }
 
       // Build continuous log(1 + DTE) Y-axis coordinates so short-dated event kinks & valleys
@@ -1100,7 +1431,11 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           const dis = p.dislocation_pct !== undefined ? (p.dislocation_pct > 0 ? `+${p.dislocation_pct}%` : `${p.dislocation_pct}%`) : '0%';
           const state = p.hedge_label || 'BALANCED (Fair SVI Value)';
           const fit = p.fit_iv || todayIv;
-          const locV = p.local_vol ? `<br>Dupire Local Vol (σ_loc): <b>${p.local_vol}%</b>` : '';
+          const locDiff = p.local_vol ? Number((Number(p.local_vol) - Number(fit || todayIv)).toFixed(1)) : null;
+          const locTag = locDiff === null ? '' : (locDiff >= 1.5 ? 'Forward Hot' : (locDiff <= -1.5 ? 'Post-Event Cool' : 'Inline'));
+          const locV = p.local_vol
+            ? `<br>Dupire Local Vol (σ_loc): <b>${p.local_vol}%</b> (${locDiff >= 0 ? '+' : ''}${locDiff}v vs SVI · ${locTag})`
+            : '';
           const vannaLine = (p.vanna_1pct !== undefined && p.vanna_1pct !== null)
             ? `<br>B76 Vanna (∂Δ/∂1v): <b>${Number(p.vanna_1pct).toFixed(4)}</b>${p.vex_1v_usd ? ` · Node VEX (-1v): <b>$${Math.round(p.vex_1v_usd / 1000).toLocaleString()}k</b>` : ''}`
             : '';
@@ -1250,7 +1585,7 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
         if (colorMesh) colorMesh.push(...surfaceColorMatrix);
       }
 
-      // Base 3D Surface with High-Relief Terrain Lighting & Crisp Contour Lines
+      // Base 3D Surface with Satin/Matte Institutional Lighting (Zero Plastic Glare)
       const baseSurfaceTrace = {
         type: 'surface',
         name: isInterdayDeltaZ
@@ -1261,37 +1596,37 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
         y: yMesh,
         colorscale: surfaceColorscale,
         showscale: true,
-        opacity: (hasMotionLookback || isBeforeAfterMode) ? 0.88 : 0.95,
+        opacity: (hasMotionLookback || isBeforeAfterMode) ? 0.88 : 0.96,
         lighting: {
-          ambient: 0.52,
-          diffuse: 0.95,
-          fresnel: 0.35,
-          specular: 0.65,
-          roughness: 0.28
+          ambient: 0.72,
+          diffuse: 0.82,
+          fresnel: 0.14,
+          specular: 0.14,
+          roughness: 0.72
         },
-        lightposition: { x: 100, y: 200, z: 120 },
+        lightposition: { x: 80, y: 140, z: 180 },
         hoverinfo: 'text',
         text: hoverMesh,
-        colorbar: { 
-          title: { text: colorbarTitle, font: { color: currentBg.text, family: "'JetBrains Mono', monospace", size: 10 }, side: 'top' }, 
+        colorbar: {
+          title: { text: colorbarTitle, font: { color: currentBg.text, family: "'JetBrains Mono', monospace", size: 9.5 }, side: 'right' },
           tickfont: { color: currentBg.text, family: "'JetBrains Mono', monospace", size: 9.5 },
-          orientation: 'h',
-          len: 0.34,
+          orientation: 'v',
+          len: 0.62,
           thickness: 10,
           x: 0.99,
-          xanchor: 'right',
-          y: 1.01,
-          yanchor: 'bottom',
-          ypad: 4
+          xanchor: 'left',
+          y: 0.52,
+          yanchor: 'middle',
+          outlinewidth: 0
         },
         contours: {
-          x: { show: true, color: 'rgba(255, 255, 255, 0.14)', width: 1 },
-          y: { show: true, color: 'rgba(255, 255, 255, 0.16)', width: 1 },
+          x: { show: true, color: 'rgba(255, 255, 255, 0.11)', width: 1 },
+          y: { show: true, color: 'rgba(255, 255, 255, 0.12)', width: 1 },
           z: { show: true, usecolormap: true, highlightcolor: '#00F0FF', project: { z: true }, width: 1 }
         }
       };
 
-      if ((surfaceColor === 'HedgingRegimes' || surfaceColor === 'LocalVol' || (hasMotionLookback && (volMoveColorByDelta || isInterdayDeltaZ || isBeforeAfterMode))) && colorMesh) {
+      if ((effectiveMetric !== 'iv' || (hasMotionLookback && (volMoveColorByDelta || isInterdayDeltaZ || isBeforeAfterMode))) && colorMesh) {
         baseSurfaceTrace.surfacecolor = colorMesh;
         if (cminVal !== undefined && cmaxVal !== undefined) {
           baseSurfaceTrace.cmin = cminVal;
@@ -1562,32 +1897,71 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           });
         }
 
-        // Realized HV Horizon Cutoff Plane (Z = HV_30d) with VRP diagnostics
+        // Realized HV Horizon Floor Plane (non-blocking hover + crisp glowing cyan perimeter frame)
         const hvLevel = data.desk_metrics?.realized_hv_30d;
-        const atmIv = data.desk_metrics?.atm_iv_30d;
-        const vrpSpread = (atmIv !== undefined && hvLevel !== undefined) ? (atmIv - hvLevel) : null;
         if (showHvPlane && hvLevel && hvLevel > 0) {
-          const vrpSign = vrpSpread !== null ? (vrpSpread >= 0 ? `+${vrpSpread.toFixed(1)}%` : `${vrpSpread.toFixed(1)}%`) : '';
-          const vrpEdge = vrpSpread !== null ? (vrpSpread > 1.5 ? 'Sell Vol Edge (Rich)' : vrpSpread < -1.5 ? 'Buy Vol Edge (Cheap Vega)' : 'Fair Value Vol') : '';
-          const planeLabel = `30D Realized HV Floor: ${hvLevel}% | VRP Spread: ${vrpSign} (${vrpEdge})`;
+          const x0 = xValues[0], x1 = xValues[xValues.length - 1];
+          const y0 = yExpCoords[0], y1 = yExpCoords[yExpCoords.length - 1];
           plotData.push({
             type: 'surface',
             name: `30D Realized HV Floor (${hvLevel}%)`,
-            x: [xValues[0], xValues[xValues.length - 1]],
-            y: [yExpCoords[0], yExpCoords[yExpCoords.length - 1]],
+            x: [x0, x1],
+            y: [y0, y1],
             z: [[hvLevel, hvLevel], [hvLevel, hvLevel]],
             showscale: false,
-            opacity: 0.20,
+            opacity: 0.11,
             colorscale: [[0, '#38bdf8'], [1, '#38bdf8']],
-            hoverinfo: 'text',
-            text: [
-              [planeLabel, planeLabel],
-              [planeLabel, planeLabel]
-            ]
+            hoverinfo: 'skip'
+          });
+          plotData.push({
+            type: 'scatter3d',
+            mode: 'lines',
+            name: `HV Floor Perimeter (${hvLevel}%)`,
+            x: [x0, x1, x1, x0, x0],
+            y: [y0, y0, y1, y1, y0],
+            z: [hvLevel, hvLevel, hvLevel, hvLevel, hvLevel],
+            line: { color: '#38bdf8', width: 3 },
+            hoverinfo: 'skip'
           });
         }
 
-        // Golden ATM Ridge Line (snapped to the smoothed surface spine)
+        // ±1σ Expected Move Cone draped directly onto the 3D manifold (+ floor shadow)
+        if (showExpectedMoveCone && term_structure.length >= 2 && spot) {
+          const emTerms = term_structure.filter(ts => expSet.has(ts.expiry) && Number(ts.expected_move_pts) > 0);
+          if (emTerms.length >= 2) {
+            const loX = [], hiX = [], emY = [], loZ = [], hiZ = [], flZ = [];
+            emTerms.forEach(ts => {
+              const em = Number(ts.expected_move_pts);
+              const sLo = Math.max(minGridStrike, Math.min(maxGridStrike, spot - em));
+              const sHi = Math.max(minGridStrike, Math.min(maxGridStrike, spot + em));
+              loX.push(strikeMode === 'moneyness' ? +(sLo / spot).toFixed(3) : sLo);
+              hiX.push(strikeMode === 'moneyness' ? +(sHi / spot).toFixed(3) : sHi);
+              emY.push(expToY(ts.expiry));
+              loZ.push(+(getSurfaceZAt(ts.expiry, sLo, ts.atm_iv) + 0.22).toFixed(2));
+              hiZ.push(+(getSurfaceZAt(ts.expiry, sHi, ts.atm_iv) + 0.22).toFixed(2));
+              flZ.push(zAxisRange[0]);
+            });
+            plotData.push({
+              type: 'scatter3d', mode: 'lines', name: '-1σ Expected Move',
+              x: loX, y: emY, z: loZ,
+              line: { color: '#7dd3fc', width: 3.5, dash: 'dash' }, hoverinfo: 'text',
+              hovertext: emTerms.map(ts => `<b>-1σ EM (${ts.dte}D)</b>: $${(spot - Number(ts.expected_move_pts)).toFixed(2)} (-${ts.expected_move_pct}%)`)
+            });
+            plotData.push({
+              type: 'scatter3d', mode: 'lines', name: '+1σ Expected Move',
+              x: hiX, y: emY, z: hiZ,
+              line: { color: '#7dd3fc', width: 3.5, dash: 'dash' }, hoverinfo: 'text',
+              hovertext: emTerms.map(ts => `<b>+1σ EM (${ts.dte}D)</b>: $${(spot + Number(ts.expected_move_pts)).toFixed(2)} (+${ts.expected_move_pct}%)`)
+            });
+            plotData.push({
+              type: 'scatter3d', mode: 'lines', name: '±1σ Floor Projection',
+              x: [...loX, null, ...hiX], y: [...emY, null, ...emY], z: [...flZ, null, ...flZ],
+              line: { color: 'rgba(125, 211, 252, 0.35)', width: 2, dash: 'dot' }, hoverinfo: 'skip'
+            });
+          }
+        }
+
+        // Golden ATM Ridge Spine + Optional 25Δ Put/Call Wing Spines
         if (term_structure.length > 0 && spot) {
           const clampedSpot = Math.min(maxGridStrike, Math.max(minGridStrike, spot));
           const atmX = strikeMode === 'moneyness' ? 1.00 : clampedSpot;
@@ -1600,13 +1974,67 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
               x: ridgeTerms.map(() => atmX),
               y: ridgeTerms.map(ts => expToY(ts.expiry)),
               z: ridgeTerms.map(ts => +(getSurfaceZAt(ts.expiry, clampedSpot, ts.atm_iv) + 0.25).toFixed(2)),
-              line: { color: '#fbbf24', width: 5 },
-              marker: { size: 4, color: '#fbbf24' }
+              line: { color: '#fbbf24', width: 4.5 },
+              marker: { size: 3.5, color: '#fbbf24' },
+              hoverinfo: 'text',
+              hovertext: ridgeTerms.map(ts => `<b>ATM (${ts.dte}D)</b> · ${ts.expiry}<br>ATM IV: <b>${ts.atm_iv}%</b>`)
+            });
+
+            if (show25DeltaSpines) {
+              const p25Terms = ridgeTerms.filter(ts => ts.put_25d_strike >= minGridStrike && ts.put_25d_strike <= maxGridStrike);
+              const c25Terms = ridgeTerms.filter(ts => ts.call_25d_strike >= minGridStrike && ts.call_25d_strike <= maxGridStrike);
+              if (p25Terms.length >= 2) {
+                plotData.push({
+                  type: 'scatter3d', mode: 'lines', name: '25Δ Put Spine',
+                  x: p25Terms.map(ts => strikeMode === 'moneyness' ? +(ts.put_25d_strike / spot).toFixed(3) : ts.put_25d_strike),
+                  y: p25Terms.map(ts => expToY(ts.expiry)),
+                  z: p25Terms.map(ts => +(getSurfaceZAt(ts.expiry, ts.put_25d_strike, ts.put_25d_iv) + 0.22).toFixed(2)),
+                  line: { color: '#fb7185', width: 3.5 },
+                  hoverinfo: 'text',
+                  hovertext: p25Terms.map(ts => `<b>25Δ Put (${ts.dte}D)</b> · $${ts.put_25d_strike}<br>IV: <b>${ts.put_25d_iv}%</b>`)
+                });
+              }
+              if (c25Terms.length >= 2) {
+                plotData.push({
+                  type: 'scatter3d', mode: 'lines', name: '25Δ Call Spine',
+                  x: c25Terms.map(ts => strikeMode === 'moneyness' ? +(ts.call_25d_strike / spot).toFixed(3) : ts.call_25d_strike),
+                  y: c25Terms.map(ts => expToY(ts.expiry)),
+                  z: c25Terms.map(ts => +(getSurfaceZAt(ts.expiry, ts.call_25d_strike, ts.call_25d_iv) + 0.22).toFixed(2)),
+                  line: { color: '#34d399', width: 3.5 },
+                  hoverinfo: 'text',
+                  hovertext: c25Terms.map(ts => `<b>25Δ Call (${ts.dte}D)</b> · $${ts.call_25d_strike}<br>IV: <b>${ts.call_25d_iv}%</b>`)
+                });
+              }
+            }
+          }
+        }
+
+        // Optional Live Market Mid Scatter Dots (shows real quotes above/below SVI manifold)
+        if (showMarketDots) {
+          const dx = [], dy = [], dz = [], dc = [], dt = [];
+          for (let i = 0; i < expirations.length; i++) {
+            for (let j = 0; j < strikes.length; j++) {
+              const cell = evalGrid[i][j];
+              const rawIv = todayRawIvData[i][j];
+              if (!cell || cell.is_interpolated || rawIv === null) continue;
+              dx.push(xValues[j]);
+              dy.push(yExpCoords[i]);
+              dz.push(rawIv);
+              dc.push(cell.hedge_state === 'overhedged' ? '#ef4444' : (cell.hedge_state === 'underhedged' ? '#10b981' : '#e2e8f0'));
+              dt.push(`<b>Market Mid $${strikes[j]}</b> (${expirations[i]})<br>Mid IV: <b>${rawIv}%</b> · SVI: ${cell.fit_iv}% (${cell.dislocation_pct >= 0 ? '+' : ''}${cell.dislocation_pct}%)`);
+            }
+          }
+          if (dx.length > 0) {
+            plotData.push({
+              type: 'scatter3d', mode: 'markers', name: 'Market Mid Quotes',
+              x: dx, y: dy, z: dz,
+              marker: { size: 3.2, color: dc, opacity: 0.9, line: { color: '#0f172a', width: 0.5 } },
+              hoverinfo: 'text', hovertext: dt
             });
           }
         }
 
-        // Highlight Earnings / Event Vol Kink Ridges (peaks) AND Vol Valleys (troughs) across the 3D surface
+        // Highlight Earnings / Event Vol Kink Ridges (guarded against front-edge noise) & Vol Valleys
         if (term_structure.length >= 3) {
           const kinkTenors = [];
           const valleyTenors = [];
@@ -1615,26 +2043,28 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
             const currT = term_structure[i];
             const nextT = term_structure[i + 1];
             if (!expSet.has(currT.expiry)) continue;
+            const eIdxCheck = expirations.indexOf(currT.expiry);
+            if (eIdxCheck < 1) continue;
             const dSpan = Math.max(1, (nextT.dte || 1) - (prevT.dte || 0));
             const interpIv = (prevT.atm_iv || 0) + ((nextT.atm_iv || 0) - (prevT.atm_iv || 0)) * (((currT.dte || 0) - (prevT.dte || 0)) / dSpan);
             const kinkPts = (currT.atm_iv || 0) - interpIv;
-            if (kinkPts >= 0.7 && (currT.atm_iv || 0) >= (prevT.atm_iv || 0) && (currT.atm_iv || 0) > (nextT.atm_iv || 0)) {
+            if (kinkPts >= 1.5 && (currT.atm_iv || 0) >= (prevT.atm_iv || 0) && (currT.atm_iv || 0) > (nextT.atm_iv || 0)) {
               kinkTenors.push({ ...currT, kinkPts: Number(kinkPts.toFixed(1)) });
-            } else if (kinkPts <= -0.7 && (currT.atm_iv || 0) <= (prevT.atm_iv || 0) && (currT.atm_iv || 0) < (nextT.atm_iv || 0)) {
+            } else if (kinkPts <= -1.2 && (currT.atm_iv || 0) <= (prevT.atm_iv || 0) && (currT.atm_iv || 0) < (nextT.atm_iv || 0)) {
               valleyTenors.push({ ...currT, valleyPts: Number(Math.abs(kinkPts).toFixed(1)) });
             }
           }
-          kinkTenors.sort((a, b) => b.kinkPts - a.kinkPts).slice(0, 2).forEach((kt, kIdx) => {
+          kinkTenors.sort((a, b) => b.kinkPts - a.kinkPts).slice(0, 1).forEach((kt) => {
             const expIdx = expirations.indexOf(kt.expiry);
             if (expIdx === -1) return;
             plotData.push({
               type: 'scatter3d',
               mode: 'lines',
-              name: kIdx === 0 ? `⚡ Event Vol Kink (${kt.expiry} • +${kt.kinkPts}%)` : `⚡ Vol Kink (${kt.expiry})`,
+              name: `⚡ Event Vol Kink (${kt.expiry} • +${kt.kinkPts}%)`,
               x: xValues,
               y: xValues.map(() => yExpCoords[expIdx]),
-              z: zData[expIdx].map(v => +(v + 0.35).toFixed(2)),
-              line: { color: '#ff007a', width: 6 },
+              z: zData[expIdx].map(v => +(v + 0.30).toFixed(2)),
+              line: { color: '#ec4899', width: 4.5 },
               hoverinfo: 'name+x+z'
             });
           });
@@ -1647,12 +2077,41 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
               name: `🕳️ Vol Valley (${vt.expiry} • -${vt.valleyPts}%)`,
               x: xValues,
               y: xValues.map(() => yExpCoords[expIdx]),
-              z: zData[expIdx].map(v => +(v + 0.35).toFixed(2)),
-              line: { color: '#00f0ff', width: 6 },
+              z: zData[expIdx].map(v => +(v + 0.30).toFixed(2)),
+              line: { color: '#00f0ff', width: 4.0 },
               hoverinfo: 'name+x+z'
             });
           });
         }
+      }
+
+      // Synchronized 3D Crosshair Ribbons when user locks a node (click surface or "Lock 30D ATM Node")
+      if (selected3dNode && expSet.has(selected3dNode.expiry)) {
+        const selEIdx = expirations.indexOf(selected3dNode.expiry);
+        const selStrikeClamped = Math.min(maxGridStrike, Math.max(minGridStrike, selected3dNode.strike));
+        const selX = strikeMode === 'moneyness' ? +(selStrikeClamped / (spot || 1)).toFixed(3) : selStrikeClamped;
+        const selY = yExpCoords[selEIdx];
+        const selZ = +(getSurfaceZAt(selected3dNode.expiry, selStrikeClamped, selected3dNode.cell?.fit_iv || selected3dNode.cell?.iv || 25) + 0.35).toFixed(2);
+        // Iso-Tenor Smile Ribbon
+        plotData.push({
+          type: 'scatter3d', mode: 'lines', name: `Smile Slice (${selected3dNode.expiry})`,
+          x: xValues, y: xValues.map(() => selY), z: zData[selEIdx].map(v => +(v + 0.28).toFixed(2)),
+          line: { color: '#00F0FF', width: 5 }, hoverinfo: 'skip'
+        });
+        // Iso-Strike Term Ribbon
+        plotData.push({
+          type: 'scatter3d', mode: 'lines', name: `Term Slice ($${selected3dNode.strike})`,
+          x: yExpCoords.map(() => selX), y: yExpCoords,
+          z: expirations.map(e => +(getSurfaceZAt(e, selStrikeClamped, 25) + 0.28).toFixed(2)),
+          line: { color: '#fbbf24', width: 5 }, hoverinfo: 'skip'
+        });
+        plotData.push({
+          type: 'scatter3d', mode: 'markers', name: 'Locked 3D Node',
+          x: [selX], y: [selY], z: [selZ],
+          marker: { size: 7.5, color: '#00F0FF', symbol: 'diamond', line: { color: '#ffffff', width: 2 } },
+          hoverinfo: 'text',
+          hovertext: [`<b>LOCKED: $${selected3dNode.strike} · ${selected3dNode.expiry}</b>`]
+        });
       }
 
       // If a trade setup or ΔIV strike is focused, render an illuminated radar target marker clamped to the grid
@@ -1678,50 +2137,54 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
       }
 
       const cameraEye = focusedHotspot
-        ? { x: 1.28, y: 1.28, z: 0.86 }
-        : ((isInterdayDeltaZ || isBeforeAfterMode) ? { x: 1.72, y: 1.68, z: 0.78 } : (CAMERA_PRESETS[cameraPreset]?.eye || { x: 1.55, y: 1.55, z: 0.68 }));
+        ? { x: 1.24, y: -1.18, z: 0.78 }
+        : ((isInterdayDeltaZ || isBeforeAfterMode) ? { x: 1.52, y: -1.32, z: 0.72 } : (CAMERA_PRESETS[cameraPreset]?.eye || { x: 1.42, y: -1.24, z: 0.68 }));
+
+      const chartH = isFullscreen3D
+        ? Math.max(660, Math.round((typeof window !== 'undefined' ? window.innerHeight : 900) * 0.74))
+        : 635;
 
       const layout = {
         autosize: true,
-        height: 560,
-        margin: { l: 4, r: 4, b: 4, t: 38 },
+        height: chartH,
+        margin: { l: 0, r: 64, b: 14, t: 8 },
         paper_bgcolor: 'transparent',
         plot_bgcolor: 'transparent',
         showlegend: false,
         uirevision: `vol-surface-3d-${ticker}-${surfaceBg}`,
         scene: {
-          uirevision: `vol-surface-3d-scene-${ticker}`,
+          uirevision: `vol-surface-3d-scene-${ticker}-${cameraPreset}`,
           aspectmode: 'manual',
-          aspectratio: { x: 1.32, y: 1.22, z: zRelief === '1.55' ? 1.50 : 1.08 },
-          xaxis: { 
-            title: { text: xAxisTitle, font: { color: '#00F0FF', size: 11, family: "'JetBrains Mono', monospace", weight: 'bold' } }, 
-            gridcolor: 'rgba(255, 255, 255, 0.10)', 
-            color: '#f8fafc', 
-            tickfont: { family: "'JetBrains Mono', monospace", color: '#cbd5e1', size: 10 },
-            backgroundcolor: 'rgba(15, 23, 42, 0.45)',
+          aspectratio: { x: 1.38, y: 1.26, z: zRelief === '1.55' ? 1.24 : 0.88 },
+          xaxis: {
+            title: { text: xAxisTitle, font: { color: '#38bdf8', size: 11, family: "'JetBrains Mono', monospace", weight: 'bold' } },
+            gridcolor: 'rgba(255, 255, 255, 0.08)',
+            color: '#f8fafc',
+            tickfont: { family: "'JetBrains Mono', monospace", color: '#cbd5e1', size: 9.5 },
+            backgroundcolor: 'rgba(15, 23, 42, 0.38)',
             showbackground: true
           },
-          yaxis: { 
-            title: { text: 'Tenor (Log DTE)', font: { color: '#00F0FF', size: 11, family: "'JetBrains Mono', monospace", weight: 'bold' } }, 
+          yaxis: {
+            title: { text: 'Tenor (Log DTE)', font: { color: '#38bdf8', size: 11, family: "'JetBrains Mono', monospace", weight: 'bold' } },
             tickmode: 'array',
             tickvals: yTickVals,
             ticktext: yTickLabels,
-            gridcolor: 'rgba(255, 255, 255, 0.10)', 
-            color: '#f8fafc', 
-            tickfont: { family: "'JetBrains Mono', monospace", color: '#cbd5e1', size: 10 },
-            backgroundcolor: 'rgba(15, 23, 42, 0.45)',
+            gridcolor: 'rgba(255, 255, 255, 0.08)',
+            color: '#f8fafc',
+            tickfont: { family: "'JetBrains Mono', monospace", color: '#cbd5e1', size: 9.5 },
+            backgroundcolor: 'rgba(15, 23, 42, 0.38)',
             showbackground: true
           },
-          zaxis: { 
-            title: { text: isInterdayDeltaZ ? `${coordTagLabel} ΔIV (${motionScopeLabel}) %` : 'Implied Vol (%)', font: { color: isInterdayDeltaZ ? '#fbbf24' : '#00F0FF', size: 11, family: "'JetBrains Mono', monospace", weight: 'bold' } }, 
+          zaxis: {
+            title: { text: isInterdayDeltaZ ? `${coordTagLabel} ΔIV %` : 'Implied Vol (%)', font: { color: isInterdayDeltaZ ? '#fbbf24' : '#38bdf8', size: 11, family: "'JetBrains Mono', monospace", weight: 'bold' } },
             range: zAxisRange,
-            gridcolor: 'rgba(255, 255, 255, 0.10)', 
-            color: '#f8fafc', 
-            tickfont: { family: "'JetBrains Mono', monospace", color: '#cbd5e1', size: 10 },
-            backgroundcolor: 'rgba(15, 23, 42, 0.45)',
+            gridcolor: 'rgba(255, 255, 255, 0.08)',
+            color: '#f8fafc',
+            tickfont: { family: "'JetBrains Mono', monospace", color: '#cbd5e1', size: 9.5 },
+            backgroundcolor: 'rgba(15, 23, 42, 0.38)',
             showbackground: true
           },
-          camera: { eye: cameraEye }
+          camera: { eye: cameraEye, center: { x: 0, y: 0, z: -0.06 } }
         }
       };
 
@@ -1734,6 +2197,49 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
           console.warn("Plotly render error caught:", err2 || err);
         }
       }
+
+      // Bind interactive plotly_click -> 3D Crosshair + Live Smile/Term Cross-Section Slicer
+      try {
+        if (plotRef.current && typeof plotRef.current.removeAllListeners === 'function') {
+          plotRef.current.removeAllListeners('plotly_click');
+        }
+        if (plotRef.current && typeof plotRef.current.on === 'function') {
+          plotRef.current.on('plotly_click', (evt) => {
+            const pt = evt?.points?.[0];
+            if (!pt || pt.x === undefined || pt.y === undefined) return;
+            const clickX = Number(pt.x);
+            const clickY = Number(pt.y);
+            const targetStrikePx = strikeMode === 'moneyness' ? clickX * (spot || 1) : clickX;
+            let bestKIdx = 0, bestKDist = Infinity;
+            strikes.forEach((st, idx) => {
+              const d = Math.abs(st - targetStrikePx);
+              if (d < bestKDist) { bestKDist = d; bestKIdx = idx; }
+            });
+            let bestEIdx = 0, bestEDist = Infinity;
+            yExpCoords.forEach((yv, idx) => {
+              const d = Math.abs(yv - clickY);
+              if (d < bestEDist) { bestEDist = d; bestEIdx = idx; }
+            });
+            const pickedExp = expirations[bestEIdx];
+            const pickedStrike = strikes[bestKIdx];
+            const pickedCell = evalGrid[bestEIdx]?.[bestKIdx] || {
+              expiry: pickedExp,
+              dte: expDteMap.get(pickedExp) || 30,
+              strike: pickedStrike,
+              iv: todayRawIvData[bestEIdx]?.[bestKIdx] ?? todayZData[bestEIdx]?.[bestKIdx] ?? 0,
+              fit_iv: todayZData[bestEIdx]?.[bestKIdx] ?? 0,
+              dislocation_pct: 0,
+              type: pickedStrike < (spot || pickedStrike) ? 'otm_put' : 'otm_call'
+            };
+            setSelected3dNode({
+              expiry: pickedExp,
+              dte: expDteMap.get(pickedExp) || pickedCell.dte || 30,
+              strike: pickedStrike,
+              cell: pickedCell
+            });
+          });
+        }
+      } catch (_) {}
 
     } else if (activeViewMode === '2d_skew') {
       // 2. BUILD INSTITUTIONAL 2D VOLATILITY SKEW SLICE (+ MULTI-TENOR BENCHMARK OVERLAY)
@@ -3010,7 +3516,7 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
         }
       }
     }
-  }, [data, horizonData, tenorHorizon, selectedExpiry, activeViewMode, focusedHotspot, plotlyReady, plotWidth, detectedAirPockets, surfaceColor, surfaceBg, cameraPreset, strikeMode, heatmapFilter, showHvPlane, show3dLabels, showSviChartInfo, volMoveLookback, volMoveColorByDelta, interdayShiftMode, motionCoordFrame, motionVisualStyle, intradayFrameIdx, multiDayChartSubmode, surfacePrecision, zRelief]);
+  }, [data, horizonData, tenorHorizon, selectedExpiry, activeViewMode, focusedHotspot, plotlyReady, plotWidth, detectedAirPockets, surfaceColor, surfaceMetric, meshBasis, surfaceBg, cameraPreset, strikeMode, heatmapFilter, showHvPlane, showExpectedMoveCone, show25DeltaSpines, showMarketDots, isFullscreen3D, selected3dNode, show3dLabels, showSviChartInfo, volMoveLookback, volMoveColorByDelta, interdayShiftMode, motionCoordFrame, motionVisualStyle, intradayFrameIdx, multiDayChartSubmode, surfacePrecision, zRelief]);
 
   if (loading) {
     return (
@@ -3450,9 +3956,39 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
 
               <div style={{ background: 'rgba(255,255,255,0.03)', padding: '9px 11px', borderRadius: '8px', borderLeft: '3px solid #38bdf8' }}>
                 <strong style={{ color: '#38bdf8', fontSize: '11.5px', display: 'block', marginBottom: '3px' }}>6. What is Local Volatility (σ_loc(K, T))?</strong>
-                <span style={{ color: '#cbd5e1', fontSize: '11px', lineHeight: '1.4', display: 'block' }}>
-                  Instantaneous future volatility priced <strong>at date T and price K</strong> (stripped of prior path). Think of <strong>IV</strong> as <em>average speed</em> to T, vs. <strong>Local Vol</strong> as <em>instantaneous speed</em> right at (K, T) — ~2× steeper downside skew and sharp post-event drops.
+                <span style={{ color: '#cbd5e1', fontSize: '11px', lineHeight: '1.45', display: 'block' }}>
+                  Instantaneous future volatility priced <strong>at date T and strike K</strong> (stripped of the path before T). Think of <strong>IV (σ_IV)</strong> as <em>average speed</em> from Today → T, vs. <strong>Local Vol (σ_loc)</strong> as <em>instantaneous speed</em> right at (K, T).
                 </span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 8px', marginTop: '6px', fontSize: '10px', fontFamily: "'JetBrains Mono', monospace", color: '#cbd5e1' }}>
+                  <span><strong style={{ color: '#fb923c' }}>σ_loc &gt; σ_IV:</strong> Forward Acceleration</span>
+                  <span><strong style={{ color: '#38bdf8' }}>σ_loc &lt; σ_IV:</strong> Post-Event Crush</span>
+                  <span><strong style={{ color: '#fb7185' }}>Put σ_loc ≫ ATM:</strong> Crash Vol Spike</span>
+                  <span><strong style={{ color: '#34d399' }}>Call σ_loc &lt; ATM:</strong> Upside Grind</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveViewMode('3d_surface');
+                    setInterdayShiftMode(false);
+                    setSurfaceMetric('local_vol');
+                    setShowLocalVolDesk(true);
+                    setShowAxesGuide(false);
+                  }}
+                  style={{
+                    marginTop: '7px',
+                    padding: '4px 9px',
+                    borderRadius: '6px',
+                    border: '1px solid rgba(251,146,60,0.45)',
+                    background: 'rgba(251,146,60,0.14)',
+                    color: '#fdba74',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    fontFamily: "'JetBrains Mono', monospace",
+                    cursor: 'pointer'
+                  }}
+                >
+                  🔥 Open Live Local Vol Desk
+                </button>
               </div>
             </div>
 
@@ -3572,24 +4108,11 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
                     fontWeight: isRich || isCheap ? 600 : 400
                   }}
                 >
-                  {isRich ? `${vrpSign} Rich (Sell Vol)` : (isCheap ? `${vrpSign} Discounted` : `Equilibrium (C-C ${desk_metrics?.realized_hv_cc_30d || '--'}%)`)}
+                  {vrpSign ? `${vrpSign} · ` : ''}IV/HV {desk_metrics?.iv_hv_ratio ?? '--'}x {isRich ? '(Rich)' : (isCheap ? '(Cheap)' : '(Fair)')}
                 </span>
               </div>
             );
           })()}
-
-          {/* IV / HV RATIO */}
-          <div className="vol-kpi-tile">
-            <span className="vol-kpi-label">IV / HV Ratio</span>
-            <span className={`vol-kpi-val ${
-              desk_metrics?.iv_hv_ratio > 1.15 ? 'rose' : (desk_metrics?.iv_hv_ratio < 0.9 ? 'emerald' : 'amber')
-            }`}>
-              {desk_metrics?.iv_hv_ratio}x
-            </span>
-            <span className="vol-kpi-sub">
-              {desk_metrics?.iv_hv_ratio > 1.15 ? 'Rich Premium' : (desk_metrics?.iv_hv_ratio < 0.9 ? 'Cheap Vega' : 'Fair Value')}
-            </span>
-          </div>
 
           {/* TERM STRUCTURE */}
           <div className="vol-kpi-tile">
@@ -3692,52 +4215,28 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
         >
           <div className="vol-view-tabs">
             <button
-              onClick={() => { setActiveViewMode('3d_surface'); if (surfaceColor === 'HedgingRegimes' || surfaceColor === 'LocalVol') setSurfaceColor('Plasma'); }}
-              className={`vol-view-btn ${activeViewMode === '3d_surface' && surfaceColor !== 'HedgingRegimes' && surfaceColor !== 'LocalVol' ? 'active' : ''}`}
+              onClick={() => setActiveViewMode('3d_surface')}
+              className={`vol-view-btn ${activeViewMode === '3d_surface' ? 'active' : ''}`}
             >
-              3D Vol Surface
-            </button>
-            <button
-              onClick={() => { setActiveViewMode('3d_surface'); setSurfaceColor('HedgingRegimes'); }}
-              className={`vol-view-btn ${activeViewMode === '3d_surface' && surfaceColor === 'HedgingRegimes' ? 'active' : ''}`}
-              style={{
-                borderColor: surfaceColor === 'HedgingRegimes' ? '#ef4444' : undefined,
-                background: surfaceColor === 'HedgingRegimes' ? 'rgba(239, 68, 68, 0.22)' : undefined,
-                color: surfaceColor === 'HedgingRegimes' ? '#f87171' : undefined,
-                fontWeight: 800
-              }}
-            >
-              🛡️ Overhedge / Underhedge 3D
-            </button>
-            <button
-              onClick={() => { setActiveViewMode('3d_surface'); setSurfaceColor('LocalVol'); }}
-              className={`vol-view-btn ${activeViewMode === '3d_surface' && surfaceColor === 'LocalVol' ? 'active' : ''}`}
-              style={{
-                borderColor: surfaceColor === 'LocalVol' ? '#f59e0b' : 'rgba(245, 158, 11, 0.35)',
-                background: surfaceColor === 'LocalVol' ? 'rgba(245, 158, 11, 0.22)' : 'rgba(245, 158, 11, 0.06)',
-                color: surfaceColor === 'LocalVol' ? '#fbbf24' : '#fcd34d',
-                fontWeight: 800
-              }}
-            >
-              🔥 Dupire Local Vol 3D
+              🌐 3D Vol Surface
             </button>
             <button
               onClick={() => setActiveViewMode('2d_skew')}
               className={`vol-view-btn ${activeViewMode === '2d_skew' ? 'active' : ''}`}
             >
-              2D Skew Curve
+              📉 2D Skew Curve
             </button>
             <button
               onClick={() => setActiveViewMode('term_structure')}
               className={`vol-view-btn ${activeViewMode === 'term_structure' ? 'active' : ''}`}
             >
-              Term Structure
+              ⏳ Term Structure
             </button>
             <button
               onClick={() => setActiveViewMode('heatmap')}
               className={`vol-view-btn ${activeViewMode === 'heatmap' ? 'active' : ''}`}
             >
-              Vol Heatmap
+              🗺️ Vol Heatmap
             </button>
             <button
               onClick={() => setActiveViewMode('spot_vol_scatter')}
@@ -3755,13 +4254,13 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
                 fontWeight: 800
               }}
             >
-              📈 Last Few Days Vol Move
+              📈 Multi-Day Vol Move
             </button>
           </div>
 
           {activeViewMode === '2d_skew' && (
-            <select 
-              value={selectedExpiry} 
+            <select
+              value={selectedExpiry}
               onChange={(e) => setSelectedExpiry(e.target.value)}
               className="vol-expiry-select"
             >
@@ -3776,296 +4275,24 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
             </select>
           )}
 
-          {(activeViewMode === '3d_surface' || activeViewMode === 'heatmap') && (
-            <div className="vol-legend-strip" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              {activeViewMode === '3d_surface' && (
-                <div className="vol-shading-quick-toggle" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'rgba(255,255,255,0.05)', padding: '2px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.1)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setSurfaceColor('Plasma')}
-                    style={{
-                      padding: '3px 8px',
-                      borderRadius: '4px',
-                      border: 'none',
-                      background: (surfaceColor !== 'HedgingRegimes' && surfaceColor !== 'LocalVol') ? '#0284c7' : 'transparent',
-                      color: (surfaceColor !== 'HedgingRegimes' && surfaceColor !== 'LocalVol') ? '#fff' : '#94a3b8',
-                      fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    🌈 Raw IV
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSurfaceColor('HedgingRegimes')}
-                    style={{
-                      padding: '3px 8px',
-                      borderRadius: '4px',
-                      border: 'none',
-                      background: surfaceColor === 'HedgingRegimes' ? 'linear-gradient(90deg, #ef4444, #10b981)' : 'transparent',
-                      color: surfaceColor === 'HedgingRegimes' ? '#fff' : '#94a3b8',
-                      fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    🛡️ Over/Under
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSurfaceColor('LocalVol')}
-                    style={{
-                      padding: '3px 8px',
-                      borderRadius: '4px',
-                      border: 'none',
-                      background: surfaceColor === 'LocalVol' ? 'rgba(245, 158, 11, 0.35)' : 'transparent',
-                      color: surfaceColor === 'LocalVol' ? '#fbbf24' : '#94a3b8',
-                      fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                    title="Shade 3D Manifold by closed-form Dupire Local Volatility σ_loc(K, T)"
-                  >
-                    🔥 Local Vol
-                  </button>
-                </div>
-              )}
-
-              {/* Ghost Surface & Intraday / Interday ΔIV Motion Selector (shared across 3D Surface & 2D Heatmap) */}
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  flexWrap: 'wrap',
-                  background: 'rgba(15, 23, 42, 0.85)',
-                  padding: '3px 6px',
-                  borderRadius: '7px',
-                  border: volMoveLookback !== 'OFF' ? '1px solid rgba(56, 189, 248, 0.5)' : '1px solid rgba(255, 255, 255, 0.12)',
-                  fontFamily: "'JetBrains Mono', monospace"
-                }}
-                title="Inspect real Intraday (09:30 Open → Close/Live) or Multi-Day (1D–10D) implied volatility movement"
-              >
-                <span style={{ fontSize: '10px', color: '#7dd3fc', fontWeight: 800, marginRight: '2px' }}>
-                  👻 Vol Move:
-                </span>
-                {[
-                  { id: 'OFF', label: 'Off' },
-                  { id: 'INTRADAY', label: '⏱ Intraday' },
-                  { id: '1D', label: '1D' },
-                  { id: '2D', label: '2D' },
-                  { id: '3D', label: '3D' },
-                  { id: '5D', label: '5D' },
-                  { id: '10D', label: '10D' }
-                ].map(opt => {
-                  const isSelected = volMoveLookback === opt.id;
-                  const intraDisabled = opt.id === 'INTRADAY' && !data?.intraday_iv_motion?.available;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={intraDisabled}
-                      onClick={() => {
-                        setIsMotionPlaying(false);
-                        setVolMoveLookback(opt.id);
-                        if (opt.id === 'OFF') {
-                          setVolMoveColorByDelta(false);
-                          setInterdayShiftMode(false);
-                        } else {
-                          if (opt.id === 'INTRADAY') {
-                            setIntradayFrameIdx(-1);
-                            setInterdayShiftMode(true);
-                          } else if (activeViewMode === 'heatmap') {
-                            setInterdayShiftMode(true);
-                          }
-                        }
-                      }}
-                      style={{
-                        padding: '2px 7px',
-                        borderRadius: '4px',
-                        border: isSelected ? '1px solid rgba(56, 189, 248, 0.6)' : 'none',
-                        background: isSelected ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
-                        color: intraDisabled ? '#475569' : (isSelected ? '#38bdf8' : '#94a3b8'),
-                        fontSize: '10.5px',
-                        fontWeight: isSelected ? 800 : 600,
-                        cursor: intraDisabled ? 'not-allowed' : 'pointer'
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  data-testid="toggle-motion-surface"
-                  onClick={() => {
-                    const next = !interdayShiftMode;
-                    setIsMotionPlaying(false);
-                    setInterdayShiftMode(next);
-                    if (next && volMoveLookback === 'OFF') {
-                      if (data?.intraday_iv_motion?.available) {
-                        setVolMoveLookback('INTRADAY');
-                        setIntradayFrameIdx(-1);
-                      } else {
-                        setVolMoveLookback('1D');
-                      }
-                    }
-                  }}
-                  style={{
-                    marginLeft: '4px',
-                    padding: '2px 8px',
-                    borderRadius: '4px',
-                    border: interdayShiftMode ? '1px solid rgba(251, 191, 36, 0.7)' : '1px solid rgba(255,255,255,0.15)',
-                    background: interdayShiftMode ? 'rgba(251, 191, 36, 0.22)' : 'rgba(255,255,255,0.05)',
-                    color: interdayShiftMode ? '#fbbf24' : '#cbd5e1',
-                    fontSize: '10.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer'
-                  }}
-                  title="Plot real ΔIV Motion Surface (Intraday 30m trajectory or 1D–10D bars) with 3D flow vectors"
-                >
-                  ⚡ ΔIV Motion Surface: {interdayShiftMode ? 'ON' : 'OFF'}
-                </button>
-                {activeViewMode === '3d_surface' && volMoveLookback !== 'OFF' && !interdayShiftMode && (
-                  <button
-                    type="button"
-                    onClick={() => setVolMoveColorByDelta(prev => !prev)}
-                    style={{
-                      marginLeft: '4px',
-                      padding: '2px 8px',
-                      borderRadius: '4px',
-                      border: volMoveColorByDelta ? '1px solid rgba(244, 63, 94, 0.6)' : '1px solid rgba(255,255,255,0.15)',
-                      background: volMoveColorByDelta ? 'linear-gradient(90deg, rgba(16,185,129,0.28), rgba(244,63,94,0.28))' : 'rgba(255,255,255,0.05)',
-                      color: volMoveColorByDelta ? '#fda4af' : '#cbd5e1',
-                      fontSize: '10.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer'
-                    }}
-                    title="Color the 3D surface directly by ΔIV change vs the selected lookback (Red = IV Expansion, Green = IV Crush)"
-                  >
-                    🌊 Shade 3D by ΔIV: {volMoveColorByDelta ? 'ON' : 'OFF'}
-                  </button>
-                )}
-              </div>
-
-              {activeViewMode === '3d_surface' && (
-                <>
-                  {/* Anti-Overlap 3D Pin Labels Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setShow3dLabels(prev => !prev)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '4px 9px',
-                      borderRadius: '6px',
-                      border: show3dLabels ? '1px solid rgba(0, 240, 255, 0.4)' : '1px solid rgba(255, 255, 255, 0.1)',
-                      background: show3dLabels ? 'rgba(0, 240, 255, 0.12)' : 'rgba(255, 255, 255, 0.04)',
-                      color: show3dLabels ? '#00F0FF' : '#94a3b8',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      fontFamily: "'JetBrains Mono', monospace"
-                    }}
-                    title="Toggle text labels on 3D pins to prevent clutter"
-                  >
-                    <span>🏷️ Labels: {show3dLabels ? 'ON' : 'OFF'}</span>
-                  </button>
-
-                  {/* Exact Kinks vs Smooth Manifold Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setSurfacePrecision(prev => (prev === 'exact' ? 'smooth' : 'exact'))}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '4px 9px',
-                      borderRadius: '6px',
-                      border: surfacePrecision === 'exact' ? '1px solid rgba(236, 72, 153, 0.55)' : '1px solid rgba(255, 255, 255, 0.12)',
-                      background: surfacePrecision === 'exact' ? 'rgba(236, 72, 153, 0.16)' : 'rgba(255, 255, 255, 0.04)',
-                      color: surfacePrecision === 'exact' ? '#f472b6' : '#94a3b8',
-                      fontSize: '11px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      fontFamily: "'JetBrains Mono', monospace"
-                    }}
-                    title="Exact Kinks disables cross-tenor blur so earnings-week humps and spikes remain 100% sharp"
-                  >
-                    <span>{surfacePrecision === 'exact' ? '⚡ Exact Kinks' : '🌊 Smooth'}</span>
-                  </button>
-
-                  {/* 3D Vertical Z-Relief Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setZRelief(prev => (prev === '1.55' ? '1.15' : '1.55'))}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '4px 9px',
-                      borderRadius: '6px',
-                      border: zRelief === '1.55' ? '1px solid rgba(251, 191, 36, 0.55)' : '1px solid rgba(255, 255, 255, 0.12)',
-                      background: zRelief === '1.55' ? 'rgba(251, 191, 36, 0.14)' : 'rgba(255, 255, 255, 0.04)',
-                      color: zRelief === '1.55' ? '#fbbf24' : '#cbd5e1',
-                      fontSize: '11px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      fontFamily: "'JetBrains Mono', monospace"
-                    }}
-                    title="Boost 3D vertical elevation to inspect earnings humps and wing skews"
-                  >
-                    <span>⛰️ Relief {zRelief === '1.55' ? '1.5x' : '1.1x'}</span>
-                  </button>
-                </>
-              )}
-
-              {focusedHotspot && (
-                <button
-                  type="button"
-                  onClick={() => setFocusedHotspot(null)}
-                  className="vol-focus-badge"
-                  style={{ cursor: 'pointer', border: '1px solid rgba(0, 240, 255, 0.5)' }}
-                  title="Click to clear Focus Lock"
-                >
-                  🎯 Target: {focusedHotspot.expiry} (${focusedHotspot.strike}) ×
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* 3D Surface & Heatmap Advanced Customizer Bar */}
-          {(activeViewMode === '3d_surface' || activeViewMode === 'heatmap') && (
+          {activeViewMode === 'heatmap' && (
             <div className="vol-customizer-bar">
-              {/* Camera Presets & Auto-Rotate (3D Surface only) */}
-              {activeViewMode === '3d_surface' && (
-                <div className="vol-camera-pills">
-                  {Object.entries(CAMERA_PRESETS).map(([key, item]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handleCameraPreset(key)}
-                      className={`vol-camera-btn ${cameraPreset === key && !autoRotate ? 'active' : ''}`}
-                      title={`Snap camera to ${item.label}`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setAutoRotate(!autoRotate)}
-                    className={`vol-rotate-btn ${autoRotate ? 'active' : ''}`}
-                    title="Continuous 60fps turntable rotation"
-                  >
-                    <RotateCw size={11} className={autoRotate ? 'animate-spin' : ''} />
-                    {autoRotate ? 'Orbiting' : 'Auto-Rotate'}
-                  </button>
-                </div>
-              )}
-
-              {/* Moneyness vs Strike Price Toggle */}
+              <div className="vol-toggle-pill" title="Filter heatmap strike coverage">
+                <button
+                  type="button"
+                  onClick={() => setHeatmapFilter('core')}
+                  className={`vol-toggle-btn ${heatmapFilter === 'core' ? 'active' : ''}`}
+                >
+                  Core (±15%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHeatmapFilter('all')}
+                  className={`vol-toggle-btn ${heatmapFilter === 'all' ? 'active' : ''}`}
+                >
+                  Full Chain
+                </button>
+              </div>
               <div className="vol-toggle-pill" title="Toggle nominal strike prices ($) vs normalized moneyness (K/S)">
                 <button
                   type="button"
@@ -4079,83 +4306,14 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
                   onClick={() => setStrikeMode('moneyness')}
                   className={`vol-toggle-btn ${strikeMode === 'moneyness' ? 'active' : ''}`}
                 >
-                  Moneyness (K/S)
+                  K/S
                 </button>
               </div>
-
-              {/* 3D Realized HV Reference Plane Toggle */}
-              {activeViewMode === '3d_surface' && (
-                <div className="vol-toggle-pill" title="Toggle 30D Realized Volatility horizontal reference floor plane">
-                  <button
-                    type="button"
-                    onClick={() => setShowHvPlane(prev => !prev)}
-                    className={`vol-toggle-btn ${showHvPlane ? 'active' : ''}`}
-                  >
-                    HV Floor: {showHvPlane ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              )}
-
-              {/* Heatmap Active Core Filter (Heatmap only) */}
-              {activeViewMode === 'heatmap' && (
-                <div className="vol-toggle-pill" title="Filter heatmap strike coverage">
-                  <button
-                    type="button"
-                    onClick={() => setHeatmapFilter('core')}
-                    className={`vol-toggle-btn ${heatmapFilter === 'core' ? 'active' : ''}`}
-                  >
-                    Core (±15%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHeatmapFilter('all')}
-                    className={`vol-toggle-btn ${heatmapFilter === 'all' ? 'active' : ''}`}
-                  >
-                    Full Chain
-                  </button>
-                </div>
-              )}
-
-              {/* Color Palette Selector */}
-              <div className="vol-customizer-pill">
-                <span className="vol-customizer-lbl">
-                  <Flame size={12} style={{ color: '#00F0FF' }} />
-                  Color:
-                </span>
-                <select
-                  value={surfaceColor}
-                  onChange={(e) => setSurfaceColor(e.target.value)}
-                  className="vol-customizer-select"
-                >
-                  {COLOR_PALETTES.map(pal => (
-                    <option key={pal.id} value={pal.id}>{pal.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Canvas Background Theme Selector */}
-              <div className="vol-customizer-pill">
-                <span className="vol-customizer-lbl">
-                  <Layers size={12} style={{ color: '#00F0FF' }} />
-                  Bg:
-                </span>
-                <select
-                  value={surfaceBg}
-                  onChange={(e) => setSurfaceBg(e.target.value)}
-                  className="vol-customizer-select"
-                >
-                  {BG_THEMES.map(theme => (
-                    <option key={theme.id} value={theme.id}>{theme.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* High-Res Chart Snapshot */}
               <button
                 type="button"
                 onClick={handleExportSnapshot}
                 className="vol-snapshot-btn"
-                title="Export high-resolution PNG snapshot of the current view"
+                title="Export high-resolution PNG snapshot"
               >
                 <Camera size={12} />
                 Snapshot
@@ -4393,6 +4551,1327 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
                 <span style={{ padding: '3px 8px', borderRadius: '5px', background: chg10d >= 0 ? 'rgba(244,63,94,0.14)' : 'rgba(16,185,129,0.14)', color: chg10d >= 0 ? '#fda4af' : '#6ee7b7' }}>
                   10D: <strong>{chg10d >= 0 ? `+${chg10d.toFixed(2)}%` : `${chg10d.toFixed(2)}%`}</strong>
                 </span>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Real Intraday & Interday ΔIV Motion Control Deck + Sticky-Delta Decomposition Strip */}
+        {(activeViewMode === '3d_surface' || activeViewMode === 'heatmap') && interdayShiftMode && (() => {
+          const mv = data?.multi_day_vol_movement;
+          const intraM = data?.intraday_iv_motion;
+          const interV4 = data?.interday_iv_motion;
+          const r1d = mv?.real_delta_iv_1d;
+
+          const isIntra = volMoveLookback === 'INTRADAY' && Boolean(intraM?.available && intraM?.checkpoints?.length);
+          const cps = isIntra ? (intraM.checkpoints || []) : [];
+          const effCpIdx = isIntra ? ((intradayFrameIdx >= 0 && intradayFrameIdx < cps.length) ? intradayFrameIdx : cps.length - 1) : 0;
+          const activeCp = isIntra ? cps[effCpIdx] : null;
+
+          const replayOrder = (interV4?.available && Array.isArray(interV4.replay_order) && interV4.replay_order.length > 0)
+            ? interV4.replay_order
+            : ['10D', '5D', '3D', '2D', '1D'];
+          const activeInterLb = !isIntra && interV4?.available ? (interV4.lookbacks?.[volMoveLookback] || null) : null;
+          const snap = !isIntra ? mv?.historical_snapshots?.[volMoveLookback === 'OFF' ? '1D' : volMoveLookback] : null;
+          const isRealV4 = Boolean(activeCp || activeInterLb);
+          const isReal1d = Boolean(!isIntra && !activeInterLb && volMoveLookback === '1D' && r1d?.available);
+
+          const mSum = activeCp?.summary || activeInterLb?.summary || null;
+          const totalAtmD = Number(mSum?.atm_delta_iv ?? (isReal1d ? r1d.atm_delta_iv : (snap?.iv_shift_pts ?? 0)));
+          const pureAtmD = Number(mSum?.pure_vol_atm_delta ?? totalAtmD);
+          const slideAtmD = Number(mSum?.spot_slide_atm_delta ?? 0);
+          const putD = Number(mSum?.put_wing_delta_iv ?? (isReal1d ? r1d.put_wing_delta_iv : (snap ? +(Number(snap.iv_shift_pts || 0) + Number(snap.skew_shift_pts || 0) * 0.55).toFixed(2) : 0)));
+          const callD = Number(mSum?.call_wing_delta_iv ?? (isReal1d ? r1d.call_wing_delta_iv : (snap ? +(Number(snap.iv_shift_pts || 0) - Number(snap.skew_shift_pts || 0) * 0.45).toFixed(2) : 0)));
+          const twist = Number(mSum?.term_twist ?? (isReal1d ? r1d.term_twist : (snap?.slope_shift_pts ?? 0)));
+          const spotChg = Number(mSum?.spot_chg_pct ?? (isReal1d ? r1d.spot_chg_1d_pct : (snap?.spot_shift_pct ?? 0)));
+          const regimeBadge = mSum?.regime_badge || (isReal1d ? r1d.regime_headline : null);
+          const regimeColor = mSum?.regime_color || (isReal1d ? r1d.regime_color : '#38bdf8');
+          const takeawayTxt = mSum?.takeaway || (isReal1d ? r1d.actionable_takeaway : null);
+          const topExp = activeCp?.top_expanding || activeInterLb?.top_expanding || (isReal1d ? (r1d.top_expanding || []) : []);
+          const topCrush = activeCp?.top_crushing || activeInterLb?.top_crushing || (isReal1d ? (r1d.top_crushing || []) : []);
+
+          const fmtSigned = (v) => `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`;
+
+          // Build timeline points for the interactive SVG sparkline & scrubber
+          const timelinePts = isIntra
+            ? (intraM.trajectory_tape || cps.map((c, idx) => ({ idx, label_et: c.label_et, spot: c.spot, spot_chg_pct: c.spot_chg_from_open_pct, atm_iv_30d: c.atm_iv_30d, atm_delta_iv: c.summary?.atm_delta_iv ?? 0, pure_vol_atm_delta: c.summary?.pure_vol_atm_delta ?? 0 })))
+            : (interV4?.available
+              ? replayOrder.map((lbK, idx) => {
+                  const lbObj = interV4.lookbacks?.[lbK];
+                  return {
+                    idx,
+                    lbKey: lbK,
+                    label_et: `${lbK} (${lbObj?.date?.slice(5) || ''})`,
+                    spot: lbObj?.spot_then || spot,
+                    spot_chg_pct: -(lbObj?.summary?.spot_chg_pct || 0),
+                    atm_iv_30d: lbObj?.atm_iv_then || 22,
+                    atm_delta_iv: lbObj?.summary?.atm_delta_iv || 0,
+                    pure_vol_atm_delta: lbObj?.summary?.pure_vol_atm_delta || 0,
+                  };
+                })
+              : []);
+
+          const activeTimelineIdx = isIntra
+            ? effCpIdx
+            : Math.max(0, replayOrder.indexOf(volMoveLookback));
+
+          // SVG dual-series path generator (normalized Spot vs ATM IV trajectory)
+          const svgW = 340;
+          const svgH = 44;
+          const buildSvgPath = (vals) => {
+            if (!vals || vals.length < 2) return { path: '', pts: [] };
+            const minV = Math.min(...vals);
+            const maxV = Math.max(...vals);
+            const span = Math.max(0.05, maxV - minV);
+            const coords = vals.map((v, i) => {
+              const x = 6 + (i * (svgW - 12)) / (vals.length - 1);
+              const y = svgH - 6 - ((v - minV) / span) * (svgH - 12);
+              return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+            });
+            const path = coords.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt[0]},${pt[1]}`).join(' ');
+            return { path, pts: coords };
+          };
+          const ivCurveSvg = buildSvgPath(timelinePts.map(p => Number(p.atm_iv_30d || 20)));
+          const spotCurveSvg = buildSvgPath(timelinePts.map(p => Number(p.spot || spot || 100)));
+          const curSvgCoord = ivCurveSvg.pts[activeTimelineIdx] || null;
+
+          return (
+            <div
+              data-testid="real-delta-iv-strip"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                padding: '10px 14px',
+                borderRadius: '10px',
+                background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.90))',
+                border: (isRealV4 || isReal1d) ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid rgba(251, 191, 36, 0.4)',
+                fontFamily: "'JetBrains Mono', monospace",
+                fontSize: '11px'
+              }}
+            >
+              {/* Row 1: Data Source Badge, Coordinate Frame Switcher & 3D Visual Style */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                  <span
+                    data-testid="motion-source-badge"
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: '5px',
+                      background: (isRealV4 || isReal1d) ? 'rgba(16, 185, 129, 0.18)' : 'rgba(251, 191, 36, 0.16)',
+                      color: (isRealV4 || isReal1d) ? '#34d399' : '#fbbf24',
+                      border: (isRealV4 || isReal1d) ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid rgba(251, 191, 36, 0.45)',
+                      fontWeight: 800
+                    }}
+                  >
+                    {isIntra
+                      ? `🟢 REAL INTRADAY 30M (${cps.length} checkpoints · ${intraM.session_date} · n=${activeCp?.matched_contracts ?? 0})`
+                      : (activeInterLb
+                        ? `🟢 REAL INTERDAY BARS (${activeInterLb.label} · n=${activeInterLb.matched_contracts})`
+                        : (isReal1d ? `🟢 REAL PER-CONTRACT 1D ΔIV (${r1d.matched_nodes} live contracts)` : `📐 MODELED ${volMoveLookback} ΔIV SURFACE`))}
+                  </span>
+                  {regimeBadge && (
+                    <span
+                      style={{
+                        padding: '3px 8px',
+                        borderRadius: '5px',
+                        background: 'rgba(15, 23, 42, 0.85)',
+                        border: `1px solid ${regimeColor}`,
+                        color: regimeColor,
+                        fontWeight: 800
+                      }}
+                    >
+                      {regimeBadge}
+                    </span>
+                  )}
+                  <span style={{ color: spotChg >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
+                    {isIntra
+                      ? `Spot: $${intraM.open_spot} → $${activeCp?.spot?.toFixed(2)} (${fmtSigned(spotChg)})`
+                      : `Spot vs ${volMoveLookback}: $${activeInterLb?.spot_then ?? snap?.spot ?? '--'} → $${spot?.toFixed?.(2) ?? spot} (${fmtSigned(spotChg)})`}
+                  </span>
+                </div>
+
+                {/* Right Controls: Coordinate Frame + Visual Style + 2D Toggle */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {isRealV4 && activeViewMode === '3d_surface' && (
+                    <>
+                      <div style={{ display: 'inline-flex', background: 'rgba(15, 23, 42, 0.85)', padding: '2px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.12)' }} title="Separate fixed-strike contract ΔIV into Pure Vol Repricing (Sticky-Δ) vs Mechanical Spot-Slide along the smile">
+                        {[
+                          { id: 'sticky_strike', label: 'Sticky-Strike' },
+                          { id: 'sticky_delta', label: 'Pure Vol (Sticky-Δ)' },
+                          { id: 'spot_slide', label: 'Spot-Slide' }
+                        ].map(cf => (
+                          <button
+                            key={cf.id}
+                            type="button"
+                            onClick={() => setMotionCoordFrame(cf.id)}
+                            style={{
+                              padding: '2px 7px',
+                              borderRadius: '4px',
+                              border: 'none',
+                              background: motionCoordFrame === cf.id ? 'rgba(0, 240, 255, 0.22)' : 'transparent',
+                              color: motionCoordFrame === cf.id ? '#00F0FF' : '#94a3b8',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {cf.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: 'inline-flex', background: 'rgba(15, 23, 42, 0.85)', padding: '2px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.12)' }}>
+                        {[
+                          { id: 'delta_relief', label: '⚡ ΔIV + Vectors' },
+                          { id: 'before_after', label: '👻 Before → After' }
+                        ].map(vs => (
+                          <button
+                            key={vs.id}
+                            type="button"
+                            onClick={() => setMotionVisualStyle(vs.id)}
+                            style={{
+                              padding: '2px 7px',
+                              borderRadius: '4px',
+                              border: 'none',
+                              background: motionVisualStyle === vs.id ? 'rgba(251, 191, 36, 0.22)' : 'transparent',
+                              color: motionVisualStyle === vs.id ? '#fbbf24' : '#94a3b8',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {vs.label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="toggle-delta-iv-view"
+                    onClick={() => setActiveViewMode(activeViewMode === '3d_surface' ? 'heatmap' : '3d_surface')}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: '5px',
+                      border: '1px solid rgba(56, 189, 248, 0.55)',
+                      background: 'rgba(56, 189, 248, 0.16)',
+                      color: '#38bdf8',
+                      fontWeight: 800,
+                      fontSize: '10.5px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {activeViewMode === '3d_surface' ? '📊 2D Matrix' : '🧊 3D Motion'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 2: Interactive Time-Lapse Replay Deck + Synchronized Spot-vs-IV Trajectory Sparkline */}
+              {timelinePts.length >= 2 && activeViewMode === '3d_surface' && (
+                <div
+                  data-testid="motion-replay-deck"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '7px 10px',
+                    borderRadius: '8px',
+                    background: 'rgba(2, 6, 23, 0.65)',
+                    border: '1px solid rgba(56, 189, 248, 0.22)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 380px', minWidth: '280px' }}>
+                    <button
+                      type="button"
+                      data-testid="motion-play-btn"
+                      onClick={() => {
+                        if (!isMotionPlaying && isIntra && effCpIdx >= cps.length - 1) {
+                          setIntradayFrameIdx(0);
+                        }
+                        setIsMotionPlaying(prev => !prev);
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        border: isMotionPlaying ? '1px solid rgba(251, 191, 36, 0.7)' : '1px solid rgba(56, 189, 248, 0.6)',
+                        background: isMotionPlaying ? 'rgba(251, 191, 36, 0.2)' : 'rgba(56, 189, 248, 0.16)',
+                        color: isMotionPlaying ? '#fbbf24' : '#38bdf8',
+                        fontWeight: 900,
+                        fontSize: '10.5px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {isMotionPlaying ? '⏸ Pause' : (isIntra ? '▶ Play Session' : '▶ Play 10D→1D')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMotionPlaySpeed(s => (s === 900 ? 480 : 900))}
+                      style={{
+                        padding: '3px 6px',
+                        borderRadius: '5px',
+                        border: '1px solid rgba(255,255,255,0.14)',
+                        background: 'rgba(255,255,255,0.04)',
+                        color: '#94a3b8',
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                      title="Toggle replay speed (1x / 2x)"
+                    >
+                      {motionPlaySpeed === 900 ? '1x' : '2x'}
+                    </button>
+                    <input
+                      type="range"
+                      data-testid="motion-scrubber"
+                      min={0}
+                      max={timelinePts.length - 1}
+                      value={activeTimelineIdx}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setIsMotionPlaying(false);
+                        if (isIntra) {
+                          setIntradayFrameIdx(val);
+                        } else if (replayOrder[val]) {
+                          setVolMoveLookback(replayOrder[val]);
+                        }
+                      }}
+                      style={{ flex: 1, accentColor: '#00F0FF', cursor: 'pointer', minWidth: '120px' }}
+                    />
+                    <span
+                      data-testid="motion-frame-label"
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '5px',
+                        background: 'rgba(0, 240, 255, 0.14)',
+                        border: '1px solid rgba(0, 240, 255, 0.4)',
+                        color: '#00F0FF',
+                        fontWeight: 900,
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {isIntra ? `${activeCp?.label_et} (${effCpIdx + 1}/${cps.length})` : `${volMoveLookback} Ago (${activeInterLb?.date || ''})`}
+                    </span>
+                  </div>
+
+                  {/* Synchronized Clickable Dual-Line SVG Sparkline (Cyan Dashed = Spot Path, Amber = 30D ATM IV) */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', fontSize: '9.5px', color: '#94a3b8', lineHeight: 1.25 }}>
+                      <span><span style={{ color: '#fbbf24' }}>━</span> ATM IV: <b style={{ color: '#f8fafc' }}>{timelinePts[activeTimelineIdx]?.atm_iv_30d?.toFixed?.(1) ?? '--'}%</b></span>
+                      <span><span style={{ color: '#00F0FF' }}>╌</span> Spot: <b style={{ color: '#f8fafc' }}>${timelinePts[activeTimelineIdx]?.spot?.toFixed?.(2) ?? '--'}</b></span>
+                    </div>
+                    <svg
+                      width={svgW}
+                      height={svgH}
+                      viewBox={`0 0 ${svgW} ${svgH}`}
+                      style={{ background: 'rgba(15, 23, 42, 0.9)', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', overflow: 'visible' }}
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                        const pickIdx = Math.round(relX * (timelinePts.length - 1));
+                        setIsMotionPlaying(false);
+                        if (isIntra) {
+                          setIntradayFrameIdx(pickIdx);
+                        } else if (replayOrder[pickIdx]) {
+                          setVolMoveLookback(replayOrder[pickIdx]);
+                        }
+                      }}
+                      title="Click anywhere along the session trajectory to jump to that timestamp"
+                    >
+                      {spotCurveSvg.path && (
+                        <path d={spotCurveSvg.path} fill="none" stroke="#00F0FF" strokeWidth="1.5" strokeDasharray="3,2.5" opacity="0.72" />
+                      )}
+                      {ivCurveSvg.path && (
+                        <path d={ivCurveSvg.path} fill="none" stroke="#fbbf24" strokeWidth="2.2" />
+                      )}
+                      {curSvgCoord && (
+                        <>
+                          <line x1={curSvgCoord[0]} y1={2} x2={curSvgCoord[0]} y2={svgH - 2} stroke="#00F0FF" strokeWidth="1.4" opacity="0.8" />
+                          <circle cx={curSvgCoord[0]} cy={curSvgCoord[1]} r="4" fill="#fbbf24" stroke="#ffffff" strokeWidth="1.4" />
+                        </>
+                      )}
+                    </svg>
+                  </div>
+                </div>
+              )}
+
+              {/* Row 3: Exact Sticky-Strike = Pure Vol (Sticky-Δ) + Spot-Slide Decomposition KPIs */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: '#f8fafc' }} title="Total Fixed-Strike ATM ΔIV = Pure Vol Repricing + Spot-Slide">
+                    ATM ΔIV: <b style={{ color: totalAtmD >= 0 ? '#fbbf24' : '#34d399' }}>{fmtSigned(totalAtmD)}</b>
+                    {isRealV4 && (
+                      <span style={{ color: '#94a3b8' }}> = Pure <b style={{ color: pureAtmD >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(pureAtmD)}</b> + Slide <b style={{ color: '#7dd3fc' }}>{fmtSigned(slideAtmD)}</b></span>
+                    )}
+                  </span>
+                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#e2e8f0' }}>
+                    Put Wing: <b style={{ color: putD >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(putD)}</b>
+                  </span>
+                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#e2e8f0' }}>
+                    Call Wing: <b style={{ color: callD >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(callD)}</b>
+                  </span>
+                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#e2e8f0' }}>
+                    Front−Back Twist: <b style={{ color: '#7dd3fc' }}>{fmtSigned(twist)}</b>
+                  </span>
+                  {isIntra && (
+                    <>
+                      <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#cbd5e1' }}>
+                        Session Range: <b style={{ color: '#fbbf24' }}>{intraM.intraday_vol_range_vp?.toFixed(2)}vp</b> ({intraM.low_atm_iv?.toFixed(1)}%→{intraM.high_atm_iv?.toFixed(1)}%)
+                      </span>
+                      <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#cbd5e1' }}>
+                        1h Vel: <b style={{ color: intraM.intraday_velocity_1h_vp >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(intraM.intraday_velocity_1h_vp)}</b>
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {(takeawayTxt || topExp.length > 0 || topCrush.length > 0) && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '4px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                  <span style={{ color: '#cbd5e1', fontSize: '10.5px', maxWidth: '680px', lineHeight: 1.35 }}>
+                    {takeawayTxt || 'Active surface movement decomposed across Put Wing, ATM, Call Wing, and Front-to-Back Term Slope.'}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                    {topExp.slice(0, 3).map((item, idx) => {
+                      const isLocked = focusedHotspot?.strike === item.strike && focusedHotspot?.expiry === item.expiry;
+                      return (
+                        <button
+                          key={`exp-${idx}`}
+                          type="button"
+                          onClick={() => setFocusedHotspot(isLocked ? null : { expiry: item.expiry, strike: item.strike, iv: item.iv_now })}
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: '4px',
+                            border: isLocked ? '1px solid #00F0FF' : '1px solid rgba(239, 68, 68, 0.5)',
+                            background: isLocked ? 'rgba(0, 240, 255, 0.18)' : 'rgba(239, 68, 68, 0.14)',
+                            color: '#fda4af',
+                            fontSize: '10px',
+                            fontWeight: 800,
+                            cursor: 'pointer'
+                          }}
+                          title={`Lock target on ${item.expiry} $${item.strike} ${item.type} (Base IV ${item.iv_prev}% → ${item.iv_now}%)`}
+                        >
+                          🔥 ${item.strike} {item.expiry.slice(5)} ({item.delta_iv >= 0 ? '+' : ''}{Number(item.delta_iv).toFixed(1)}%)
+                        </button>
+                      );
+                    })}
+                    {topCrush.slice(0, 3).map((item, idx) => {
+                      const isLocked = focusedHotspot?.strike === item.strike && focusedHotspot?.expiry === item.expiry;
+                      return (
+                        <button
+                          key={`cr-${idx}`}
+                          type="button"
+                          onClick={() => setFocusedHotspot(isLocked ? null : { expiry: item.expiry, strike: item.strike, iv: item.iv_now })}
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: '4px',
+                            border: isLocked ? '1px solid #00F0FF' : '1px solid rgba(16, 185, 129, 0.5)',
+                            background: isLocked ? 'rgba(0, 240, 255, 0.18)' : 'rgba(16, 185, 129, 0.14)',
+                            color: '#6ee7b7',
+                            fontSize: '10px',
+                            fontWeight: 800,
+                            cursor: 'pointer'
+                          }}
+                          title={`Lock target on ${item.expiry} $${item.strike} ${item.type} (Base IV ${item.iv_prev}% → ${item.iv_now}%)`}
+                        >
+                          🧊 ${item.strike} {item.expiry.slice(5)} ({item.delta_iv >= 0 ? '+' : ''}{Number(item.delta_iv).toFixed(1)}%)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Non-Overlapping Spot-Vol Regime Status Ribbon (when Spot-Vol Scatter is active) */}
+        {activeViewMode === 'spot_vol_scatter' && (() => {
+          const svc = Number(desk_metrics?.spot_vol_corr ?? -0.55);
+          const svColor = svc >= 0.15 ? '#10b981' : (svc <= -0.15 ? '#38bdf8' : '#fbbf24');
+          const svLabel = svc >= 0.15
+            ? 'POSITIVE SPOT-VOL REGIME (Call Squeeze Heavy)'
+            : (svc <= -0.15 ? 'CLASSIC EQUITY HEDGING REGIME (Inverse Correlation)' : 'DECOUPLED / SKEW BREAKDOWN REGIME');
+          return (
+            <div style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
+              padding: '8px 12px',
+              borderRadius: '9px',
+              background: 'rgba(15, 23, 42, 0.9)',
+              border: `1px solid ${svColor}55`,
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: '11px'
+            }}>
+              <span style={{ color: '#ffffff', fontWeight: 800 }}>
+                📊 Spot-Vol Correlation · {ticker} (ρ = {svc > 0 ? `+${svc.toFixed(2)}` : svc.toFixed(2)})
+              </span>
+              <span style={{ color: svColor, fontWeight: 800 }}>
+                {svLabel}
+              </span>
+            </div>
+          );
+        })()}
+
+        {/* Multi-Day Vol Movement Banner (Heatmap Studio renders its own synchronized header) */}
+
+        {activeViewMode === 'vol_movement' && (
+          <div style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '8px',
+            padding: '7px 12px',
+            borderRadius: '8px',
+            background: 'rgba(15, 23, 42, 0.85)',
+            border: '1px solid rgba(56, 189, 248, 0.25)',
+            fontFamily: "'JetBrains Mono', monospace",
+            fontSize: '11px',
+            color: '#e2e8f0'
+          }}>
+            <span style={{ fontWeight: 800 }}>
+              {multiDayChartSubmode === 'daily_iv_skew'
+                ? `Last 10 Days Volatility Trajectory · 30D ATM IV vs 10D Realized HV & 25Δ Skew (${ticker})`
+                : `Multi-Day Term Structure Evolution · Today vs 1D, 3D, 5D & 10D Ago (${ticker})`}
+            </span>
+            <span style={{ color: '#94a3b8', fontSize: '10px' }}>Dual-Axis Curve + ΔIV Bars</span>
+          </div>
+        )}
+
+        {activeViewMode === 'heatmap' ? (
+          <VolHeatmapStudio
+            data={data}
+            activeData={horizonData || data}
+            ticker={ticker}
+            spot={spot}
+            surfaceColor={surfaceColor}
+            setSurfaceColor={setSurfaceColor}
+            surfaceBg={surfaceBg}
+            strikeMode={strikeMode}
+            setStrikeMode={setStrikeMode}
+            heatmapFilter={heatmapFilter}
+            setHeatmapFilter={setHeatmapFilter}
+            volMoveLookback={volMoveLookback}
+            setVolMoveLookback={setVolMoveLookback}
+            interdayShiftMode={interdayShiftMode}
+            setInterdayShiftMode={setInterdayShiftMode}
+            focusedHotspot={focusedHotspot}
+            setFocusedHotspot={setFocusedHotspot}
+            detectedAirPockets={detectedAirPockets}
+            plotlyReady={plotlyReady}
+            onSwitchTo3DFocus={(cell) => {
+              if (cell) {
+                setFocusedHotspot({ strike: cell.strike, expiry: cell.expiry, iv: cell.iv });
+              }
+              setActiveViewMode('3d_surface');
+            }}
+            onRegisterExport={(fn) => {
+              heatmapExportRef.current = fn;
+            }}
+          />
+        ) : (
+          /* Attached 2-Row 3D Viewport Control Dock + Plotly Canvas Container */
+          <div
+            key={`vol-canvas-${activeViewMode}`}
+            className="vol-canvas-container"
+            style={{
+              width: '100%',
+              minHeight: activeViewMode === '3d_surface' ? (isFullscreen3D ? '78vh' : '690px') : '532px',
+              background: surfaceBg,
+              borderRadius: '12px',
+              border: `1px solid ${surfaceBg === '#f8fafc' ? 'rgba(0,0,0,0.15)' : 'rgba(56, 189, 248, 0.22)'}`,
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+              padding: activeViewMode === '3d_surface' ? '0' : '6px',
+              userSelect: 'none',
+              transition: 'background 0.3s ease'
+            }}
+          >
+            {activeViewMode === '3d_surface' && (
+              <div className="vol-3d-dock" data-testid="vol-3d-dock">
+                {/* Row 1: Metric Shading + Mesh Basis + Camera & Viewport Actions */}
+                <div className="vol-3d-dock-row">
+                  <div className="vol-3d-group">
+                    {[
+                      { id: 'iv', label: '🌈 IV', title: 'Shade 3D manifold by Implied Volatility (%)' },
+                      { id: 'hedging', label: '🛡️ Over/Under', title: 'Shade by SVI Rich/Cheap Hedging Dislocation (%)' },
+                      { id: 'local_vol', label: '🔥 Local Vol', title: 'Shade by closed-form Dupire Local Vol σ_loc(K, T)' },
+                      { id: 'vanna', label: '⚡ Vanna/VEX', title: 'Shade by per-node dealer VEX -1v ($k)' },
+                      { id: 'gamma', label: '🎯 Gamma', title: 'Shade by Gamma density (Γ × 100)' }
+                    ].map((m) => {
+                      const isAct = !interdayShiftMode && surfaceMetric === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-testid={`vol-metric-${m.id}`}
+                          className={`vol-3d-chip ${isAct ? 'active' : ''}`}
+                          title={m.title}
+                          onClick={() => {
+                            setInterdayShiftMode(false);
+                            setVolMoveColorByDelta(false);
+                            if (surfaceColor === 'HedgingRegimes' || surfaceColor === 'LocalVol') setSurfaceColor('Plasma');
+                            setSurfaceMetric(m.id);
+                          }}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      data-testid="toggle-motion-surface"
+                      className={`vol-3d-chip amber ${interdayShiftMode ? 'active' : ''}`}
+                      title="Plot real ΔIV Motion Surface (Intraday 30m trajectory or 1D–10D bars) with 3D flow vectors"
+                      onClick={() => {
+                        const next = !interdayShiftMode;
+                        setIsMotionPlaying(false);
+                        setInterdayShiftMode(next);
+                        if (next && volMoveLookback === 'OFF') {
+                          if (data?.intraday_iv_motion?.available) {
+                            setVolMoveLookback('INTRADAY');
+                            setIntradayFrameIdx(-1);
+                          } else {
+                            setVolMoveLookback('1D');
+                          }
+                        }
+                      }}
+                    >
+                      🌊 ΔIV Motion
+                    </button>
+                  </div>
+
+                  <div className="vol-3d-group">
+                    <div className="vol-3d-seg" title="Switch 3D surface geometry between silky Arb-Free SVI fit and raw market quotes">
+                      <button
+                        type="button"
+                        data-testid="vol-basis-svi"
+                        className={`vol-3d-seg-btn ${meshBasis === 'svi' ? 'active' : ''}`}
+                        onClick={() => setMeshBasis('svi')}
+                      >
+                        ✨ SVI
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="vol-basis-raw"
+                        className={`vol-3d-seg-btn ${meshBasis === 'raw' ? 'active' : ''}`}
+                        onClick={() => setMeshBasis('raw')}
+                      >
+                        ⚡ Raw
+                      </button>
+                    </div>
+                    <div className="vol-3d-seg">
+                      {Object.entries(CAMERA_PRESETS).map(([key, item]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`vol-3d-seg-btn ${cameraPreset === key && !autoRotate ? 'active' : ''}`}
+                          onClick={() => handleCameraPreset(key)}
+                          title={`Snap camera to ${item.label}`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className={`vol-3d-chip icon ${autoRotate ? 'active' : ''}`}
+                      onClick={() => setAutoRotate(!autoRotate)}
+                      title="Toggle turntable auto-rotate"
+                    >
+                      <RotateCw size={12} className={autoRotate ? 'animate-spin' : ''} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`vol-3d-chip icon ${isFullscreen3D ? 'active' : ''}`}
+                      onClick={() => setIsFullscreen3D(v => !v)}
+                      title="Expand / collapse 3D canvas height"
+                    >
+                      <Maximize2 size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="vol-3d-chip icon"
+                      onClick={handleExportSnapshot}
+                      title="Export PNG snapshot"
+                    >
+                      <Camera size={12} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Row 2: Structural Overlays + Axis + Palette/Bg + Compact Lookback */}
+                <div className="vol-3d-dock-row subtle">
+                  <div className="vol-3d-group">
+                    <button type="button" className={`vol-3d-chip sm ${showHvPlane ? 'active cyan' : ''}`} onClick={() => setShowHvPlane(v => !v)} title="30D Realized HV Floor Plane with cyan border">HV Floor</button>
+                    <button type="button" className={`vol-3d-chip sm ${showExpectedMoveCone ? 'active cyan' : ''}`} onClick={() => setShowExpectedMoveCone(v => !v)} title="±1σ Expected Move Cone draped on surface">±1σ Cone</button>
+                    <button type="button" className={`vol-3d-chip sm ${show25DeltaSpines ? 'active cyan' : ''}`} onClick={() => setShow25DeltaSpines(v => !v)} title="25Δ Put & Call wing ridge spines">25Δ Spines</button>
+                    <button type="button" className={`vol-3d-chip sm ${showMarketDots ? 'active cyan' : ''}`} onClick={() => setShowMarketDots(v => !v)} title="Overlay live Market Mid IV quote dots vs SVI manifold">Market Dots</button>
+                    <button type="button" className={`vol-3d-chip sm ${show3dLabels ? 'active' : ''}`} onClick={() => setShow3dLabels(v => !v)} title="Show text labels on 3D peak/valley pins">Pin Labels</button>
+                    <button type="button" className={`vol-3d-chip sm ${zRelief === '1.55' ? 'active amber' : ''}`} onClick={() => setZRelief(p => p === '1.55' ? '1.15' : '1.55')} title="Boost vertical Z elevation">Relief {zRelief === '1.55' ? '1.4x' : '1x'}</button>
+                    {meshBasis === 'raw' && (
+                      <button type="button" className={`vol-3d-chip sm ${surfacePrecision === 'exact' ? 'active' : ''}`} onClick={() => setSurfacePrecision(p => p === 'exact' ? 'smooth' : 'exact')}>
+                        {surfacePrecision === 'exact' ? 'Exact Kinks' : 'Smooth'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="vol-3d-group">
+                    <div className="vol-3d-seg" title="Strike ($) vs Moneyness (K/S)">
+                      <button type="button" className={`vol-3d-seg-btn ${strikeMode === 'strike' ? 'active' : ''}`} onClick={() => setStrikeMode('strike')}>$</button>
+                      <button type="button" className={`vol-3d-seg-btn ${strikeMode === 'moneyness' ? 'active' : ''}`} onClick={() => setStrikeMode('moneyness')}>K/S</button>
+                    </div>
+                    <select
+                      value={surfaceColor}
+                      onChange={(e) => { setSurfaceColor(e.target.value); if (surfaceMetric !== 'iv') setSurfaceMetric('iv'); }}
+                      className="vol-3d-select"
+                      title="Color palette for IV surface"
+                    >
+                      {COLOR_PALETTES.map(pal => (
+                        <option key={pal.id} value={pal.id}>{pal.label}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={surfaceBg}
+                      onChange={(e) => setSurfaceBg(e.target.value)}
+                      className="vol-3d-select"
+                      title="Canvas background theme"
+                    >
+                      {BG_THEMES.map(theme => (
+                        <option key={theme.id} value={theme.id}>{theme.name}</option>
+                      ))}
+                    </select>
+                    <div className="vol-3d-seg" title="Ghost lookback / ΔIV motion window">
+                      {[
+                        { id: 'OFF', label: 'Off' },
+                        { id: 'INTRADAY', label: 'Live' },
+                        { id: '1D', label: '1D' },
+                        { id: '3D', label: '3D' },
+                        { id: '5D', label: '5D' },
+                        { id: '10D', label: '10D' }
+                      ].map(opt => {
+                        const isSel = volMoveLookback === opt.id;
+                        const dis = opt.id === 'INTRADAY' && !data?.intraday_iv_motion?.available;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={dis}
+                            className={`vol-3d-seg-btn ${isSel ? 'active' : ''}`}
+                            onClick={() => {
+                              setIsMotionPlaying(false);
+                              setVolMoveLookback(opt.id);
+                              if (opt.id === 'OFF') {
+                                setVolMoveColorByDelta(false);
+                                setInterdayShiftMode(false);
+                              } else if (opt.id === 'INTRADAY') {
+                                setIntradayFrameIdx(-1);
+                                setInterdayShiftMode(true);
+                              }
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {focusedHotspot && (
+                      <button
+                        type="button"
+                        className="vol-3d-chip sm active cyan"
+                        onClick={() => setFocusedHotspot(null)}
+                        title="Clear Target Focus Lock"
+                      >
+                        🎯 ${focusedHotspot.strike} ×
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div style={{ flex: 1, width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '2px 4px 4px 4px' }}>
+              <div ref={plotRef} style={{ width: '100%', minHeight: activeViewMode === '3d_surface' ? (isFullscreen3D ? '660px' : '635px') : (activeViewMode === '2d_skew' ? '555px' : '520px') }} />
+            </div>
+          </div>
+        )}
+
+        {/* Arb-Free SVI Fair Fit Live Playbook Deck (2D Skew Curve) */}
+        {activeViewMode === '2d_skew' && (() => {
+          const tsList = activeData.term_structure || [];
+          const bench30 = tsList.length > 0
+            ? tsList.reduce((p, c) => Math.abs((c.dte || 30) - 30) < Math.abs((p.dte || 30) - 30) ? c : p, tsList[0])
+            : null;
+          const activeExp = (selectedExpiry === 'All' || !availableExpirations.includes(selectedExpiry))
+            ? (bench30?.expiry || availableExpirations[0])
+            : selectedExpiry;
+          const activeTs = tsList.find(t => t.expiry === activeExp) || bench30 || {};
+          const activeSvi = (activeData.svi_slices || []).find(s => s.expiry === activeExp) || null;
+          const hvVal = Number(desk_metrics?.realized_hv_30d || 20);
+          const atmVal = Number(activeTs.atm_iv || desk_metrics?.atm_iv_30d || hvVal);
+          const vrpVal = +(atmVal - hvVal).toFixed(1);
+          const skewVal = Number(activeTs.skew_25d ?? desk_metrics?.skew_spread ?? 0);
+
+          const expPts = (activeData.surface || [])
+            .filter(p => p.expiry === activeExp && (!spot || Math.abs(p.strike - spot) / spot <= 0.16));
+          const getScore = (p) => Number(p.residual_vp ?? p.dislocation_pct ?? 0);
+          const richPool = expPts.filter(p => p.hedge_state === 'overhedged' || getScore(p) >= 0.45);
+          const cheapPool = expPts.filter(p => p.hedge_state === 'underhedged' || getScore(p) <= -0.45);
+          const topRich = (richPool.filter(p => p.hedge_state === 'overhedged').length ? richPool.filter(p => p.hedge_state === 'overhedged') : richPool)
+            .sort((a, b) => getScore(b) - getScore(a))[0] || null;
+          const topCheap = (cheapPool.filter(p => p.hedge_state === 'underhedged').length ? cheapPool.filter(p => p.hedge_state === 'underhedged') : cheapPool)
+            .sort((a, b) => getScore(a) - getScore(b))[0] || null;
+
+          return (
+            <div
+              data-testid="svi-fair-fit-deck"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gap: '10px',
+                marginTop: '4px'
+              }}
+            >
+              <div
+                data-testid="svi-card-what"
+                style={{
+                  background: 'rgba(10, 15, 28, 0.92)',
+                  border: '1px solid rgba(251, 191, 36, 0.35)',
+                  borderLeft: '3px solid #fbbf24',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <strong style={{ color: '#fbbf24', fontSize: '11.5px', fontFamily: "'JetBrains Mono', monospace" }}>
+                    🟡 What Is Arb-Free SVI Fair Fit?
+                  </strong>
+                  <span style={{ fontSize: '9.5px', color: '#fde68a', fontFamily: "'JetBrains Mono', monospace", background: 'rgba(251,191,36,0.12)', padding: '2px 6px', borderRadius: '4px' }}>
+                    {activeExp} · RMSE {activeData.calibration_metrics?.holdout_rmse_vp ?? '--'}v
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: '11px', color: '#cbd5e1', lineHeight: 1.45 }}>
+                  The gold curve is Gatheral&apos;s 5-parameter <strong>Stochastic Volatility Inspired (SVI)</strong> theoretical fair IV smile — stripping bid-ask quote noise and enforcing butterfly &amp; calendar no-arbitrage bounds across strikes.
+                </p>
+                {activeSvi && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '10px', fontFamily: "'JetBrains Mono', monospace", color: '#94a3b8' }}>
+                    <span>a <b>{activeSvi.svi_a}</b></span>
+                    <span>b <b>{activeSvi.svi_b}</b></span>
+                    <span>ρ <b style={{ color: '#f43f5e' }}>{activeSvi.svi_rho}</b></span>
+                    <span>m <b>{activeSvi.svi_m}</b></span>
+                    <span>σ <b>{activeSvi.svi_sigma}</b></span>
+                    <span>Fwd <b>${activeSvi.forward}</b></span>
+                  </div>
+                )}
+              </div>
+
+              <div
+                data-testid="svi-card-howto"
+                style={{
+                  background: 'rgba(10, 15, 28, 0.92)',
+                  border: '1px solid rgba(0, 240, 255, 0.28)',
+                  borderLeft: '3px solid #00F0FF',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <strong style={{ color: '#00F0FF', fontSize: '11.5px', fontFamily: "'JetBrains Mono', monospace" }}>
+                    🎯 How to Trade Dots vs. Gold SVI Curve
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: '#cbd5e1', lineHeight: 1.4 }}>
+                  <span><strong style={{ color: '#fda4af' }}>🔴 Dot ABOVE Gold:</strong> Implied Vol is rich / overhedged → <strong>SELL</strong> option premium (Credit Spreads / Short Wings).</span>
+                  <span><strong style={{ color: '#6ee7b7' }}>🟢 Dot BELOW Gold:</strong> Implied Vol is cheap / underhedged → <strong>BUY</strong> option convexity (Debit Spreads / Long Wings).</span>
+                  <span><strong style={{ color: '#7dd3fc' }}>⚖️ Pair Both:</strong> Buy Cheap (−SVI) strike + Sell Rich (+SVI) strike on the same expiry to capture pure smile mispricing.</span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '2px', fontSize: '10px', fontFamily: "'JetBrains Mono', monospace" }}>
+                  {topRich && (
+                    <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(239,68,68,0.14)', border: '1px solid rgba(239,68,68,0.38)', color: '#fda4af' }}>
+                      SELL ${topRich.strike} (+{Math.abs(getScore(topRich)).toFixed(1)}v vs SVI)
+                    </span>
+                  )}
+                  {topCheap && (
+                    <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(16,185,129,0.14)', border: '1px solid rgba(16,185,129,0.38)', color: '#6ee7b7' }}>
+                      BUY ${topCheap.strike} (-{Math.abs(getScore(topCheap)).toFixed(1)}v vs SVI)
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div
+                data-testid="svi-card-vrp"
+                style={{
+                  background: 'rgba(10, 15, 28, 0.92)',
+                  border: `1px solid ${vrpVal >= 1.5 ? 'rgba(244,63,94,0.35)' : (vrpVal <= -1.5 ? 'rgba(16,185,129,0.35)' : 'rgba(56,189,248,0.35)')}`,
+                  borderLeft: `3px solid ${vrpVal >= 1.5 ? '#f43f5e' : (vrpVal <= -1.5 ? '#10b981' : '#38bdf8')}`,
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <strong style={{ color: '#38bdf8', fontSize: '11.5px', fontFamily: "'JetBrains Mono', monospace" }}>
+                    📊 Live VRP &amp; Skew Trade Posture
+                  </strong>
+                  <span style={{ fontSize: '9.5px', fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", color: vrpVal >= 0 ? '#fda4af' : '#6ee7b7', background: 'rgba(15,23,42,0.85)', padding: '2px 6px', borderRadius: '4px' }}>
+                    VRP {vrpVal >= 0 ? `+${vrpVal}v` : `${vrpVal}v`}
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: '11px', color: '#cbd5e1', lineHeight: 1.45 }}>
+                  SVI ATM IV (<strong>{atmVal.toFixed(1)}%</strong>) vs. 30D Realized HV Floor (<strong>{hvVal.toFixed(1)}%</strong>){' '}
+                  {vrpVal >= 1.5
+                    ? `shows rich Variance Risk Premium (+${vrpVal}v): favor selling high-skew OTM spreads above SVI fair.`
+                    : (vrpVal <= -1.5
+                      ? `is trading below realized movement (${vrpVal}v): favor buying cheap under-SVI debit spreads or straddles.`
+                      : `is near fair equilibrium vs realized vol: focus on relative-value strike selection against the Gold SVI curve.`)}
+                </p>
+                <div style={{ fontSize: '10px', fontFamily: "'JetBrains Mono', monospace", color: '#94a3b8' }}>
+                  25Δ Put−Call Skew: <strong style={{ color: skewVal >= 5 ? '#f43f5e' : '#00F0FF' }}>{skewVal >= 0 ? `+${skewVal}%` : `${skewVal}%`}</strong>
+                  {skewVal >= 5 ? ' (Steep downside put demand)' : (skewVal <= 1 ? ' (Flat / call wing bid)' : ' (Normal equity skew)')}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Studio Micro-Legend Strip below Canvas */}
+        {activeViewMode === '3d_surface' && (
+          <div className="vol-canvas-micro-legend">
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <span><span style={{ color: '#fbbf24' }}>━●━</span> {interdayShiftMode ? (motionVisualStyle === 'before_after' ? 'ATM Spot Spine' : 'ATM ΔIV Spine') : 'ATM SVI Spine'}</span>
+              {interdayShiftMode ? (
+                <>
+                  <span><span style={{ color: '#ef4444' }}>▲</span> Rising IV Vector</span>
+                  <span><span style={{ color: '#10b981' }}>▼</span> Crushing IV Vector</span>
+                  <span><span style={{ color: '#94a3b8' }}>▭</span> {motionVisualStyle === 'before_after' ? 'Baseline Ghost Mesh' : '0.0% Zero-Shift Plane'}</span>
+                </>
+              ) : (
+                <>
+                  {show25DeltaSpines && <span><span style={{ color: '#fb7185' }}>━</span> 25Δ Put / <span style={{ color: '#34d399' }}>━</span> 25Δ Call</span>}
+                  {showExpectedMoveCone && <span><span style={{ color: '#7dd3fc' }}>╌╌</span> ±1σ Expected Move</span>}
+                  {showHvPlane && <span><span style={{ color: '#38bdf8' }}>▭</span> HV Floor ({desk_metrics?.realized_hv_30d}%)</span>}
+                  <span><span style={{ color: '#ef4444' }}>◆</span> Rich / <span style={{ color: '#10b981' }}>◆</span> Cheap</span>
+                  {showMarketDots && <span><span style={{ color: '#e2e8f0' }}>●</span> Market Mid Quotes</span>}
+                </>
+              )}
+              {surfaceMetric === 'local_vol' && !interdayShiftMode && (
+                <span style={{ color: '#fbbf24', fontWeight: 700 }}>🔥 Shaded: Dupire σ_loc(K,T)</span>
+              )}
+              {surfaceMetric === 'vanna' && !interdayShiftMode && (
+                <span style={{ color: '#2dd4bf', fontWeight: 700 }}>⚡ Shaded: VEX -1v ($k)</span>
+              )}
+              {surfaceMetric === 'gamma' && !interdayShiftMode && (
+                <span style={{ color: '#c084fc', fontWeight: 700 }}>🎯 Shaded: Gamma ×100</span>
+              )}
+              {surfaceMetric === 'hedging' && !interdayShiftMode && (
+                <span style={{ color: '#fda4af', fontWeight: 700 }}>🛡️ Shaded: Edge vs SVI (%)</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
+              {surfaceMetric !== 'local_vol' && (
+                <button
+                  type="button"
+                  className="vol-3d-chip sm"
+                  data-testid="open-local-vol-guide-btn"
+                  onClick={() => setShowLocalVolDesk(v => !v)}
+                >
+                  {showLocalVolDesk ? 'Hide Local Vol Guide' : '🔥 Local Vol Guide'}
+                </button>
+              )}
+              {focusedHotspot && <span style={{ color: '#00F0FF', fontWeight: 700 }}>✚ Target: ${focusedHotspot.strike} ({focusedHotspot.expiry})</span>}
+              <span>Click surface to slice · Drag orbit · Scroll zoom</span>
+            </div>
+          </div>
+        )}
+
+        {/* Synchronized Live 3D Cross-Section Slicer Panel (Smile + Term Slices + Black-76 Greeks) */}
+        {activeViewMode === '3d_surface' && (() => {
+          if (!selected3dNode) {
+            return (
+              <div className="vol-3d-slicer-hint" data-testid="vol-3d-slicer-hint">
+                <span>
+                  🖱️ <strong>Interactive 3D Slicer:</strong> Click any point on the 3D manifold to lock a crosshair and slice live <strong>Smile</strong> + <strong>Term Structure</strong> curves with full Black-76 Greeks.
+                </span>
+                <button
+                  type="button"
+                  data-testid="lock-30d-atm-btn"
+                  className="vol-3d-chip active cyan"
+                  onClick={() => {
+                    const tsArr = activeData.term_structure || [];
+                    if (!tsArr.length) return;
+                    const bench = tsArr.reduce((p, c) => Math.abs((c.dte || 30) - 30) < Math.abs((p.dte || 30) - 30) ? c : p, tsArr[0]);
+                    const expPts = (activeData.surface || []).filter(p => p.expiry === bench.expiry);
+                    const atmPt = expPts.length
+                      ? expPts.reduce((p, c) => Math.abs(c.strike - (spot || c.strike)) < Math.abs(p.strike - (spot || p.strike)) ? c : p, expPts[0])
+                      : null;
+                    if (atmPt) {
+                      setSelected3dNode({ expiry: atmPt.expiry, dte: atmPt.dte || bench.dte, strike: atmPt.strike, cell: atmPt });
+                    }
+                  }}
+                >
+                  🎯 Lock 30D ATM Node
+                </button>
+              </div>
+            );
+          }
+
+          const { expiry: selExp, dte: selDte, strike: selK, cell: selCell } = selected3dNode;
+          const smilePts = (activeData.surface || [])
+            .filter(p => p.expiry === selExp && (!spot || Math.abs(p.strike - spot) / spot <= 0.18))
+            .sort((a, b) => a.strike - b.strike);
+          // Build Term slice at nearest available strike per expiry
+          const expList = (activeData.term_structure || []).map(t => t.expiry);
+          const termPts = expList.map(exp => {
+            const arr = (activeData.surface || []).filter(p => p.expiry === exp);
+            if (!arr.length) return null;
+            return arr.reduce((p, c) => Math.abs(c.strike - selK) < Math.abs(p.strike - selK) ? c : p, arr[0]);
+          }).filter(Boolean).sort((a, b) => (a.dte || 0) - (b.dte || 0));
+
+          const renderMiniCurve = (pts, xAcc, yFitAcc, yRawAcc, lockX, lineCol, markerCol, xFmt) => {
+            if (!pts || pts.length < 2) {
+              return <div style={{ fontSize: '10px', color: '#64748b', padding: '18px 0', textAlign: 'center' }}>Insufficient data for slice</div>;
+            }
+            const W = 420, H = 104, padL = 34, padR = 12, padT = 12, padB = 20;
+            const xs = pts.map(xAcc);
+            const ys = [...pts.map(yFitAcc), ...pts.map(yRawAcc)].filter(v => v != null && isFinite(v));
+            const xMin = Math.min(...xs), xMax = Math.max(...xs);
+            const yMinRaw = Math.min(...ys), yMaxRaw = Math.max(...ys);
+            const yPad = Math.max(0.8, (yMaxRaw - yMinRaw) * 0.18);
+            const yMin = yMinRaw - yPad, yMax = yMaxRaw + yPad;
+            const xOf = (x) => padL + ((x - xMin) / Math.max(1e-6, xMax - xMin)) * (W - padL - padR);
+            const yOf = (y) => padT + (1 - (y - yMin) / Math.max(1e-6, yMax - yMin)) * (H - padT - padB);
+            const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(xAcc(p)).toFixed(1)},${yOf(yFitAcc(p)).toFixed(1)}`).join(' ');
+            const lx = Math.max(padL, Math.min(W - padR, xOf(lockX)));
+            return (
+              <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} style={{ display: 'block' }}>
+                <line x1={padL} y1={padT} x2={padL} y2={H - padB} stroke="rgba(148,163,184,0.22)" strokeWidth="1" />
+                <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke="rgba(148,163,184,0.22)" strokeWidth="1" />
+                <text x={padL - 4} y={padT + 4} textAnchor="end" fill="#64748b" fontSize="8.5" fontFamily="monospace">{yMaxRaw.toFixed(0)}%</text>
+                <text x={padL - 4} y={H - padB} textAnchor="end" fill="#64748b" fontSize="8.5" fontFamily="monospace">{yMinRaw.toFixed(0)}%</text>
+                <text x={padL} y={H - 5} textAnchor="start" fill="#64748b" fontSize="8.5" fontFamily="monospace">{xFmt(xMin)}</text>
+                <text x={W - padR} y={H - 5} textAnchor="end" fill="#64748b" fontSize="8.5" fontFamily="monospace">{xFmt(xMax)}</text>
+                <line x1={lx} y1={padT} x2={lx} y2={H - padB} stroke={markerCol} strokeWidth="1.2" strokeDasharray="3 2" opacity="0.9" />
+                <path d={pathD} fill="none" stroke={lineCol} strokeWidth="2" />
+                {pts.map((p, i) => {
+                  const rv = yRawAcc(p);
+                  if (rv == null || !isFinite(rv)) return null;
+                  return <circle key={i} cx={xOf(xAcc(p))} cy={yOf(rv)} r="2.2" fill={markerCol} opacity="0.72" />;
+                })}
+              </svg>
+            );
+          };
+
+          const edge = Number(selCell?.dislocation_pct || 0);
+          const locSpread = (selCell?.local_vol != null && (selCell?.fit_iv || selCell?.iv))
+            ? Number((Number(selCell.local_vol) - Number(selCell.fit_iv || selCell.iv)).toFixed(1))
+            : null;
+          return (
+            <div className="vol-3d-cross-section" data-testid="vol-3d-cross-section">
+              <div className="vol-3d-cs-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ color: '#00F0FF', fontWeight: 800, fontSize: '12px' }}>
+                    🎯 LOCKED NODE: {ticker} ${selK} {selCell?.type === 'otm_put' ? 'PUT' : 'CALL'} · {selExp} ({selDte}D)
+                  </span>
+                  <span className="vol-3d-cs-pill">Mid IV: <b>{selCell?.iv ?? '--'}%</b></span>
+                  <span className="vol-3d-cs-pill" style={{ borderColor: 'rgba(251,191,36,0.45)', color: '#fde68a' }}>SVI Fair: <b>{selCell?.fit_iv ?? '--'}%</b></span>
+                  <span className="vol-3d-cs-pill" style={{ color: edge >= 2 ? '#fda4af' : (edge <= -2 ? '#6ee7b7' : '#cbd5e1') }}>Edge: <b>{edge >= 0 ? `+${edge}%` : `${edge}%`}</b></span>
+                  {selCell?.local_vol != null && <span className="vol-3d-cs-pill" style={{ color: '#fcd34d' }}>σ_loc: <b>{selCell.local_vol}%</b></span>}
+                  {locSpread !== null && (
+                    <span
+                      className="vol-3d-cs-pill"
+                      style={{
+                        borderColor: locSpread >= 1.5 ? 'rgba(251,146,60,0.5)' : (locSpread <= -1.5 ? 'rgba(56,189,248,0.5)' : 'rgba(148,163,184,0.35)'),
+                        color: locSpread >= 1.5 ? '#fb923c' : (locSpread <= -1.5 ? '#38bdf8' : '#cbd5e1')
+                      }}
+                    >
+                      σ_loc−IV: <b>{locSpread >= 0 ? `+${locSpread}` : locSpread}v {locSpread >= 1.5 ? 'Hot' : (locSpread <= -1.5 ? 'Cool' : 'Inline')}</b>
+                    </span>
+                  )}
+                  {selCell?.delta != null && <span className="vol-3d-cs-pill">Δ <b>{Number(selCell.delta).toFixed(2)}</b></span>}
+                  {selCell?.gamma != null && <span className="vol-3d-cs-pill">Γ <b>{Number(selCell.gamma).toFixed(4)}</b></span>}
+                  {selCell?.vega != null && <span className="vol-3d-cs-pill">Vega <b>{Number(selCell.vega).toFixed(3)}</b></span>}
+                  {selCell?.theta != null && <span className="vol-3d-cs-pill">Θ <b>{Number(selCell.theta).toFixed(3)}</b></span>}
+                  {selCell?.vex_1v_usd != null && Math.abs(selCell.vex_1v_usd) > 0 && (
+                    <span className="vol-3d-cs-pill" style={{ color: '#5eead4' }}>VEX: <b>${Math.round(selCell.vex_1v_usd / 1000).toLocaleString()}k</b></span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="vol-3d-chip sm active"
+                    onClick={() => { setSelectedExpiry(selExp); setActiveViewMode('2d_skew'); }}
+                  >
+                    Open in 2D Skew →
+                  </button>
+                  <button
+                    type="button"
+                    className="vol-3d-chip sm"
+                    onClick={() => setSelected3dNode(null)}
+                  >
+                    × Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="vol-3d-mini-svg-grid">
+                <div className="vol-3d-mini-card">
+                  <div className="vol-3d-mini-title">
+                    <span>Iso-Tenor Smile Slice ({selExp} · {selDte}D)</span>
+                    <span style={{ color: '#00F0FF' }}>Marker: ${selK}</span>
+                  </div>
+                  {renderMiniCurve(smilePts, p => p.strike, p => p.fit_iv || p.iv, p => p.iv, selK, '#fbbf24', '#00F0FF', x => `$${Math.round(x)}`)}
+                </div>
+                <div className="vol-3d-mini-card">
+                  <div className="vol-3d-mini-title">
+                    <span>Iso-Strike Term Slice (${selK})</span>
+                    <span style={{ color: '#fbbf24' }}>Marker: {selDte}D</span>
+                  </div>
+                  {renderMiniCurve(termPts, p => p.dte || 1, p => p.fit_iv || p.iv, p => p.iv, selDte, '#38bdf8', '#fbbf24', x => `${Math.round(x)}D`)}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Dupire Local Volatility (σ_loc) Live Intelligence & Trading Playbook Desk */}
+        {activeViewMode === '3d_surface' && (surfaceMetric === 'local_vol' || showLocalVolDesk) && localVolAnalytics && (() => {
+          const lv = localVolAnalytics;
+          const fmtSpread = (s) => (s == null || !isFinite(s) ? '--' : `${s >= 0 ? '+' : ''}${Number(s).toFixed(1)}v`);
+          const spreadColor = (s) => (s == null ? '#94a3b8' : (s >= 1.5 ? '#fb923c' : (s <= -1.5 ? '#38bdf8' : '#cbd5e1')));
+          const toneMap = {
+            rose: { bg: 'rgba(244,63,94,0.14)', border: 'rgba(244,63,94,0.45)', color: '#fda4af' },
+            amber: { bg: 'rgba(245,158,11,0.14)', border: 'rgba(245,158,11,0.45)', color: '#fcd34d' },
+            cyan: { bg: 'rgba(6,182,212,0.14)', border: 'rgba(6,182,212,0.45)', color: '#67e8f9' },
+            emerald: { bg: 'rgba(16,185,129,0.14)', border: 'rgba(16,185,129,0.45)', color: '#6ee7b7' }
+          };
+          const regimeStyle = toneMap[lv.pathRegime.tone] || toneMap.emerald;
+          const lockNode = (node) => {
+            if (!node) return;
+            setSelected3dNode({ expiry: node.expiry, dte: node.dte, strike: node.strike, cell: node });
+            setFocusedHotspot({ strike: node.strike, expiry: node.expiry });
+          };
+
+          return (
+            <div className="lv-desk-panel" data-testid="local-vol-desk-panel">
+              <div className="lv-desk-header">
+                <div className="lv-desk-title-wrap">
+                  <span className="lv-desk-title">
+                    🔥 DUPIRE LOCAL VOLATILITY (σ_loc) DESK &amp; PLAYBOOK — {ticker}
+                  </span>
+                  {lv.dupireStablePct != null && (
+                    <span className="lv-badge-ok">Dupire Arb-Free: {lv.dupireStablePct}%</span>
+                  )}
+                  <span className="lv-badge-muted">{lv.sampleCount} core nodes</span>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  {surfaceMetric !== 'local_vol' && (
+                    <button
+                      type="button"
+                      className="vol-3d-chip sm active"
+                      onClick={() => { setInterdayShiftMode(false); setSurfaceMetric('local_vol'); }}
+                    >
+                      🔥 Shade 3D by Local Vol
+                    </button>
+                  )}
+                  {surfaceMetric !== 'local_vol' && (
+                    <button
+                      type="button"
+                      className="vol-3d-chip sm"
+                      onClick={() => setShowLocalVolDesk(false)}
+                    >
+                      × Close
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="lv-mental-model">
+                <span>
+                  <strong style={{ color: '#fbbf24' }}>Mental Model:</strong>{' '}
+                  <strong>Implied Vol (σ_IV)</strong> = <em>average speed</em> from Today → Expiry <code>T</code>.{' '}
+                  <strong>Local Vol (σ_loc(K, T))</strong> = <em>instantaneous speed</em> priced right at Strike <code>K</code> on Date <code>T</code> (stripped of the path before <code>T</code>).
+                </span>
+              </div>
+
+              <div className="lv-telemetry-grid">
+                {/* Card 1: Peak Local Vol */}
+                <div className="lv-tele-card hot">
+                  <div className="lv-tele-top">
+                    <span className="lv-tele-label" style={{ color: '#fb923c' }}>🔥 PEAK LOCAL VOL (HOT SPOT)</span>
+                    <span className="lv-tele-spread" style={{ color: spreadColor(lv.peakNode?.spread) }}>
+                      {fmtSpread(lv.peakNode?.spread)} vs IV
+                    </span>
+                  </div>
+                  <div className="lv-tele-val-row">
+                    <span className="lv-tele-big" style={{ color: '#fdba74' }}>
+                      {lv.peakNode ? `${lv.peakNode.loc.toFixed(1)}%` : '--'}
+                    </span>
+                    <span className="lv-tele-meta">
+                      <b>${lv.peakNode?.strike}</b> · {lv.peakNode?.expiry} ({lv.peakNode?.dte}D)
+                    </span>
+                  </div>
+                  <div className="lv-tele-sub">
+                    SVI Fair IV: {lv.peakNode?.refIv?.toFixed(1)}% · Hot forward variance zone — avoid naked short options here.
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="lv-lock-peak-btn"
+                    className="lv-lock-btn hot"
+                    onClick={() => lockNode(lv.peakNode)}
+                  >
+                    🎯 Lock on 3D
+                  </button>
+                </div>
+
+                {/* Card 2: Coolest Local Vol Pocket */}
+                <div className="lv-tele-card cool">
+                  <div className="lv-tele-top">
+                    <span className="lv-tele-label" style={{ color: '#38bdf8' }}>🧊 COOLEST VOL POCKET</span>
+                    <span className="lv-tele-spread" style={{ color: spreadColor(lv.coolNode?.spread) }}>
+                      {fmtSpread(lv.coolNode?.spread)} vs IV
+                    </span>
+                  </div>
+                  <div className="lv-tele-val-row">
+                    <span className="lv-tele-big" style={{ color: '#7dd3fc' }}>
+                      {lv.coolNode ? `${lv.coolNode.loc.toFixed(1)}%` : '--'}
+                    </span>
+                    <span className="lv-tele-meta">
+                      <b>${lv.coolNode?.strike}</b> · {lv.coolNode?.expiry} ({lv.coolNode?.dte}D)
+                    </span>
+                  </div>
+                  <div className="lv-tele-sub">
+                    SVI Fair IV: {lv.coolNode?.refIv?.toFixed(1)}% · Quiet forward pocket — prime leg to own back-month vega.
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="lv-lock-cool-btn"
+                    className="lv-lock-btn cool"
+                    onClick={() => lockNode(lv.coolNode)}
+                  >
+                    🎯 Lock on 3D
+                  </button>
+                </div>
+
+                {/* Card 3: ATM Forward Term Profile */}
+                <div className="lv-tele-card">
+                  <div className="lv-tele-top">
+                    <span className="lv-tele-label" style={{ color: '#e2e8f0' }}>⏱️ ATM FORWARD TERM (σ_loc vs σ_IV)</span>
+                  </div>
+                  <table className="lv-term-mini-table">
+                    <thead>
+                      <tr>
+                        <th>Bucket</th>
+                        <th>σ_loc</th>
+                        <th>σ_IV</th>
+                        <th>Δ (Fwd)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[lv.buckets.front, lv.buckets.belly, lv.buckets.back].map(b => (
+                        <tr key={b.label}>
+                          <td>{b.label}</td>
+                          <td style={{ color: '#fde68a', fontWeight: 700 }}>{b.avgLoc != null ? `${b.avgLoc.toFixed(1)}%` : '--'}</td>
+                          <td style={{ color: '#94a3b8' }}>{b.avgIv != null ? `${b.avgIv.toFixed(1)}%` : '--'}</td>
+                          <td style={{ color: spreadColor(b.avgSpread), fontWeight: 700 }}>{fmtSpread(b.avgSpread)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="lv-cliff-line" style={{ color: lv.cliff?.isActionable ? '#fbbf24' : '#64748b' }}>
+                    {lv.cliff?.isActionable
+                      ? `⚡ Cliff: ${lv.cliff.fromExp} → ${lv.cliff.toExp} (−${lv.cliff.drop.toFixed(1)}v)`
+                      : 'No sharp front event cliff (drop < 2.0v)'}
+                  </div>
+                </div>
+
+                {/* Card 4: Spot-Path Vol Regime */}
+                <div className="lv-tele-card">
+                  <div className="lv-tele-top">
+                    <span className="lv-tele-label" style={{ color: '#e2e8f0' }}>🧭 SPOT-PATH VOL REGIME</span>
+                  </div>
+                  <div className="lv-wing-rows">
+                    <div className="lv-wing-row">
+                      <span className="lv-wing-k">Put Wing (−4% to −12%)</span>
+                      <span className="lv-wing-v" style={{ color: '#fda4af' }}>
+                        {lv.putWingLoc != null ? `${lv.putWingLoc.toFixed(1)}%` : '--'}
+                        {lv.putRatio != null ? ` (${lv.putRatio.toFixed(2)}× ATM)` : ''}
+                      </span>
+                    </div>
+                    <div className="lv-wing-row">
+                      <span className="lv-wing-k">ATM Anchor (±2.5%)</span>
+                      <span className="lv-wing-v" style={{ color: '#fde68a' }}>
+                        {lv.atmWingLoc != null ? `${lv.atmWingLoc.toFixed(1)}%` : '--'}
+                      </span>
+                    </div>
+                    <div className="lv-wing-row">
+                      <span className="lv-wing-k">Call Wing (+4% to +12%)</span>
+                      <span className="lv-wing-v" style={{ color: '#6ee7b7' }}>
+                        {lv.callWingLoc != null ? `${lv.callWingLoc.toFixed(1)}%` : '--'}
+                        {lv.callRatio != null ? ` (${lv.callRatio.toFixed(2)}× ATM)` : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    className="lv-regime-pill"
+                    style={{ background: regimeStyle.bg, borderColor: regimeStyle.border, color: regimeStyle.color }}
+                  >
+                    {lv.pathRegime.label}
+                  </span>
+                  <div className="lv-tele-sub" style={{ marginTop: '4px' }}>{lv.pathRegime.desc}</div>
+                </div>
+              </div>
+
+              {lv.verdict && (
+                <div className="lv-verdict-strip">
+                  <span className="lv-verdict-tag">🎯 LIVE {ticker} LOCAL VOL READ:</span>
+                  <span className="lv-verdict-text">{lv.verdict}</span>
+                </div>
+              )}
+
+              <div className="lv-playbook-grid">
+                <div className="lv-play-card amber">
+                  <div className="lv-play-title">1. Event Cliff Calendar / Diagonal</div>
+                  <div className="lv-play-trig">Trigger: Hot σ_loc row above cool post-event row (≥ 2.0v drop)</div>
+                  <div className="lv-play-body">
+                    Sell the hot pre-event front expiry (high <code>σ_loc</code>) against the cooler post-event back expiry (low <code>σ_loc</code>) to harvest pure forward variance crush.
+                  </div>
+                </div>
+                <div className="lv-play-card rose">
+                  <div className="lv-play-title">2. Downside Acceleration Guard</div>
+                  <div className="lv-play-trig">Trigger: Put Wing σ_loc ≥ 1.25× ATM</div>
+                  <div className="lv-play-body">
+                    Market prices realized volatility to explode if spot drops into the put wing. Avoid naked short puts; prefer Put Debit Spreads or 1×2 Put Backspreads.
+                  </div>
+                </div>
+                <div className="lv-play-card emerald">
+                  <div className="lv-play-title">3. Upside Grind / Call Overwrite</div>
+                  <div className="lv-play-trig">Trigger: Call Wing σ_loc &lt; ATM</div>
+                  <div className="lv-play-body">
+                    Rallies compress realized vol (&ldquo;slow grind higher&rdquo;). Ideal zone for Covered Calls, Call Credit Spreads, or Risk Reversals financing downside puts.
+                  </div>
+                </div>
+                <div className="lv-play-card cyan">
+                  <div className="lv-play-title">4. Forward Spread (σ_loc − σ_IV)</div>
+                  <div className="lv-play-trig">Trigger: |σ_loc − σ_IV| ≥ 1.5v</div>
+                  <div className="lv-play-body">
+                    <strong>+Spread (Hot):</strong> forward vol accelerating into that tenor — avoid selling naked theta. <strong>−Spread (Cool):</strong> post-hurdle calm priced in — prime zone to own vega.
+                  </div>
+                </div>
               </div>
             </div>
           );
@@ -5099,727 +6578,6 @@ const VolatilitySurface3D = ({ ticker = 'SPY', refreshKey = 0 }) => {
             </div>
           );
         })()}
-
-        {/* Real Intraday & Interday ΔIV Motion Control Deck + Sticky-Delta Decomposition Strip */}
-        {(activeViewMode === '3d_surface' || activeViewMode === 'heatmap') && interdayShiftMode && (() => {
-          const mv = data?.multi_day_vol_movement;
-          const intraM = data?.intraday_iv_motion;
-          const interV4 = data?.interday_iv_motion;
-          const r1d = mv?.real_delta_iv_1d;
-
-          const isIntra = volMoveLookback === 'INTRADAY' && Boolean(intraM?.available && intraM?.checkpoints?.length);
-          const cps = isIntra ? (intraM.checkpoints || []) : [];
-          const effCpIdx = isIntra ? ((intradayFrameIdx >= 0 && intradayFrameIdx < cps.length) ? intradayFrameIdx : cps.length - 1) : 0;
-          const activeCp = isIntra ? cps[effCpIdx] : null;
-
-          const replayOrder = (interV4?.available && Array.isArray(interV4.replay_order) && interV4.replay_order.length > 0)
-            ? interV4.replay_order
-            : ['10D', '5D', '3D', '2D', '1D'];
-          const activeInterLb = !isIntra && interV4?.available ? (interV4.lookbacks?.[volMoveLookback] || null) : null;
-          const snap = !isIntra ? mv?.historical_snapshots?.[volMoveLookback === 'OFF' ? '1D' : volMoveLookback] : null;
-          const isRealV4 = Boolean(activeCp || activeInterLb);
-          const isReal1d = Boolean(!isIntra && !activeInterLb && volMoveLookback === '1D' && r1d?.available);
-
-          const mSum = activeCp?.summary || activeInterLb?.summary || null;
-          const totalAtmD = Number(mSum?.atm_delta_iv ?? (isReal1d ? r1d.atm_delta_iv : (snap?.iv_shift_pts ?? 0)));
-          const pureAtmD = Number(mSum?.pure_vol_atm_delta ?? totalAtmD);
-          const slideAtmD = Number(mSum?.spot_slide_atm_delta ?? 0);
-          const putD = Number(mSum?.put_wing_delta_iv ?? (isReal1d ? r1d.put_wing_delta_iv : (snap ? +(Number(snap.iv_shift_pts || 0) + Number(snap.skew_shift_pts || 0) * 0.55).toFixed(2) : 0)));
-          const callD = Number(mSum?.call_wing_delta_iv ?? (isReal1d ? r1d.call_wing_delta_iv : (snap ? +(Number(snap.iv_shift_pts || 0) - Number(snap.skew_shift_pts || 0) * 0.45).toFixed(2) : 0)));
-          const twist = Number(mSum?.term_twist ?? (isReal1d ? r1d.term_twist : (snap?.slope_shift_pts ?? 0)));
-          const spotChg = Number(mSum?.spot_chg_pct ?? (isReal1d ? r1d.spot_chg_1d_pct : (snap?.spot_shift_pct ?? 0)));
-          const regimeBadge = mSum?.regime_badge || (isReal1d ? r1d.regime_headline : null);
-          const regimeColor = mSum?.regime_color || (isReal1d ? r1d.regime_color : '#38bdf8');
-          const takeawayTxt = mSum?.takeaway || (isReal1d ? r1d.actionable_takeaway : null);
-          const topExp = activeCp?.top_expanding || activeInterLb?.top_expanding || (isReal1d ? (r1d.top_expanding || []) : []);
-          const topCrush = activeCp?.top_crushing || activeInterLb?.top_crushing || (isReal1d ? (r1d.top_crushing || []) : []);
-
-          const fmtSigned = (v) => `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`;
-
-          // Build timeline points for the interactive SVG sparkline & scrubber
-          const timelinePts = isIntra
-            ? (intraM.trajectory_tape || cps.map((c, idx) => ({ idx, label_et: c.label_et, spot: c.spot, spot_chg_pct: c.spot_chg_from_open_pct, atm_iv_30d: c.atm_iv_30d, atm_delta_iv: c.summary?.atm_delta_iv ?? 0, pure_vol_atm_delta: c.summary?.pure_vol_atm_delta ?? 0 })))
-            : (interV4?.available
-              ? replayOrder.map((lbK, idx) => {
-                  const lbObj = interV4.lookbacks?.[lbK];
-                  return {
-                    idx,
-                    lbKey: lbK,
-                    label_et: `${lbK} (${lbObj?.date?.slice(5) || ''})`,
-                    spot: lbObj?.spot_then || spot,
-                    spot_chg_pct: -(lbObj?.summary?.spot_chg_pct || 0),
-                    atm_iv_30d: lbObj?.atm_iv_then || 22,
-                    atm_delta_iv: lbObj?.summary?.atm_delta_iv || 0,
-                    pure_vol_atm_delta: lbObj?.summary?.pure_vol_atm_delta || 0,
-                  };
-                })
-              : []);
-
-          const activeTimelineIdx = isIntra
-            ? effCpIdx
-            : Math.max(0, replayOrder.indexOf(volMoveLookback));
-
-          // SVG dual-series path generator (normalized Spot vs ATM IV trajectory)
-          const svgW = 340;
-          const svgH = 44;
-          const buildSvgPath = (vals) => {
-            if (!vals || vals.length < 2) return { path: '', pts: [] };
-            const minV = Math.min(...vals);
-            const maxV = Math.max(...vals);
-            const span = Math.max(0.05, maxV - minV);
-            const coords = vals.map((v, i) => {
-              const x = 6 + (i * (svgW - 12)) / (vals.length - 1);
-              const y = svgH - 6 - ((v - minV) / span) * (svgH - 12);
-              return [Number(x.toFixed(1)), Number(y.toFixed(1))];
-            });
-            const path = coords.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt[0]},${pt[1]}`).join(' ');
-            return { path, pts: coords };
-          };
-          const ivCurveSvg = buildSvgPath(timelinePts.map(p => Number(p.atm_iv_30d || 20)));
-          const spotCurveSvg = buildSvgPath(timelinePts.map(p => Number(p.spot || spot || 100)));
-          const curSvgCoord = ivCurveSvg.pts[activeTimelineIdx] || null;
-
-          return (
-            <div
-              data-testid="real-delta-iv-strip"
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-                padding: '10px 14px',
-                borderRadius: '10px',
-                background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.90))',
-                border: (isRealV4 || isReal1d) ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid rgba(251, 191, 36, 0.4)',
-                fontFamily: "'JetBrains Mono', monospace",
-                fontSize: '11px'
-              }}
-            >
-              {/* Row 1: Data Source Badge, Coordinate Frame Switcher & 3D Visual Style */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
-                  <span
-                    data-testid="motion-source-badge"
-                    style={{
-                      padding: '3px 8px',
-                      borderRadius: '5px',
-                      background: (isRealV4 || isReal1d) ? 'rgba(16, 185, 129, 0.18)' : 'rgba(251, 191, 36, 0.16)',
-                      color: (isRealV4 || isReal1d) ? '#34d399' : '#fbbf24',
-                      border: (isRealV4 || isReal1d) ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid rgba(251, 191, 36, 0.45)',
-                      fontWeight: 800
-                    }}
-                  >
-                    {isIntra
-                      ? `🟢 REAL INTRADAY 30M (${cps.length} checkpoints · ${intraM.session_date} · n=${activeCp?.matched_contracts ?? 0})`
-                      : (activeInterLb
-                        ? `🟢 REAL INTERDAY BARS (${activeInterLb.label} · n=${activeInterLb.matched_contracts})`
-                        : (isReal1d ? `🟢 REAL PER-CONTRACT 1D ΔIV (${r1d.matched_nodes} live contracts)` : `📐 MODELED ${volMoveLookback} ΔIV SURFACE`))}
-                  </span>
-                  {regimeBadge && (
-                    <span
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: '5px',
-                        background: 'rgba(15, 23, 42, 0.85)',
-                        border: `1px solid ${regimeColor}`,
-                        color: regimeColor,
-                        fontWeight: 800
-                      }}
-                    >
-                      {regimeBadge}
-                    </span>
-                  )}
-                  <span style={{ color: spotChg >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
-                    {isIntra
-                      ? `Spot: $${intraM.open_spot} → $${activeCp?.spot?.toFixed(2)} (${fmtSigned(spotChg)})`
-                      : `Spot vs ${volMoveLookback}: $${activeInterLb?.spot_then ?? snap?.spot ?? '--'} → $${spot?.toFixed?.(2) ?? spot} (${fmtSigned(spotChg)})`}
-                  </span>
-                </div>
-
-                {/* Right Controls: Coordinate Frame + Visual Style + 2D Toggle */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  {isRealV4 && activeViewMode === '3d_surface' && (
-                    <>
-                      <div style={{ display: 'inline-flex', background: 'rgba(15, 23, 42, 0.85)', padding: '2px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.12)' }} title="Separate fixed-strike contract ΔIV into Pure Vol Repricing (Sticky-Δ) vs Mechanical Spot-Slide along the smile">
-                        {[
-                          { id: 'sticky_strike', label: 'Sticky-Strike' },
-                          { id: 'sticky_delta', label: 'Pure Vol (Sticky-Δ)' },
-                          { id: 'spot_slide', label: 'Spot-Slide' }
-                        ].map(cf => (
-                          <button
-                            key={cf.id}
-                            type="button"
-                            onClick={() => setMotionCoordFrame(cf.id)}
-                            style={{
-                              padding: '2px 7px',
-                              borderRadius: '4px',
-                              border: 'none',
-                              background: motionCoordFrame === cf.id ? 'rgba(0, 240, 255, 0.22)' : 'transparent',
-                              color: motionCoordFrame === cf.id ? '#00F0FF' : '#94a3b8',
-                              fontSize: '10px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            {cf.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div style={{ display: 'inline-flex', background: 'rgba(15, 23, 42, 0.85)', padding: '2px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.12)' }}>
-                        {[
-                          { id: 'delta_relief', label: '⚡ ΔIV + Vectors' },
-                          { id: 'before_after', label: '👻 Before → After' }
-                        ].map(vs => (
-                          <button
-                            key={vs.id}
-                            type="button"
-                            onClick={() => setMotionVisualStyle(vs.id)}
-                            style={{
-                              padding: '2px 7px',
-                              borderRadius: '4px',
-                              border: 'none',
-                              background: motionVisualStyle === vs.id ? 'rgba(251, 191, 36, 0.22)' : 'transparent',
-                              color: motionVisualStyle === vs.id ? '#fbbf24' : '#94a3b8',
-                              fontSize: '10px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            {vs.label}
-                          </button>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="toggle-delta-iv-view"
-                    onClick={() => setActiveViewMode(activeViewMode === '3d_surface' ? 'heatmap' : '3d_surface')}
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: '5px',
-                      border: '1px solid rgba(56, 189, 248, 0.55)',
-                      background: 'rgba(56, 189, 248, 0.16)',
-                      color: '#38bdf8',
-                      fontWeight: 800,
-                      fontSize: '10.5px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    {activeViewMode === '3d_surface' ? '📊 2D Matrix' : '🧊 3D Motion'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Row 2: Interactive Time-Lapse Replay Deck + Synchronized Spot-vs-IV Trajectory Sparkline */}
-              {timelinePts.length >= 2 && activeViewMode === '3d_surface' && (
-                <div
-                  data-testid="motion-replay-deck"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '10px',
-                    padding: '7px 10px',
-                    borderRadius: '8px',
-                    background: 'rgba(2, 6, 23, 0.65)',
-                    border: '1px solid rgba(56, 189, 248, 0.22)'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 380px', minWidth: '280px' }}>
-                    <button
-                      type="button"
-                      data-testid="motion-play-btn"
-                      onClick={() => {
-                        if (!isMotionPlaying && isIntra && effCpIdx >= cps.length - 1) {
-                          setIntradayFrameIdx(0);
-                        }
-                        setIsMotionPlaying(prev => !prev);
-                      }}
-                      style={{
-                        padding: '4px 10px',
-                        borderRadius: '6px',
-                        border: isMotionPlaying ? '1px solid rgba(251, 191, 36, 0.7)' : '1px solid rgba(56, 189, 248, 0.6)',
-                        background: isMotionPlaying ? 'rgba(251, 191, 36, 0.2)' : 'rgba(56, 189, 248, 0.16)',
-                        color: isMotionPlaying ? '#fbbf24' : '#38bdf8',
-                        fontWeight: 900,
-                        fontSize: '10.5px',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {isMotionPlaying ? '⏸ Pause' : (isIntra ? '▶ Play Session' : '▶ Play 10D→1D')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMotionPlaySpeed(s => (s === 900 ? 480 : 900))}
-                      style={{
-                        padding: '3px 6px',
-                        borderRadius: '5px',
-                        border: '1px solid rgba(255,255,255,0.14)',
-                        background: 'rgba(255,255,255,0.04)',
-                        color: '#94a3b8',
-                        fontSize: '10px',
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                      title="Toggle replay speed (1x / 2x)"
-                    >
-                      {motionPlaySpeed === 900 ? '1x' : '2x'}
-                    </button>
-                    <input
-                      type="range"
-                      data-testid="motion-scrubber"
-                      min={0}
-                      max={timelinePts.length - 1}
-                      value={activeTimelineIdx}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setIsMotionPlaying(false);
-                        if (isIntra) {
-                          setIntradayFrameIdx(val);
-                        } else if (replayOrder[val]) {
-                          setVolMoveLookback(replayOrder[val]);
-                        }
-                      }}
-                      style={{ flex: 1, accentColor: '#00F0FF', cursor: 'pointer', minWidth: '120px' }}
-                    />
-                    <span
-                      data-testid="motion-frame-label"
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: '5px',
-                        background: 'rgba(0, 240, 255, 0.14)',
-                        border: '1px solid rgba(0, 240, 255, 0.4)',
-                        color: '#00F0FF',
-                        fontWeight: 900,
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {isIntra ? `${activeCp?.label_et} (${effCpIdx + 1}/${cps.length})` : `${volMoveLookback} Ago (${activeInterLb?.date || ''})`}
-                    </span>
-                  </div>
-
-                  {/* Synchronized Clickable Dual-Line SVG Sparkline (Cyan Dashed = Spot Path, Amber = 30D ATM IV) */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', fontSize: '9.5px', color: '#94a3b8', lineHeight: 1.25 }}>
-                      <span><span style={{ color: '#fbbf24' }}>━</span> ATM IV: <b style={{ color: '#f8fafc' }}>{timelinePts[activeTimelineIdx]?.atm_iv_30d?.toFixed?.(1) ?? '--'}%</b></span>
-                      <span><span style={{ color: '#00F0FF' }}>╌</span> Spot: <b style={{ color: '#f8fafc' }}>${timelinePts[activeTimelineIdx]?.spot?.toFixed?.(2) ?? '--'}</b></span>
-                    </div>
-                    <svg
-                      width={svgW}
-                      height={svgH}
-                      viewBox={`0 0 ${svgW} ${svgH}`}
-                      style={{ background: 'rgba(15, 23, 42, 0.9)', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', overflow: 'visible' }}
-                      onClick={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-                        const pickIdx = Math.round(relX * (timelinePts.length - 1));
-                        setIsMotionPlaying(false);
-                        if (isIntra) {
-                          setIntradayFrameIdx(pickIdx);
-                        } else if (replayOrder[pickIdx]) {
-                          setVolMoveLookback(replayOrder[pickIdx]);
-                        }
-                      }}
-                      title="Click anywhere along the session trajectory to jump to that timestamp"
-                    >
-                      {spotCurveSvg.path && (
-                        <path d={spotCurveSvg.path} fill="none" stroke="#00F0FF" strokeWidth="1.5" strokeDasharray="3,2.5" opacity="0.72" />
-                      )}
-                      {ivCurveSvg.path && (
-                        <path d={ivCurveSvg.path} fill="none" stroke="#fbbf24" strokeWidth="2.2" />
-                      )}
-                      {curSvgCoord && (
-                        <>
-                          <line x1={curSvgCoord[0]} y1={2} x2={curSvgCoord[0]} y2={svgH - 2} stroke="#00F0FF" strokeWidth="1.4" opacity="0.8" />
-                          <circle cx={curSvgCoord[0]} cy={curSvgCoord[1]} r="4" fill="#fbbf24" stroke="#ffffff" strokeWidth="1.4" />
-                        </>
-                      )}
-                    </svg>
-                  </div>
-                </div>
-              )}
-
-              {/* Row 3: Exact Sticky-Strike = Pure Vol (Sticky-Δ) + Spot-Slide Decomposition KPIs */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: '#f8fafc' }} title="Total Fixed-Strike ATM ΔIV = Pure Vol Repricing + Spot-Slide">
-                    ATM ΔIV: <b style={{ color: totalAtmD >= 0 ? '#fbbf24' : '#34d399' }}>{fmtSigned(totalAtmD)}</b>
-                    {isRealV4 && (
-                      <span style={{ color: '#94a3b8' }}> = Pure <b style={{ color: pureAtmD >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(pureAtmD)}</b> + Slide <b style={{ color: '#7dd3fc' }}>{fmtSigned(slideAtmD)}</b></span>
-                    )}
-                  </span>
-                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#e2e8f0' }}>
-                    Put Wing: <b style={{ color: putD >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(putD)}</b>
-                  </span>
-                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#e2e8f0' }}>
-                    Call Wing: <b style={{ color: callD >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(callD)}</b>
-                  </span>
-                  <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#e2e8f0' }}>
-                    Front−Back Twist: <b style={{ color: '#7dd3fc' }}>{fmtSigned(twist)}</b>
-                  </span>
-                  {isIntra && (
-                    <>
-                      <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#cbd5e1' }}>
-                        Session Range: <b style={{ color: '#fbbf24' }}>{intraM.intraday_vol_range_vp?.toFixed(2)}vp</b> ({intraM.low_atm_iv?.toFixed(1)}%→{intraM.high_atm_iv?.toFixed(1)}%)
-                      </span>
-                      <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: '#cbd5e1' }}>
-                        1h Vel: <b style={{ color: intraM.intraday_velocity_1h_vp >= 0 ? '#f87171' : '#34d399' }}>{fmtSigned(intraM.intraday_velocity_1h_vp)}</b>
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {(takeawayTxt || topExp.length > 0 || topCrush.length > 0) && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '4px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                  <span style={{ color: '#cbd5e1', fontSize: '10.5px', maxWidth: '680px', lineHeight: 1.35 }}>
-                    {takeawayTxt || 'Active surface movement decomposed across Put Wing, ATM, Call Wing, and Front-to-Back Term Slope.'}
-                  </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                    {topExp.slice(0, 3).map((item, idx) => {
-                      const isLocked = focusedHotspot?.strike === item.strike && focusedHotspot?.expiry === item.expiry;
-                      return (
-                        <button
-                          key={`exp-${idx}`}
-                          type="button"
-                          onClick={() => setFocusedHotspot(isLocked ? null : { expiry: item.expiry, strike: item.strike, iv: item.iv_now })}
-                          style={{
-                            padding: '2px 7px',
-                            borderRadius: '4px',
-                            border: isLocked ? '1px solid #00F0FF' : '1px solid rgba(239, 68, 68, 0.5)',
-                            background: isLocked ? 'rgba(0, 240, 255, 0.18)' : 'rgba(239, 68, 68, 0.14)',
-                            color: '#fda4af',
-                            fontSize: '10px',
-                            fontWeight: 800,
-                            cursor: 'pointer'
-                          }}
-                          title={`Lock target on ${item.expiry} $${item.strike} ${item.type} (Base IV ${item.iv_prev}% → ${item.iv_now}%)`}
-                        >
-                          🔥 ${item.strike} {item.expiry.slice(5)} ({item.delta_iv >= 0 ? '+' : ''}{Number(item.delta_iv).toFixed(1)}%)
-                        </button>
-                      );
-                    })}
-                    {topCrush.slice(0, 3).map((item, idx) => {
-                      const isLocked = focusedHotspot?.strike === item.strike && focusedHotspot?.expiry === item.expiry;
-                      return (
-                        <button
-                          key={`cr-${idx}`}
-                          type="button"
-                          onClick={() => setFocusedHotspot(isLocked ? null : { expiry: item.expiry, strike: item.strike, iv: item.iv_now })}
-                          style={{
-                            padding: '2px 7px',
-                            borderRadius: '4px',
-                            border: isLocked ? '1px solid #00F0FF' : '1px solid rgba(16, 185, 129, 0.5)',
-                            background: isLocked ? 'rgba(0, 240, 255, 0.18)' : 'rgba(16, 185, 129, 0.14)',
-                            color: '#6ee7b7',
-                            fontSize: '10px',
-                            fontWeight: 800,
-                            cursor: 'pointer'
-                          }}
-                          title={`Lock target on ${item.expiry} $${item.strike} ${item.type} (Base IV ${item.iv_prev}% → ${item.iv_now}%)`}
-                        >
-                          🧊 ${item.strike} {item.expiry.slice(5)} ({item.delta_iv >= 0 ? '+' : ''}{Number(item.delta_iv).toFixed(1)}%)
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })()}
-
-        {/* Non-Overlapping Spot-Vol Regime Status Ribbon (when Spot-Vol Scatter is active) */}
-        {activeViewMode === 'spot_vol_scatter' && (() => {
-          const svc = Number(desk_metrics?.spot_vol_corr ?? -0.55);
-          const svColor = svc >= 0.15 ? '#10b981' : (svc <= -0.15 ? '#38bdf8' : '#fbbf24');
-          const svLabel = svc >= 0.15
-            ? 'POSITIVE SPOT-VOL REGIME (Call Squeeze Heavy)'
-            : (svc <= -0.15 ? 'CLASSIC EQUITY HEDGING REGIME (Inverse Correlation)' : 'DECOUPLED / SKEW BREAKDOWN REGIME');
-          return (
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '8px',
-              padding: '8px 12px',
-              borderRadius: '9px',
-              background: 'rgba(15, 23, 42, 0.9)',
-              border: `1px solid ${svColor}55`,
-              fontFamily: "'JetBrains Mono', monospace",
-              fontSize: '11px'
-            }}>
-              <span style={{ color: '#ffffff', fontWeight: 800 }}>
-                📊 Spot-Vol Correlation · {ticker} (ρ = {svc > 0 ? `+${svc.toFixed(2)}` : svc.toFixed(2)})
-              </span>
-              <span style={{ color: svColor, fontWeight: 800 }}>
-                {svLabel}
-              </span>
-            </div>
-          );
-        })()}
-
-        {/* Multi-Day Vol Movement Banner (Heatmap Studio renders its own synchronized header) */}
-
-        {activeViewMode === 'vol_movement' && (
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '8px',
-            padding: '7px 12px',
-            borderRadius: '8px',
-            background: 'rgba(15, 23, 42, 0.85)',
-            border: '1px solid rgba(56, 189, 248, 0.25)',
-            fontFamily: "'JetBrains Mono', monospace",
-            fontSize: '11px',
-            color: '#e2e8f0'
-          }}>
-            <span style={{ fontWeight: 800 }}>
-              {multiDayChartSubmode === 'daily_iv_skew'
-                ? `Last 10 Days Volatility Trajectory · 30D ATM IV vs 10D Realized HV & 25Δ Skew (${ticker})`
-                : `Multi-Day Term Structure Evolution · Today vs 1D, 3D, 5D & 10D Ago (${ticker})`}
-            </span>
-            <span style={{ color: '#94a3b8', fontSize: '10px' }}>Dual-Axis Curve + ΔIV Bars</span>
-          </div>
-        )}
-
-        {activeViewMode === 'heatmap' ? (
-          <VolHeatmapStudio
-            data={data}
-            activeData={horizonData || data}
-            ticker={ticker}
-            spot={spot}
-            surfaceColor={surfaceColor}
-            setSurfaceColor={setSurfaceColor}
-            surfaceBg={surfaceBg}
-            strikeMode={strikeMode}
-            setStrikeMode={setStrikeMode}
-            heatmapFilter={heatmapFilter}
-            setHeatmapFilter={setHeatmapFilter}
-            volMoveLookback={volMoveLookback}
-            setVolMoveLookback={setVolMoveLookback}
-            interdayShiftMode={interdayShiftMode}
-            setInterdayShiftMode={setInterdayShiftMode}
-            focusedHotspot={focusedHotspot}
-            setFocusedHotspot={setFocusedHotspot}
-            detectedAirPockets={detectedAirPockets}
-            plotlyReady={plotlyReady}
-            onSwitchTo3DFocus={(cell) => {
-              if (cell) {
-                setFocusedHotspot({ strike: cell.strike, expiry: cell.expiry, iv: cell.iv });
-              }
-              setActiveViewMode('3d_surface');
-            }}
-            onRegisterExport={(fn) => {
-              heatmapExportRef.current = fn;
-            }}
-          />
-        ) : (
-          /* Plotly Canvas Container (Unique key + userSelect none prevents SVG IndexSizeError) */
-          <div 
-            key={`vol-canvas-${activeViewMode}`}
-            className="vol-canvas-container"
-            style={{
-              width: '100%',
-              minHeight: activeViewMode === '3d_surface' ? '568px' : '532px',
-              background: surfaceBg,
-              borderRadius: '12px',
-              border: `1px solid ${surfaceBg === '#f8fafc' ? 'rgba(0,0,0,0.15)' : 'rgba(255, 255, 255, 0.08)'}`,
-              overflow: 'hidden',
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              padding: '6px',
-              userSelect: 'none',
-              transition: 'background 0.3s ease'
-            }}
-          >
-            <div ref={plotRef} style={{ width: '100%', minHeight: activeViewMode === '3d_surface' ? '556px' : (activeViewMode === '2d_skew' ? '555px' : '520px') }} />
-          </div>
-        )}
-
-        {/* Arb-Free SVI Fair Fit Live Playbook Deck (2D Skew Curve) */}
-        {activeViewMode === '2d_skew' && (() => {
-          const tsList = activeData.term_structure || [];
-          const bench30 = tsList.length > 0
-            ? tsList.reduce((p, c) => Math.abs((c.dte || 30) - 30) < Math.abs((p.dte || 30) - 30) ? c : p, tsList[0])
-            : null;
-          const activeExp = (selectedExpiry === 'All' || !availableExpirations.includes(selectedExpiry))
-            ? (bench30?.expiry || availableExpirations[0])
-            : selectedExpiry;
-          const activeTs = tsList.find(t => t.expiry === activeExp) || bench30 || {};
-          const activeSvi = (activeData.svi_slices || []).find(s => s.expiry === activeExp) || null;
-          const hvVal = Number(desk_metrics?.realized_hv_30d || 20);
-          const atmVal = Number(activeTs.atm_iv || desk_metrics?.atm_iv_30d || hvVal);
-          const vrpVal = +(atmVal - hvVal).toFixed(1);
-          const skewVal = Number(activeTs.skew_25d ?? desk_metrics?.skew_spread ?? 0);
-
-          const expPts = (activeData.surface || [])
-            .filter(p => p.expiry === activeExp && (!spot || Math.abs(p.strike - spot) / spot <= 0.16));
-          const getScore = (p) => Number(p.residual_vp ?? p.dislocation_pct ?? 0);
-          const richPool = expPts.filter(p => p.hedge_state === 'overhedged' || getScore(p) >= 0.45);
-          const cheapPool = expPts.filter(p => p.hedge_state === 'underhedged' || getScore(p) <= -0.45);
-          const topRich = (richPool.filter(p => p.hedge_state === 'overhedged').length ? richPool.filter(p => p.hedge_state === 'overhedged') : richPool)
-            .sort((a, b) => getScore(b) - getScore(a))[0] || null;
-          const topCheap = (cheapPool.filter(p => p.hedge_state === 'underhedged').length ? cheapPool.filter(p => p.hedge_state === 'underhedged') : cheapPool)
-            .sort((a, b) => getScore(a) - getScore(b))[0] || null;
-
-          return (
-            <div
-              data-testid="svi-fair-fit-deck"
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                gap: '10px',
-                marginTop: '4px'
-              }}
-            >
-              <div
-                data-testid="svi-card-what"
-                style={{
-                  background: 'rgba(10, 15, 28, 0.92)',
-                  border: '1px solid rgba(251, 191, 36, 0.35)',
-                  borderLeft: '3px solid #fbbf24',
-                  borderRadius: '10px',
-                  padding: '10px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <strong style={{ color: '#fbbf24', fontSize: '11.5px', fontFamily: "'JetBrains Mono', monospace" }}>
-                    🟡 What Is Arb-Free SVI Fair Fit?
-                  </strong>
-                  <span style={{ fontSize: '9.5px', color: '#fde68a', fontFamily: "'JetBrains Mono', monospace", background: 'rgba(251,191,36,0.12)', padding: '2px 6px', borderRadius: '4px' }}>
-                    {activeExp} · RMSE {activeData.calibration_metrics?.holdout_rmse_vp ?? '--'}v
-                  </span>
-                </div>
-                <p style={{ margin: 0, fontSize: '11px', color: '#cbd5e1', lineHeight: 1.45 }}>
-                  The gold curve is Gatheral&apos;s 5-parameter <strong>Stochastic Volatility Inspired (SVI)</strong> theoretical fair IV smile — stripping bid-ask quote noise and enforcing butterfly &amp; calendar no-arbitrage bounds across strikes.
-                </p>
-                {activeSvi && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '10px', fontFamily: "'JetBrains Mono', monospace", color: '#94a3b8' }}>
-                    <span>a <b>{activeSvi.svi_a}</b></span>
-                    <span>b <b>{activeSvi.svi_b}</b></span>
-                    <span>ρ <b style={{ color: '#f43f5e' }}>{activeSvi.svi_rho}</b></span>
-                    <span>m <b>{activeSvi.svi_m}</b></span>
-                    <span>σ <b>{activeSvi.svi_sigma}</b></span>
-                    <span>Fwd <b>${activeSvi.forward}</b></span>
-                  </div>
-                )}
-              </div>
-
-              <div
-                data-testid="svi-card-howto"
-                style={{
-                  background: 'rgba(10, 15, 28, 0.92)',
-                  border: '1px solid rgba(0, 240, 255, 0.28)',
-                  borderLeft: '3px solid #00F0FF',
-                  borderRadius: '10px',
-                  padding: '10px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <strong style={{ color: '#00F0FF', fontSize: '11.5px', fontFamily: "'JetBrains Mono', monospace" }}>
-                    🎯 How to Trade Dots vs. Gold SVI Curve
-                  </strong>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: '#cbd5e1', lineHeight: 1.4 }}>
-                  <span><strong style={{ color: '#fda4af' }}>🔴 Dot ABOVE Gold:</strong> Implied Vol is rich / overhedged → <strong>SELL</strong> option premium (Credit Spreads / Short Wings).</span>
-                  <span><strong style={{ color: '#6ee7b7' }}>🟢 Dot BELOW Gold:</strong> Implied Vol is cheap / underhedged → <strong>BUY</strong> option convexity (Debit Spreads / Long Wings).</span>
-                  <span><strong style={{ color: '#7dd3fc' }}>⚖️ Pair Both:</strong> Buy Cheap (−SVI) strike + Sell Rich (+SVI) strike on the same expiry to capture pure smile mispricing.</span>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '2px', fontSize: '10px', fontFamily: "'JetBrains Mono', monospace" }}>
-                  {topRich && (
-                    <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(239,68,68,0.14)', border: '1px solid rgba(239,68,68,0.38)', color: '#fda4af' }}>
-                      SELL ${topRich.strike} (+{Math.abs(getScore(topRich)).toFixed(1)}v vs SVI)
-                    </span>
-                  )}
-                  {topCheap && (
-                    <span style={{ padding: '2px 7px', borderRadius: '4px', background: 'rgba(16,185,129,0.14)', border: '1px solid rgba(16,185,129,0.38)', color: '#6ee7b7' }}>
-                      BUY ${topCheap.strike} (-{Math.abs(getScore(topCheap)).toFixed(1)}v vs SVI)
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div
-                data-testid="svi-card-vrp"
-                style={{
-                  background: 'rgba(10, 15, 28, 0.92)',
-                  border: `1px solid ${vrpVal >= 1.5 ? 'rgba(244,63,94,0.35)' : (vrpVal <= -1.5 ? 'rgba(16,185,129,0.35)' : 'rgba(56,189,248,0.35)')}`,
-                  borderLeft: `3px solid ${vrpVal >= 1.5 ? '#f43f5e' : (vrpVal <= -1.5 ? '#10b981' : '#38bdf8')}`,
-                  borderRadius: '10px',
-                  padding: '10px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <strong style={{ color: '#38bdf8', fontSize: '11.5px', fontFamily: "'JetBrains Mono', monospace" }}>
-                    📊 Live VRP &amp; Skew Trade Posture
-                  </strong>
-                  <span style={{ fontSize: '9.5px', fontWeight: 800, fontFamily: "'JetBrains Mono', monospace", color: vrpVal >= 0 ? '#fda4af' : '#6ee7b7', background: 'rgba(15,23,42,0.85)', padding: '2px 6px', borderRadius: '4px' }}>
-                    VRP {vrpVal >= 0 ? `+${vrpVal}v` : `${vrpVal}v`}
-                  </span>
-                </div>
-                <p style={{ margin: 0, fontSize: '11px', color: '#cbd5e1', lineHeight: 1.45 }}>
-                  SVI ATM IV (<strong>{atmVal.toFixed(1)}%</strong>) vs. 30D Realized HV Floor (<strong>{hvVal.toFixed(1)}%</strong>){' '}
-                  {vrpVal >= 1.5
-                    ? `shows rich Variance Risk Premium (+${vrpVal}v): favor selling high-skew OTM spreads above SVI fair.`
-                    : (vrpVal <= -1.5
-                      ? `is trading below realized movement (${vrpVal}v): favor buying cheap under-SVI debit spreads or straddles.`
-                      : `is near fair equilibrium vs realized vol: focus on relative-value strike selection against the Gold SVI curve.`)}
-                </p>
-                <div style={{ fontSize: '10px', fontFamily: "'JetBrains Mono', monospace", color: '#94a3b8' }}>
-                  25Δ Put−Call Skew: <strong style={{ color: skewVal >= 5 ? '#f43f5e' : '#00F0FF' }}>{skewVal >= 0 ? `+${skewVal}%` : `${skewVal}%`}</strong>
-                  {skewVal >= 5 ? ' (Steep downside put demand)' : (skewVal <= 1 ? ' (Flat / call wing bid)' : ' (Normal equity skew)')}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* Studio Micro-Legend Strip below Canvas (replaces WebGL top-left legend box that overlapped peaks) */}
-        {activeViewMode === '3d_surface' && (
-          <div className="vol-canvas-micro-legend">
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-              <span><span style={{ color: '#fbbf24' }}>━●━</span> {interdayShiftMode ? (motionVisualStyle === 'before_after' ? 'ATM Spot Spine' : 'ATM ΔIV Spine') : 'ATM SVI Ridge Spine'}</span>
-              {interdayShiftMode ? (
-                <>
-                  <span><span style={{ color: '#ef4444' }}>▲</span> Rising IV Vector</span>
-                  <span><span style={{ color: '#10b981' }}>▼</span> Crushing IV Vector</span>
-                  <span><span style={{ color: '#94a3b8' }}>▭</span> {motionVisualStyle === 'before_after' ? 'Baseline Ghost Mesh' : '0.0% Zero-Shift Plane'}</span>
-                </>
-              ) : (
-                <>
-                  <span><span style={{ color: '#ef4444' }}>◆</span> Overhedged Rich (+SVI)</span>
-                  <span><span style={{ color: '#10b981' }}>◆</span> Underhedged Cheap (-SVI)</span>
-                  <span><span style={{ color: '#ff007a' }}>━━</span> Event Kink</span>
-                  <span><span style={{ color: '#00f0ff' }}>━━</span> Vol Valley</span>
-                  {showHvPlane && <span><span style={{ color: '#38bdf8' }}>▭</span> 30D Yang-Zhang HV Floor ({desk_metrics?.realized_hv_30d}%)</span>}
-                </>
-              )}
-              {surfaceColor === 'LocalVol' && !interdayShiftMode && (
-                <span style={{ color: '#fbbf24', fontWeight: 700 }}>🔥 Shaded by Dupire Local Vol σ_loc(K,T)</span>
-              )}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
-              {focusedHotspot && <span style={{ color: '#00F0FF', fontWeight: 700 }}>✚ Target: ${focusedHotspot.strike} ({focusedHotspot.expiry})</span>}
-              <span>Drag orbit · Scroll zoom</span>
-            </div>
-          </div>
-        )}
 
         {/* MULTI-DAY VOLATILITY MOVEMENT SCORECARD & LAST-10-SESSIONS TAPE DECK */}
         {(activeViewMode === 'vol_movement' || (activeViewMode === '3d_surface' && volMoveLookback !== 'OFF')) && data?.multi_day_vol_movement && (() => {

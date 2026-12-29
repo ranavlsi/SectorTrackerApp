@@ -194,10 +194,117 @@ def fetch_latest_macro_and_finance_news(limit=25):
     return articles
 
 
+_TIER1_MACRO_KWS = {
+    "CPI", "PPI", "PCE", "FOMC", "FEDERAL RESERVE", "FED CHAIR", "POWELL",
+    "NONFARM PAYROLL", "PAYROLLS", "JOBS REPORT", "GDP", "RATE CUT", "RATE HIKE",
+    "TARIFF", "TARIFFS", "EMERGENCY",
+}
+_BEARISH_HEADLINE_KWS = (
+    "MISS", "CUTS GUIDANCE", "DOWNGRADE", "BANKRUPTCY", "SANCTIONS",
+    "RATE HIKE", "RECESSION", "TARIFF", "EXPORT CONTROLS", "CIRCUIT BREAKER", "HOTTER",
+)
+_BULLISH_HEADLINE_KWS = (
+    "BEAT", "RAISES GUIDANCE", "UPGRADE", "FDA APPROVAL", "ACQUISITION",
+    "BUYOUT", "BUYBACK", "RATE CUT", "COOLER", "STOCK SPLIT",
+)
+
+
+def _fetch_live_ref_price(symbol):
+    sym = str(symbol or "SPY").upper().strip()
+    if sym in ("MACRO", "MARKET", ""):
+        sym = "SPY"
+    try:
+        from backend import tradier_client
+        if tradier_client.is_configured():
+            q = tradier_client.get_quotes([sym], priority="background").get(sym)
+            if q and float(q.get("price") or 0.0) > 0:
+                return sym, float(q["price"])
+    except Exception:
+        pass
+    try:
+        fi = getattr(yf.Ticker(sym), "fast_info", None) or {}
+        px = float((fi.get("lastPrice") if isinstance(fi, dict) else getattr(fi, "last_price", 0)) or 0.0)
+        if px > 0:
+            return sym, px
+    except Exception:
+        pass
+    return sym, 0.0
+
+
+def score_news_confidence_and_plan(atype, headline, hits, symbols):
+    """
+    Score catalyst news confidence [0..95] and construct an actionable post-headline
+    bracket plan with Entry, Stop, T1, T2, R:R, and Risk Management notes.
+    """
+    hl_u = str(headline or "").upper()
+    hits_set = {str(h).upper().strip() for h in (hits or [])}
+
+    if atype == "MACRO_DATA":
+        base = 76.0 if (hits_set & _TIER1_MACRO_KWS) else 64.0
+        if len(hits_set) >= 2:
+            base += 8.0
+        if any(w in hl_u for w in ("SURPRISE", "UNEXPECTED", "EMERGENCY", "FED", "CPI", "FOMC", "POWELL")):
+            base += 5.0
+    else:
+        base = 73.0 if symbols and str(symbols[0]).upper() not in ("MACRO", "MARKET", "") else 65.0
+        if any(w in hl_u for w in ("EARNINGS", "GUIDANCE", "FDA", "BUYOUT", "ACQUISITION", "MERGER", "UPGRADE", "DOWNGRADE", "BREAKING")):
+            base += 6.0
+        if len(hits_set) >= 2:
+            base += 5.0
+
+    confidence = round(max(45.0, min(94.0, base)), 1)
+
+    direction = "LONG"
+    if any(bk in hl_u for bk in _BEARISH_HEADLINE_KWS):
+        direction = "SHORT"
+    elif any(bk in hl_u for bk in _BULLISH_HEADLINE_KWS):
+        direction = "LONG"
+
+    primary_sym = (symbols[0] if symbols else "SPY")
+    ref_sym, spot_px = _fetch_live_ref_price(primary_sym)
+    trade_plan = None
+    if spot_px > 0:
+        if direction == "LONG":
+            entry = round(spot_px * 1.003, 2)
+            stop = round(spot_px * 0.988, 2)
+            risk_d = max(0.05, entry - stop)
+            t1 = round(entry + 1.8 * risk_d, 2)
+            t2 = round(entry + 3.2 * risk_d, 2)
+            t1_pct = round(((t1 - entry) / entry) * 100.0, 2)
+            t2_pct = round(((t2 - entry) / entry) * 100.0, 2)
+        else:
+            entry = round(spot_px * 0.997, 2)
+            stop = round(spot_px * 1.012, 2)
+            risk_d = max(0.05, stop - entry)
+            t1 = round(entry - 1.8 * risk_d, 2)
+            t2 = round(entry - 3.2 * risk_d, 2)
+            t1_pct = round(((entry - t1) / entry) * 100.0, 2)
+            t2_pct = round(((entry - t2) / entry) * 100.0, 2)
+
+        trade_plan = {
+            "direction": direction,
+            "confidence": confidence,
+            "grade": "A+" if confidence >= 85 else ("A" if confidence >= 78 else "B+"),
+            "current_price": round(spot_px, 2),
+            "entry_trigger": entry,
+            "stop_loss": stop,
+            "risk_pct": round((risk_d / max(entry, 1e-6)) * 100.0, 2),
+            "scalp_target_1": t1,
+            "runner_target_2": t2,
+            "t1_pct": t1_pct,
+            "t2_pct": t2_pct,
+            "reward_risk": round(abs(t2 - entry) / risk_d, 1),
+            "key_levels": f"{ref_sym} Spot ${spot_px:.2f} · Catalysts: {', '.join(sorted(hits_set)[:3])}",
+            "invalidation": f"Wait for 5m post-headline stabilization above/below ${entry:.2f}; hard exit at ${stop:.2f} if catalyst fades.",
+            "confidence_reasons": [f"{atype.replace('_', ' ')}", f"Triggers: {', '.join(list(hits_set)[:2])}"],
+        }
+    return confidence, direction, trade_plan
+
+
 def poll_and_dispatch_macro_news(seed_only_on_empty=True, max_per_cycle=3, post_fn=None):
     """
     Poll macro/finance news, deduplicate by headline SHA-1, and dispatch at most
-    `max_per_cycle` high-impact items via webhook_alert.
+    `max_per_cycle` high-impact (>70% confidence) items with full trade plans via webhook_alert.
     """
     articles = fetch_latest_macro_and_finance_news(limit=25)
     if not articles:
@@ -229,12 +336,18 @@ def poll_and_dispatch_macro_news(seed_only_on_empty=True, max_per_cycle=3, post_
         if not atype:
             continue
 
+        conf_v, direction_v, plan_v = score_news_confidence_and_plan(
+            atype, hl, hits, art.get("symbols") or []
+        )
+        if conf_v <= 70.0:
+            continue
+
         council_lbl = "🏛️ MACRO DATA" if atype == "MACRO_DATA" else "📰 FINANCE NEWS"
         syms_lbl = ",".join([str(s) for s in (art.get("symbols") or [])[:3]]) or "MARKET"
-        tkr_lbl = "MACRO" if atype == "MACRO_DATA" else syms_lbl
+        tkr_lbl = "SPY" if atype == "MACRO_DATA" else syms_lbl
         prov_lbl = art.get("source") or "Market Wire"
         tags_lbl = ", ".join(hits)
-        setup_msg = f"[{tags_lbl}] {hl} ({prov_lbl})"
+        setup_msg = f"[{tags_lbl}] {hl} ({prov_lbl}) · Conf {conf_v:.0f}%"
 
         payload = {
             "council": council_lbl,
@@ -243,6 +356,10 @@ def poll_and_dispatch_macro_news(seed_only_on_empty=True, max_per_cycle=3, post_
             "ticker": tkr_lbl,
             "setup": setup_msg,
             "color": "#38bdf8" if atype == "MACRO_DATA" else "#fbbf24",
+            "confidence": conf_v,
+            "direction": direction_v,
+            "grade": (plan_v or {}).get("grade", "A"),
+            "trade_plan": plan_v,
             "send_telegram": True,
         }
         try:

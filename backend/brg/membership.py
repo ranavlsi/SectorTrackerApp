@@ -405,6 +405,87 @@ def assign_constituent_groups(market_cap_cache, exclude_adr=True):
             elif t_name not in ticker_meta[s_up]["themes"]:
                 ticker_meta[s_up]["themes"].append(t_name)
 
+    # Backfill non-ETF stocks missing/corrupted in market_cap_cache.json from internal sector maps
+    _etf_to_gics = {
+        "XLK": "Information Technology",
+        "XLF": "Financials",
+        "XLE": "Energy",
+        "XLV": "Healthcare",
+        "XLI": "Industrials",
+        "XLY": "Consumer Discretionary",
+        "XLP": "Consumer Staples",
+        "XLU": "Utilities",
+        "XLB": "Materials",
+        "XLRE": "Real Estate",
+        "XLC": "Communication Services",
+    }
+    _skip_etfs = set(_etf_to_gics.keys())
+    try:
+        from ..options_upgrade_engine import KNOWN_INDEX_ETFS as _KNOWN_ETFS
+        _skip_etfs |= {str(x).upper().strip() for x in _KNOWN_ETFS}
+    except Exception:
+        pass
+    try:
+        from ..options_terminal_engine import ETF_TICKERS as _TERM_ETFS
+        _skip_etfs |= {str(x).upper().strip() for x in _TERM_ETFS}
+    except Exception:
+        pass
+
+    _backfill_maps = []
+    try:
+        from ..stage_canslim_engine import TICKER_SECTOR_MAP as _SC_MAP
+        _backfill_maps.append(_SC_MAP)
+    except Exception:
+        pass
+    try:
+        from ..seasonality_engine import SECTOR_MAP as _SEAS_MAP
+        _backfill_maps.append(_SEAS_MAP)
+    except Exception:
+        pass
+
+    for _bmap in _backfill_maps:
+        for _tk, _val in (_bmap or {}).items():
+            s_up = str(_tk or "").upper().strip()
+            if not s_up or s_up in ticker_meta or s_up in _skip_etfs:
+                continue
+            if not re.match(r"^[A-Z]{1,5}(?:[.-][A-Z])?$", s_up):
+                continue
+            raw_mc = (market_cap_cache or {}).get(s_up) or {}
+            # Skip only genuine named ETFs (NOT failed empty cache entries with name=="" & market_cap==0)
+            if raw_mc.get("is_etf") and str(raw_mc.get("name") or "").strip():
+                continue
+            v_str = str(_val or "").strip()
+            gics = _etf_to_gics.get(v_str.upper()) or YAHOO_TO_GICS.get(v_str)
+            if not gics or gics not in sector_members:
+                continue
+            mcap = float(raw_mc.get("market_cap") or 0.0)
+            if mcap <= 0:
+                mcap = 3e9
+            industry = str(raw_mc.get("industry") or "")
+            name = str(raw_mc.get("name") or s_up)
+            size_lbl = "Mid Cap ($2B-$10B)"
+            for lbl, lo, hi in SIZE_BUCKETS:
+                if lo <= mcap < hi:
+                    size_lbl = lbl
+                    break
+            matched_themes = []
+            ind_low = industry.lower()
+            for t_name, spec in CUSTOM_THEMES.items():
+                if s_up in spec["tickers"] or (ind_low and any(kw in ind_low for kw in spec["keywords"])):
+                    matched_themes.append(t_name)
+                    theme_members[t_name].add(s_up)
+            sector_members[gics].add(s_up)
+            size_members[size_lbl].add(s_up)
+            ticker_meta[s_up] = {
+                "ticker": s_up,
+                "name": name,
+                "sector": gics,
+                "industry": industry or gics,
+                "market_cap": mcap,
+                "themes": matched_themes,
+                "size_bucket": size_lbl,
+            }
+
     return {
         "sector_members": sector_members,
         "theme_members": theme_members,

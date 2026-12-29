@@ -40,7 +40,7 @@ CACHE_FILE = os.path.join(DATA_DIR, 'wyckoff_screener.json')
 
 MIN_MARKET_CAP_USD = 2_000_000_000
 MIN_AVG_DAILY_VOL = 2_000_000
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 5
 
 try:
     from market_cap_utils import fetch_and_cache_market_caps
@@ -88,34 +88,68 @@ CORE_UNIVERSE = [
     "SOFI", "HOOD", "SPY", "QQQ", "IWM", "SMH", "XBI", "XLE", "XLF", "XLK", "XLI", "XLV"
 ]
 
+def _clean_contiguous_ohlcv(df, lookback_days=320, max_gap_days=30):
+    """
+    Normalizes OHLCV to the canonical trailing 480-calendar-day regime and trims any
+    stale multi-month ticker-reuse/delisting gaps (> max_gap_days), guaranteeing
+    100% identical input DataFrames between batch screener & single-stock analysis.
+    """
+    if df is None or df.empty:
+        return None
+    sub = df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume']].copy()
+    sub['Date'] = pd.to_datetime(sub['Date'])
+    sub = sub.dropna(subset=['Date', 'Open', 'High', 'Low', 'Close']).drop_duplicates(subset=['Date']).sort_values('Date').reset_index(drop=True)
+    if sub.empty:
+        return None
+    max_dt = sub['Date'].max()
+    sub = sub[sub['Date'] >= max_dt - pd.Timedelta(days=480)].reset_index(drop=True)
+    if len(sub) < 30:
+        return None
+    gaps = sub['Date'].diff().dt.days
+    bad_gaps = gaps[gaps > max_gap_days]
+    if not bad_gaps.empty:
+        last_gap_pos = int(bad_gaps.index[-1])
+        sub = sub.iloc[last_gap_pos:].reset_index(drop=True)
+    if len(sub) < 30:
+        return None
+    if len(sub) > lookback_days:
+        sub = sub.iloc[-lookback_days:].reset_index(drop=True)
+    return sub
+
+
 def fetch_ohlcv_from_lakehouse(ticker, lookback_days=320):
-    """Fetches daily OHLCV bars from local DuckDB Parquet lakehouse."""
+    """Fetches contiguous daily OHLCV bars from local DuckDB Parquet lakehouse."""
     if not os.path.exists(LAKEHOUSE_PATH):
         return None
+    conn = None
     try:
         conn = duckdb.connect()
-        query = f"""
-            SELECT 
+        query = """
+            WITH max_dt AS (
+                SELECT MAX(Date) AS dt FROM read_parquet(?)
+            )
+            SELECT
                 Date,
                 Open,
                 High,
                 Low,
                 Close,
                 Volume
-            FROM read_parquet('{LAKEHOUSE_PATH}')
-            WHERE UPPER(Ticker) = UPPER('{ticker}')
+            FROM read_parquet(?)
+            WHERE UPPER(Ticker) = UPPER(?)
+              AND Date >= (SELECT dt - INTERVAL 480 DAY FROM max_dt)
             ORDER BY Date ASC
         """
-        df = conn.execute(query).df()
-        conn.close()
-        if df is not None and not df.empty and len(df) >= 30:
-            df['Date'] = pd.to_datetime(df['Date'])
-            df = df.sort_values('Date').reset_index(drop=True)
-            if len(df) > lookback_days:
-                df = df.iloc[-lookback_days:].reset_index(drop=True)
-            return df
+        df = conn.execute(query, [LAKEHOUSE_PATH, LAKEHOUSE_PATH, str(ticker).strip()]).df()
+        return _clean_contiguous_ohlcv(df, lookback_days=lookback_days)
     except Exception:
         pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     return None
 
 def fetch_ohlcv_from_yfinance(ticker, lookback_days=320):
@@ -131,10 +165,7 @@ def fetch_ohlcv_from_yfinance(ticker, lookback_days=320):
             df = df[[date_col, 'Open', 'High', 'Low', 'Close', 'Volume']].copy()
             df.columns = ['Date', 'Open', 'High', 'Low', 'Close', 'Volume']
             df['Date'] = pd.to_datetime(df['Date']).dt.tz_localize(None)
-            df = df.sort_values('Date').reset_index(drop=True)
-            if len(df) > lookback_days:
-                df = df.iloc[-lookback_days:].reset_index(drop=True)
-            return df
+            return _clean_contiguous_ohlcv(df, lookback_days=lookback_days)
     except Exception:
         return None
     return None
@@ -983,6 +1014,10 @@ def detect_wyckoff_setups(ticker, df):
     effort_result_bias = "Neutral"
     phase_e_playbook = None
 
+    ww = tr.get('weis_wave') or {}
+    ww_dir = ww.get('wave_dir', '')
+    ww_ratio = float(ww.get('ratio', 1.0))
+
     # =========================================================================
     # 1. DISTRIBUTION: SOW (Sign of Weakness) Breakdown (Phase D Markdown)
     # =========================================================================
@@ -991,10 +1026,10 @@ def detect_wyckoff_setups(ticker, df):
     if broke_ice and (expanding_down_vol or current_close < ice * 0.97):
         confidence = 88 if expanding_down_vol else 80
         entry = round(current_close, 2)
-        stop_loss = round(ice * 1.025, 2)
+        stop_loss = round(max(ice * 1.025, entry + max(atr * 1.0, entry * 0.02)), 2)
         risk = max(0.01, stop_loss - entry)
-        target1 = round(ice, 2)
-        target2 = round(pf_down_t2, 2)
+        target1 = round(max(0.05, min(pf_down_t1, entry - max(risk * 1.6, atr * 1.5))), 2)
+        target2 = round(max(0.02, min(pf_down_t2, target1 - max(risk * 1.2, atr))), 2)
         rr_ratio = round((entry - target1) / risk, 2) if risk > 0 else 2.6
         
         detected_setups.append({
@@ -1025,11 +1060,14 @@ def detect_wyckoff_setups(ticker, df):
     # 2. DISTRIBUTION: UTAD (Upthrust After Distribution) (Phase C Trap)
     # =========================================================================
     spiked_creek = max_recent_high >= creek * 1.005
-    failed_rejection = current_close < creek * 0.998 and (clv <= 0.40 or float(prev1['CLV']) <= 0.35)
+    is_red_close = current_close <= float(curr['Open'])
+    meaningful_rejection = (max_recent_high - current_close) >= max(0.75 * atr, max_recent_high * 0.015)
+    failed_rejection = (current_close < creek * 0.996) and is_red_close and (clv <= 0.42) and meaningful_rejection
     is_distribution_location = (pos_in_52w >= 50.0) or (dd_from_high > -22.0)
-    has_heavy_supply = (up_down_vol <= 0.88) or (current_close < sma50 and up_down_vol <= 1.0)
-    
-    if spiked_creek and failed_rejection and is_distribution_location and has_heavy_supply and not detected_setups:
+    demand_uptrend_veto = (ww_dir == 'DEMAND' and ww_ratio >= 2.0 and current_close > sma20 and sma20 >= sma50 * 0.99)
+    has_heavy_supply = (up_down_vol <= 0.85) or (ww_dir == 'SUPPLY' and (rvol >= 1.15 or up_down_vol <= 0.95))
+
+    if spiked_creek and failed_rejection and is_distribution_location and has_heavy_supply and not demand_uptrend_veto and not detected_setups:
         confidence = 88
         entry = round(current_close, 2)
         stop_loss = round(max_recent_high * 1.015, 2)
@@ -1066,10 +1104,11 @@ def detect_wyckoff_setups(ticker, df):
     # 3. ACCUMULATION: PHASE E - Unfolded Markup Trend (Above Creek Expansion)
     # =========================================================================
     is_above_creek = current_close >= creek * 1.015
-    trend_aligned = (current_close > sma20) and (sma20 >= sma50 * 0.99)
+    trend_aligned = (current_close > sma20) and (sma20 >= sma50 * 0.995)
+    has_volume_support = (up_down_vol >= 0.95) or (ww_dir == 'DEMAND')
     sustained_above = (recent_6['Close'] >= creek * 0.998).sum() >= 4
-    
-    if is_above_creek and (trend_aligned or sustained_above) and not detected_setups:
+
+    if is_above_creek and trend_aligned and has_volume_support and (sustained_above or up_down_vol >= 1.05) and not detected_setups:
         pe = compute_phase_e_overextended_playbook(df, creek=creek, ice=ice, atr=atr, current_close=current_close, sma20=sma20, sma50=sma50)
         phase_e_playbook = pe
         is_climax_block = pe['playbook_key'] == 'CLIMAX_DO_NOT_CHASE'
@@ -1094,6 +1133,10 @@ def detect_wyckoff_setups(ticker, df):
             confidence = 84
             wyckoff_score = max(wyckoff_score, 84)
             effort_result_bias = "Overextended Runaway • Use 25–33% Pilot Sizing"
+
+        if up_down_vol < 1.0 and not is_climax_block:
+            confidence = min(confidence, 82)
+            wyckoff_score = min(wyckoff_score, 82)
 
         lcr = pe.get('last_candle_rejection') or {}
         if lcr.get('is_rejection') and not is_climax_block:
@@ -1158,7 +1201,8 @@ def detect_wyckoff_setups(ticker, df):
             }
             break
 
-    if spring_bar_info is not None and current_close >= ice and not detected_setups:
+    is_heavy_red_breakdown = (rvol >= 1.3 and clv <= 0.25 and current_close < float(curr['Open']))
+    if spring_bar_info is not None and current_close >= ice and not is_heavy_red_breakdown and not detected_setups:
         # Check if price has already advanced into upper/mid range -> Phase D transition!
         is_phase_d_advance = range_pos >= 45.0 or current_close >= (ice + creek) / 2.0
         
@@ -1264,7 +1308,8 @@ def detect_wyckoff_setups(ticker, df):
     is_pulling_back_from_sos = max_recent_high >= creek * 1.005 and current_close < max_recent_high * 0.99
 
     # Case D2: Back-Up to the Edge of the Creek (BUEC / LPS) - Stock jumped Creek and is retesting support
-    if has_sufficient_cause and prior_sos and near_creek_support and is_pulling_back_from_sos and volume_digesting and not detected_setups:
+    lps_reclaim_bar = (clv >= 0.48) and (current_close >= float(curr['Open']) * 0.995) and (current_close >= sma20 * 0.985) and (up_down_vol >= 0.98)
+    if has_sufficient_cause and prior_sos and near_creek_support and is_pulling_back_from_sos and volume_digesting and lps_reclaim_bar and not detected_setups:
         confidence = 90
         entry = round(current_close, 2)
         stop_loss = round(creek * 0.95, 2)
@@ -1336,7 +1381,7 @@ def detect_wyckoff_setups(ticker, df):
         effort_result_bias = "High Demand Effort, Strong Result (Bullish)"
 
     # Case D2b: Fallback Back-Up to the Edge of the Creek (BU / LPS) if not caught above
-    if has_sufficient_cause and prior_sos and near_creek_support and volume_digesting and not detected_setups:
+    if has_sufficient_cause and prior_sos and near_creek_support and volume_digesting and lps_reclaim_bar and not detected_setups:
         confidence = 88
         entry = round(current_close, 2)
         stop_loss = round(creek * 0.95, 2)
@@ -1604,6 +1649,40 @@ def detect_wyckoff_setups(ticker, df):
                 'description': f"Trading inside lower range band for {base_bars} bars ({cal_days}d). Tactical targets reflect intra-range mean reversion. Secular Point & Figure target (${pf_target:.2f}, +{pf_gain_pct}%) activates only upon Phase D confirmation (Jump Across the Creek). Monitor for Phase C test (Spring or LPS)."
             }
             detected_setups.append(primary_setup)
+
+    def _enforce_wyckoff_brackets(setup, atr_val):
+        """Guarantees strict directional Stop < Entry < T1 < T2 (Long) or T2 < T1 < Entry < Stop (Short)."""
+        e = float(setup.get('entry') or current_close)
+        s = float(setup.get('stop_loss') or e)
+        t1 = float(setup.get('target_1') or e)
+        t2 = float(setup.get('target_2') or t1)
+        d = setup.get('direction', 'BULLISH')
+        min_buf = max(atr_val * 0.8, e * 0.015, 0.05)
+
+        if d == 'BEARISH':
+            s = round(max(s, e + min_buf), 2)
+            rk = max(0.01, s - e)
+            t1 = round(max(0.05, min(t1, e - max(rk * 1.5, atr_val * 1.2))), 2)
+            t2 = round(max(0.02, min(t2, t1 - max(rk * 0.8, atr_val * 0.8))), 2)
+            if t2 >= t1:
+                t2 = round(max(0.01, t1 * 0.94), 2)
+            rr = round((e - t1) / rk, 2)
+        else:
+            s = round(max(0.05, min(s, e - min_buf)), 2)
+            rk = max(0.01, e - s)
+            t1 = round(max(t1, e + max(rk * 1.5, atr_val * 1.2)), 2)
+            t2 = round(max(t2, t1 + max(rk * 0.8, atr_val * 0.8)), 2)
+            rr = round((t1 - e) / rk, 2)
+
+        setup['entry'] = round(e, 2)
+        setup['stop_loss'] = s
+        setup['target_1'] = t1
+        setup['target_2'] = t2
+        setup['risk_reward'] = max(0.5, rr)
+        return setup
+
+    for idx_s in range(len(detected_setups)):
+        detected_setups[idx_s] = _enforce_wyckoff_brackets(detected_setups[idx_s], atr)
 
     detected_setups.sort(key=lambda s: s['confidence'], reverse=True)
     primary_setup = detected_setups[0]
@@ -2485,12 +2564,9 @@ def load_batch_ohlcv_from_lakehouse(tickers, lookback_days=320):
     df_all['Date'] = pd.to_datetime(df_all['Date'])
     batch_map = {}
     for sym, grp in df_all.groupby('Ticker', sort=False):
-        if len(grp) < 30:
-            continue
-        sub = grp[['Date', 'Open', 'High', 'Low', 'Close', 'Volume']].reset_index(drop=True)
-        if len(sub) > lookback_days:
-            sub = sub.iloc[-lookback_days:].reset_index(drop=True)
-        batch_map[str(sym)] = sub
+        sub = _clean_contiguous_ohlcv(grp, lookback_days=lookback_days)
+        if sub is not None:
+            batch_map[str(sym)] = sub
     return batch_map
 
 
@@ -2727,10 +2803,10 @@ def get_detailed_stock_wyckoff(ticker, lookback_bars=260, force_refresh=False, *
     if df is None or len(df) < 25:
         return {'error': f"Insufficient historical price data found for {ticker}."}
 
-    df = calculate_vsa_indicators(df)
     setup_result = detect_wyckoff_setups(sym, df)
     if not setup_result:
         return {'error': f"Could not construct Wyckoff trading range for {ticker}."}
+    df = calculate_vsa_indicators(df)
 
     # Attach Market Cap, 20D Avg Vol & Sector metadata if available
     try:

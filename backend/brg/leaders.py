@@ -14,6 +14,8 @@ import os
 import numpy as np
 import pandas as pd
 
+from .confluence import compute_atr_extension_and_plan, load_cross_engine_map
+
 EARNINGS_JSON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "public", "earnings_data.json")
 
 
@@ -32,6 +34,84 @@ def _load_earnings_within_5d():
     except Exception:
         pass
     return flags
+
+
+def _classify_leader_triage(rec):
+    """Classify a leader stock into ACTIONABLE / WAIT_PULLBACK / WATCH_ONLY using the 4-filter checklist."""
+    ext_guard = str(rec.get("ext_guard") or "").upper()
+    ext_flag = str(rec.get("ext_flag") or "").upper()
+    atr_ext = float(rec.get("atr_ext_20") or 0.0)
+    ud = float(rec.get("ud_vol_ratio") or 0.0)
+    r1 = float(rec.get("ret_1d_pct") or 0.0)
+    r5 = float(rec.get("ret_5d_pct") or 0.0)
+    score = float(rec.get("leader_score") or 0.0)
+    price = float(rec.get("price") or 0.0)
+    fresh_tag = str(rec.get("fresh_tag") or "")
+    tp = rec.get("trade_plan") or {}
+    entry = float(tp.get("entry") or price)
+
+    badges = rec.get("confluence_badges") or []
+    tags = [str(b.get("tag") or "") for b in badges if isinstance(b, dict)]
+    bull_conf_tags = [t for t in tags if t in ("WK:D", "WK:E", "AMT:HiVA", "FP:Bull", "SQZ:↑") or t.startswith("WK:D") or t.startswith("WK:E")]
+    has_bull_conf = len(bull_conf_tags) > 0
+    has_fp_bear = any("FP:Bear" in t for t in tags)
+
+    pullback_target = round(entry if (0 < entry < price * 0.99) else (price * 0.96), 2)
+
+    is_extended = (ext_guard == "EXTENDED") or (ext_flag == "EXTENDED") or (atr_ext > 2.0)
+    if is_extended:
+        reason = f"{atr_ext:.2f}x ATR stretched — wait near ${pullback_target:.2f}"
+        focus_score = round(score * 0.85, 1)
+        return {
+            "triage_bucket": "WAIT_PULLBACK",
+            "triage_label": "🟡 Wait Pullback",
+            "triage_reason": reason,
+            "focus_score": focus_score,
+            "pullback_target": pullback_target,
+        }
+
+    watch_reasons = []
+    if has_fp_bear:
+        watch_reasons.append("FP:Bear conflict")
+    if r1 <= -1.5:
+        watch_reasons.append(f"Red 1D {r1:+.1f}%")
+    if r5 <= -2.0:
+        watch_reasons.append(f"Red 5D {r5:+.1f}%")
+    if ud < 1.2 and not has_bull_conf:
+        watch_reasons.append(f"Low U/D {ud:.2f}x")
+
+    if watch_reasons:
+        return {
+            "triage_bucket": "WATCH_ONLY",
+            "triage_label": "⚪ Watch Only",
+            "triage_reason": " · ".join(watch_reasons),
+            "focus_score": round(score * 0.72, 1),
+            "pullback_target": pullback_target,
+        }
+
+    focus_score = round(
+        min(
+            99.9,
+            score
+            + (5.0 if ext_guard == "TIGHT" else 0.0)
+            + (4.0 if ud >= 1.8 else 0.0)
+            + 3.5 * len(bull_conf_tags)
+            + (3.0 if fresh_tag else 0.0),
+        ),
+        1,
+    )
+    parts = [f"{ext_guard or 'OK'} {atr_ext:.2f}x ATR"]
+    if ud >= 1.2:
+        parts.append(f"U/D {ud:.2f}x")
+    if bull_conf_tags:
+        parts.append("+".join(bull_conf_tags[:2]))
+    return {
+        "triage_bucket": "ACTIONABLE",
+        "triage_label": "🟢 Actionable Now",
+        "triage_reason": " · ".join(parts),
+        "focus_score": focus_score,
+        "pullback_target": pullback_target,
+    }
 
 
 def extract_group_and_overall_leaders(live_universe, member_metrics, group_scored_map, group_meta_map, cfg, spy_close=None):
@@ -72,6 +152,9 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
     sps_now, spl_now, spcs_now = sp_s.iloc[-1], sp_l.iloc[-1], sp_cs.iloc[-1]
 
     ret_1d = close.pct_change(fill_method=None)
+    ret_1d_now = ret_1d.iloc[-1].fillna(0.0) * 100.0
+    ret_5d = ((close.iloc[-1] / close.iloc[-min(6, len(close) - 1)]) - 1.0).fillna(0.0) * 100.0
+    ret_20d = ((close.iloc[-1] / close.iloc[-min(21, len(close) - 1)]) - 1.0).fillna(0.0) * 100.0
     ret_10d_min = ret_1d.iloc[-10:].min()
     ret_3m = (close.iloc[-1] / close.iloc[-min(63, len(close) - 1)]) - 1.0
     ret_6m = (close.iloc[-1] / close.iloc[-min(126, len(close) - 1)]) - 1.0
@@ -88,12 +171,16 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
 
     if spy_close is not None and len(spy_close) > 10:
         sp_aligned = spy_close.reindex(close.index).ffill()
+        spy_5d = float((sp_aligned.iloc[-1] / sp_aligned.iloc[-min(6, len(sp_aligned) - 1)]) - 1.0)
+        spy_20d = float((sp_aligned.iloc[-1] / sp_aligned.iloc[-min(21, len(sp_aligned) - 1)]) - 1.0)
         spy_3m = (sp_aligned.iloc[-1] / sp_aligned.iloc[-min(63, len(sp_aligned) - 1)]) - 1.0
         spy_6m = (sp_aligned.iloc[-1] / sp_aligned.iloc[-min(126, len(sp_aligned) - 1)]) - 1.0
         spy_12m = (sp_aligned.iloc[-1] / sp_aligned.iloc[-min(252, len(sp_aligned) - 1)]) - 1.0
     else:
         bm_ew = ret_1d.mean(axis=1).fillna(0.0)
         bm_idx = (1.0 + bm_ew).cumprod()
+        spy_5d = float(bm_idx.iloc[-1] / bm_idx.iloc[-min(6, len(bm_idx) - 1)] - 1.0)
+        spy_20d = float(bm_idx.iloc[-1] / bm_idx.iloc[-min(21, len(bm_idx) - 1)] - 1.0)
         spy_3m = float(bm_idx.iloc[-1] / bm_idx.iloc[-min(63, len(bm_idx) - 1)] - 1.0)
         spy_6m = float(bm_idx.iloc[-1] / bm_idx.iloc[-min(126, len(bm_idx) - 1)] - 1.0)
         spy_12m = float(bm_idx.iloc[-1] / bm_idx.iloc[-min(252, len(bm_idx) - 1)] - 1.0)
@@ -130,6 +217,9 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
 
     qualifying.sort(key=lambda g: (0 if g["tier"] == "CORE_LEADING" else 1, -g["distance"], -g["days_in_quad"]))
 
+    high_df = live_universe.get("high") if isinstance(live_universe, dict) else None
+    low_df = live_universe.get("low") if isinstance(live_universe, dict) else None
+    cross_map = load_cross_engine_map()
     group_leaders_out = []
     overall_pool = {}
 
@@ -180,6 +270,12 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
             rs3_vs_bm = (float(ret_3m.get(sym, 0.0)) - spy_3m) * 100.0
             rs6_vs_bm = (float(ret_6m.get(sym, 0.0)) - spy_6m) * 100.0
             rs12_vs_bm = (float(ret_12m.get(sym, 0.0)) - spy_12m) * 100.0
+            r1 = round(float(ret_1d_now.get(sym, 0.0)), 2)
+            r5 = round(float(ret_5d.get(sym, 0.0)), 2)
+            rs5_bm = round(r5 - spy_5d * 100.0, 2)
+            rs20_bm = round(float(ret_20d.get(sym, 0.0)) - spy_20d * 100.0, 2)
+            fresh_score = 0.35 * r1 + 0.40 * rs5_bm + 0.25 * rs20_bm
+            fresh_tag = "🚀 Fresh Today" if r1 >= 2.0 else ("🔥 5D Surge" if rs5_bm >= 4.0 else "")
 
             rs_blend = 0.5 * (0.4 * rs3_vs_grp + 0.3 * rs6_vs_grp + 0.3 * rs12_vs_grp) + 0.5 * (0.4 * rs3_vs_bm + 0.3 * rs6_vs_bm + 0.3 * rs12_vs_bm)
             pct_hi = float(pct_from_hi.get(sym, -20.0))
@@ -199,12 +295,24 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
             if grp["top_warning"]:
                 notes.append(f"Group TopProb {grp['top_prob']}%")
 
+            ext_plan = compute_atr_extension_and_plan(
+                close[sym],
+                high_s=high_df[sym] if (isinstance(high_df, pd.DataFrame) and sym in high_df.columns) else None,
+                low_s=low_df[sym] if (isinstance(low_df, pd.DataFrame) and sym in low_df.columns) else None,
+                ma20_val=v20,
+                ma50_val=v50,
+            )
+            cm = cross_map.get(sym, {})
+            if grp.get("mtf_badge"):
+                notes.append(grp["mtf_badge"])
+
             raw_rows.append({
                 "group": grp["group"],
                 "group_tier": grp["tier"],
                 "group_quadrant": grp["quadrant"],
                 "group_x": grp["x"],
                 "group_y": grp["y"],
+                "group_mtf_badge": grp.get("mtf_badge", ""),
                 "ticker": sym,
                 "company": tinfo.get("name", sym),
                 "price": round(p_now, 2),
@@ -217,8 +325,18 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
                 "rs_3m_bm": round(rs3_vs_bm, 1),
                 "rs_6m_bm": round(rs6_vs_bm, 1),
                 "rs_12m_bm": round(rs12_vs_bm, 1),
+                "ret_1d_pct": r1,
+                "ret_5d_pct": r5,
+                "rs_5d_bm": rs5_bm,
+                "fresh_tag": fresh_tag,
                 "pct_from_52w_high": round(pct_hi, 1),
                 "ext_flag": ext_flag,
+                "atr14": ext_plan["atr14"],
+                "atr_ext_20": ext_plan["atr_ext_20"],
+                "ext_guard": ext_plan["ext_guard"],
+                "trade_plan": ext_plan["trade_plan"],
+                "confluence_badges": cm.get("badges", []),
+                "confluence_count": int(cm.get("confluence_count", 0)),
                 "ud_vol_ratio": round(float(ud_ratio.get(sym, 1.0)), 2),
                 "consistency_6m": round(float(cons_6m.get(sym, 50.0)), 1),
                 "market_cap_b": round(float(tinfo.get("market_cap", 0.0)) / 1e9, 2),
@@ -230,6 +348,7 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
                 "_f_hi": pct_hi,
                 "_f_acc": float(ud_ratio.get(sym, 1.0)),
                 "_f_cons": float(cons_6m.get(sym, 50.0)),
+                "_f_fresh": fresh_score,
                 "_vol_pen": vol_pen + (6.0 if ext_flag == "EXTENDED" else 0.0),
             })
 
@@ -244,16 +363,17 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
         r_hi = rdf["_f_hi"].rank(pct=True) * 100.0
         r_acc = rdf["_f_acc"].rank(pct=True) * 100.0
         r_cons = rdf["_f_cons"].rank(pct=True) * 100.0
+        r_fresh = rdf["_f_fresh"].rank(pct=True) * 100.0
 
-        raw_score = (
+        base_score = (
             sw["trend"] * r_trend
             + sw["expansion"] * r_exp
             + sw["rs"] * r_rs
             + sw["high52w"] * r_hi
             + sw["accum"] * r_acc
             + sw["consistency"] * r_cons
-            - rdf["_vol_pen"]
-        ).clip(5.0, 99.5)
+        )
+        raw_score = (0.78 * base_score + 0.22 * r_fresh - rdf["_vol_pen"]).clip(5.0, 99.5)
         rdf["leader_score"] = raw_score.round(1)
         rdf = rdf.sort_values(["leader_score", "rs_3m_bm"], ascending=[False, False]).reset_index(drop=True)
         rdf["rank_in_group"] = np.arange(1, len(rdf) + 1)
@@ -267,15 +387,29 @@ def extract_group_and_overall_leaders(live_universe, member_metrics, group_score
         })
 
         for rec in clean_recs:
+            rec.update(_classify_leader_triage(rec))
             t_sym = rec["ticker"]
             if t_sym not in overall_pool or rec["leader_score"] > overall_pool[t_sym]["leader_score"]:
                 overall_pool[t_sym] = rec
 
     top_20 = sorted(overall_pool.values(), key=lambda x: (-x["leader_score"], -x["rs_3m_bm"]))[:top_overall_n]
+    actionable = sorted([r for r in top_20 if r.get("triage_bucket") == "ACTIONABLE"], key=lambda x: -float(x.get("focus_score") or 0.0))
+    wait_pullback = sorted([r for r in top_20 if r.get("triage_bucket") == "WAIT_PULLBACK"], key=lambda x: -float(x.get("leader_score") or 0.0))
+    watch_only = sorted([r for r in top_20 if r.get("triage_bucket") == "WATCH_ONLY"], key=lambda x: -float(x.get("leader_score") or 0.0))
     return {
         "qualifying_groups": [{k: v for k, v in g.items() if k != "members"} for g in qualifying],
         "group_leaders": group_leaders_out,
         "top_20": top_20,
+        "focus_triage": {
+            "actionable": actionable,
+            "wait_pullback": wait_pullback,
+            "watch_only": watch_only,
+            "counts": {
+                "actionable": len(actionable),
+                "wait_pullback": len(wait_pullback),
+                "watch_only": len(watch_only),
+            },
+        },
     }
 
 

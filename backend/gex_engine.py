@@ -11,7 +11,7 @@ import time
 import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 
 warnings.filterwarnings('ignore')
 
@@ -46,7 +46,7 @@ except Exception:
 
 def calculate_gamma(S: float, K: float, T: float, r: float, sigma: float) -> float:
     """Standard Black-Scholes analytical gamma calculation."""
-    if T <= 0.0001 or sigma <= 0.0001 or S <= 0 or K <= 0:
+    if T <= 1e-5 or sigma <= 0.0001 or S <= 0 or K <= 0:
         return 0.0
     try:
         d1 = (math.log(S / K) + (r + 0.5 * (sigma ** 2)) * T) / (sigma * math.sqrt(T))
@@ -61,7 +61,7 @@ def calculate_vanna(S: float, K: float, T: float, r: float, sigma: float) -> flo
     Analytical formula: Vanna = -phi(d1) * d2 / sigma
     Measures dealer delta repositioning per 1% change in Implied Volatility.
     """
-    if T <= 0.0001 or sigma <= 0.0001 or S <= 0 or K <= 0:
+    if T <= 1e-5 or sigma <= 0.0001 or S <= 0 or K <= 0:
         return 0.0
     try:
         d1 = (math.log(S / K) + (r + 0.5 * (sigma ** 2)) * T) / (sigma * math.sqrt(T))
@@ -77,7 +77,7 @@ def calculate_charm(S: float, K: float, T: float, r: float, sigma: float) -> flo
     Second-order Greek: Charm (dDelta / dTime).
     Measures dealer delta decay over time (OpEx pinning flow).
     """
-    if T <= 0.0001 or sigma <= 0.0001 or S <= 0 or K <= 0:
+    if T <= 1e-5 or sigma <= 0.0001 or S <= 0 or K <= 0:
         return 0.0
     try:
         d1 = (math.log(S / K) + (r + 0.5 * (sigma ** 2)) * T) / (sigma * math.sqrt(T))
@@ -90,7 +90,7 @@ def calculate_charm(S: float, K: float, T: float, r: float, sigma: float) -> flo
 
 def calculate_delta(S: float, K: float, T: float, r: float, sigma: float, option_type: str = "call") -> float:
     """Standard Black-Scholes analytical Delta calculation."""
-    if T <= 0.0001 or sigma <= 0.0001 or S <= 0 or K <= 0:
+    if T <= 1e-5 or sigma <= 0.0001 or S <= 0 or K <= 0:
         return 1.0 if (option_type == "call" and S > K) else (-1.0 if (option_type == "put" and S < K) else 0.0)
     try:
         d1 = (math.log(S / K) + (r + 0.5 * (sigma ** 2)) * T) / (sigma * math.sqrt(T))
@@ -222,9 +222,9 @@ def _is_us_market_open_et():
 
 
 def _dynamic_gex_ttl() -> int:
-    """Use 25s cache TTL during live US RTH so Auto 30s / expiry switching stays fresh; 180s off-hours."""
+    """Use 15s cache TTL during live US RTH so 15s auto-streaming stays fresh; 180s off-hours."""
     is_open, _, _ = _is_us_market_open_et()
-    return 25 if is_open else 180
+    return 15 if is_open else 180
 
 
 def _format_rth_bars_payload(
@@ -312,7 +312,7 @@ def _fetch_intraday_5m_bars(ticker: str, spot_price: float) -> Dict[str, Any]:
     now_ts = time.time()
     is_open, now_et, is_post_open = _is_us_market_open_et()
     today_et = now_et.date()
-    bar_ttl = 20 if is_open else _INTRADAY_5M_CACHE_TTL
+    bar_ttl = 12 if is_open else _INTRADAY_5M_CACHE_TTL
 
     cached = _INTRADAY_5M_CACHE.get(sym_key)
     if cached and (now_ts - cached[1]) < bar_ttl:
@@ -322,7 +322,69 @@ def _fetch_intraday_5m_bars(ticker: str, spot_price: float) -> Dict[str, Any]:
 
     payload = None
     bars_source = "SYNTHETIC"
-    clients = _get_alpaca_gex_clients()
+
+    # Primary: Tradier Production 0s-delay consolidated 5m + developing 1m->5m live bars
+    if tradier_client is not None and tradier_client.is_configured():
+        try:
+            df_5m = tradier_client.get_timesales_bars(
+                sym_key, interval="5min", days_back=4, session_filter="open", priority="interactive"
+            )
+            tradier_rth = df_5m.copy() if (df_5m is not None and not df_5m.empty) else pd.DataFrame()
+            if is_post_open:
+                df_1m = tradier_client.get_timesales_bars(
+                    sym_key, interval="1min", days_back=2, session_filter="open", priority="interactive"
+                )
+                if df_1m is not None and not df_1m.empty:
+                    today_1m = df_1m[df_1m.index.date == today_et]
+                    if not today_1m.empty:
+                        buckets_5m: Dict[pd.Timestamp, Dict[str, float]] = {}
+                        for ts_1m, r_1m in today_1m.sort_index().iterrows():
+                            mins = ts_1m.hour * 60 + ts_1m.minute
+                            slot = (mins - 570) // 5
+                            if slot < 0 or slot >= 78:
+                                continue
+                            b_mins = 570 + slot * 5
+                            b_dt = datetime.datetime.combine(
+                                ts_1m.date(), datetime.time(b_mins // 60, b_mins % 60)
+                            )
+                            b_ts = pd.Timestamp(b_dt, tz=ts_1m.tz)
+                            op_v = float(r_1m["Open"])
+                            hi_v = float(r_1m["High"])
+                            lo_v = float(r_1m["Low"])
+                            cl_v = float(r_1m["Close"])
+                            vo_v = max(0.0, float(r_1m.get("Volume") or 0.0))
+                            if b_ts not in buckets_5m:
+                                buckets_5m[b_ts] = {
+                                    "Open": op_v, "High": hi_v, "Low": lo_v, "Close": cl_v, "Volume": vo_v
+                                }
+                            else:
+                                b_cur = buckets_5m[b_ts]
+                                b_cur["High"] = max(b_cur["High"], hi_v)
+                                b_cur["Low"] = min(b_cur["Low"], lo_v)
+                                b_cur["Close"] = cl_v
+                                b_cur["Volume"] += vo_v
+                        if buckets_5m:
+                            today_5m_live = pd.DataFrame.from_dict(buckets_5m, orient="index")
+                            today_5m_live.index = pd.DatetimeIndex(today_5m_live.index).tz_convert(today_1m.index.tz)
+                            if not tradier_rth.empty:
+                                prior_df = tradier_rth[tradier_rth.index.date != today_et]
+                                cols = ["Open", "High", "Low", "Close", "Volume"]
+                                tradier_rth = pd.concat([prior_df[cols], today_5m_live[cols]]).sort_index()
+                                tradier_rth = tradier_rth[~tradier_rth.index.duplicated(keep="last")]
+                            else:
+                                tradier_rth = today_5m_live.sort_index()
+            if not tradier_rth.empty:
+                cand = _format_rth_bars_payload(
+                    tradier_rth, spot_price, prefer_today_date=today_et if is_post_open else None
+                )
+                if cand and cand.get("bars"):
+                    payload = cand
+                    is_today_sess = (cand.get("session_date") == today_et.strftime("%Y-%m-%d"))
+                    bars_source = "TRADIER_5M_LIVE" if (is_open and is_today_sess) else "TRADIER_5M"
+        except Exception as _te:
+            print(f"Tradier 5m bars fallback for {sym_key}: {_te}")
+
+    clients = _get_alpaca_gex_clients() if payload is None else None
 
     def _norm_et_rth(df_in: pd.DataFrame) -> Optional[pd.DataFrame]:
         if df_in is None or df_in.empty:
@@ -1305,6 +1367,174 @@ def compute_spotgamma_trace(
             ),
         }
 
+    # Charm-Based Today's Session Close Projection (Now -> 16:00 ET)
+    charm_close_projection: Optional[Dict[str, Any]] = None
+    try:
+        is_open_chk, _, _ = _is_us_market_open_et()
+        last_bar_min = int(bars_list[-1]["min_idx"]) if bars_list else 180
+        last_bar_min = max(0, min(390, last_bar_min))
+        if (not is_open_chk) or last_bar_min >= 375:
+            is_post_close_replay = True
+            proj_start_min = 240  # 13:30 ET afternoon charm projection window
+            near_bars = [b for b in bars_list if int(b.get("min_idx", -1)) <= proj_start_min]
+            proj_start_spot = float(near_bars[-1]["c"]) if near_bars else float(spot_price)
+        else:
+            is_post_close_replay = False
+            proj_start_min = last_bar_min
+            proj_start_spot = float(spot_price)
+
+        rem_mins = max(15, 390 - proj_start_min)
+        rem_frac = rem_mins / 390.0
+        u_now_c = proj_start_min / 390.0
+        T_open_c = np.where(dte_all == 0, 0.35 / 365.25, T_all)
+        T_now_c = np.where(
+            dte_all <= 14,
+            np.maximum(0.03 / 365.25, T_open_c - u_now_c * (0.33 / 365.25)),
+            T_open_c,
+        )
+        T_cls_c = np.where(
+            dte_all <= 14,
+            np.maximum(0.015 / 365.25, T_open_c - 1.0 * (0.33 / 365.25)),
+            np.maximum(0.015 / 365.25, T_open_c - (rem_frac / 365.25)),
+        )
+        sig_c = np.clip(iv_all, 0.03, 3.0)
+        sign_c = np.where(is_call_all, 1.0, -1.0)
+        wt_c = wt_all * 100.0
+
+        def _delta_shs_at_T(t_vec: np.ndarray) -> float:
+            sq_t = sig_c * np.sqrt(np.maximum(t_vec, 1e-6))
+            d1_c = (np.log(max(proj_start_spot, 1e-6) / K_all) + (r + 0.5 * sig_c * sig_c) * t_vec) / np.maximum(sq_t, 1e-6)
+            cdf_c = _norm_cdf(d1_c)
+            delta_c = np.where(is_call_all, cdf_c, cdf_c - 1.0)
+            return float(np.sum(np.nan_to_num(sign_c * delta_c * wt_c, nan=0.0, posinf=0.0, neginf=0.0)))
+
+        delta_now_shs = _delta_shs_at_T(T_now_c)
+        delta_cls_shs = _delta_shs_at_T(T_cls_c)
+        charm_hedge_shares = -(delta_cls_shs - delta_now_shs)
+        charm_hedge_shares_k = round(charm_hedge_shares / 1e3, 1)
+        charm_hedge_flow_m = round((charm_hedge_shares * proj_start_spot) / 1e6, 2)
+
+        em_1d_c = float((expected_move or {}).get("move_1d") or (proj_start_spot * 0.012))
+        em_rem = max(proj_start_spot * 0.0025, em_1d_c * math.sqrt(max(rem_frac, 0.08)))
+
+        # Find strongest nearby Charm + Positive-Gamma Pin Magnet
+        cand_strikes = [
+            s for s in all_scope.get("strikes", [])
+            if abs(float(s["strike"]) - proj_start_spot) <= max(proj_start_spot * 0.05, 1.35 * em_1d_c)
+        ]
+        if cand_strikes:
+            best_pin_s = None
+            best_pin_sc = -1.0
+            for s in cand_strikes:
+                k_s = float(s["strike"])
+                dist_w = math.exp(-0.5 * ((k_s - proj_start_spot) / max(0.85 * em_rem, 0.5)) ** 2)
+                raw_p = (abs(float(s.get("net_cex", 0.0))) * 1.35 + max(0.0, float(s.get("net_gex", 0.0))) * 0.65 + abs(float(s.get("abs_gex", 0.0))) * 0.25) * dist_w
+                aligned = (
+                    abs(k_s - proj_start_spot) <= 0.25 * em_rem
+                    or (charm_hedge_flow_m > 0.2 and k_s >= proj_start_spot)
+                    or (charm_hedge_flow_m < -0.2 and k_s <= proj_start_spot)
+                )
+                if aligned:
+                    raw_p *= 1.30
+                if raw_p > best_pin_sc:
+                    best_pin_sc = raw_p
+                    best_pin_s = k_s
+            charm_pin_magnet = round(float(best_pin_s if best_pin_s is not None else proj_start_spot), 2)
+        else:
+            charm_pin_magnet = round(proj_start_spot, 2)
+
+        gamma_damp_ref_m = max(abs(current_spot_gex) / 1e6 * 2.5, 15.0)
+        flow_norm = max(-1.0, min(1.0, charm_hedge_flow_m / gamma_damp_ref_m))
+        drift_target = proj_start_spot + flow_norm * (0.42 * em_rem)
+        if current_spot_gex >= 0:
+            raw_proj = 0.58 * charm_pin_magnet + 0.42 * drift_target
+            cone_hw = em_rem * 0.48
+        else:
+            raw_proj = 0.32 * charm_pin_magnet + 0.68 * drift_target
+            cone_hw = em_rem * 0.72
+
+        projected_close = round(
+            max(proj_start_spot - 1.05 * em_rem, min(proj_start_spot + 1.05 * em_rem, raw_proj)),
+            2,
+        )
+        range_low = round(projected_close - cone_hw, 2)
+        range_high = round(projected_close + cone_hw, 2)
+        close_delta_usd = round(projected_close - proj_start_spot, 2)
+        close_delta_pct = round((close_delta_usd / max(proj_start_spot, 1e-6)) * 100.0, 2)
+
+        if abs(close_delta_pct) < 0.12:
+            c_bias = "CHARM PIN MAGNET ◎"
+            c_bias_col = "#c084fc"
+        elif close_delta_usd > 0:
+            c_bias = "CHARM BID DRIFT ↑"
+            c_bias_col = "#00E676"
+        else:
+            c_bias = "CHARM SUPPLY DRIFT ↓"
+            c_bias_col = "#f43f5e"
+
+        total_wt_sum = float(np.sum(wt_all)) if len(wt_all) else 1.0
+        front_wt_sum = float(np.sum(wt_all[dte_all <= 2])) if np.any(dte_all <= 2) else 0.0
+        front_share = front_wt_sum / max(total_wt_sum, 1.0)
+        raw_conf = (
+            48.0
+            + front_share * 32.0
+            + (12.0 if current_spot_gex >= 0 else -6.0)
+            + (8.0 if (charm_hedge_flow_m * close_delta_usd >= 0) else -4.0)
+        )
+        confidence_pct = int(round(max(35.0, min(92.0, raw_conf))))
+
+        step_mins = [int(proj_start_min)]
+        m_cursor = ((int(proj_start_min) // 15) + 1) * 15
+        while m_cursor < 390:
+            step_mins.append(int(m_cursor))
+            m_cursor += 15
+        if step_mins[-1] != 390:
+            step_mins.append(390)
+
+        charm_path = []
+        for m_val in step_mins:
+            p_f = (m_val - proj_start_min) / max(float(rem_mins), 1.0)
+            ease = 0.55 * p_f + 0.45 * (p_f ** 1.45)
+            mid_v = proj_start_spot + (projected_close - proj_start_spot) * ease
+            hw_v = cone_hw * math.sqrt(max(0.0, p_f))
+            charm_path.append({
+                "min_idx": int(m_val),
+                "t": f"{9 + (30 + int(m_val)) // 60:02d}:{(30 + int(m_val)) % 60:02d}",
+                "mid": round(mid_v, 2),
+                "hi": round(mid_v + hw_v, 2),
+                "lo": round(mid_v - hw_v, 2),
+            })
+
+        start_t_str = f"{9 + (30 + int(proj_start_min)) // 60:02d}:{(30 + int(proj_start_min)) % 60:02d} ET"
+        flow_verb = "buy" if charm_hedge_flow_m >= 0 else "sell"
+        charm_close_projection = {
+            "projected_close": projected_close,
+            "range_low": range_low,
+            "range_high": range_high,
+            "charm_pin_magnet": charm_pin_magnet,
+            "charm_hedge_flow_m": charm_hedge_flow_m,
+            "charm_hedge_shares_k": charm_hedge_shares_k,
+            "close_delta_usd": close_delta_usd,
+            "close_delta_pct": close_delta_pct,
+            "bias": c_bias,
+            "bias_color": c_bias_col,
+            "confidence_pct": confidence_pct,
+            "front_dte_share_pct": round(front_share * 100.0, 1),
+            "is_post_close_replay": is_post_close_replay,
+            "proj_start_min": int(proj_start_min),
+            "proj_start_t": start_t_str,
+            "proj_start_spot": round(proj_start_spot, 2),
+            "rem_mins": int(rem_mins),
+            "path": charm_path,
+            "narrative": (
+                f"{'Afternoon Replay (' + start_t_str + ')' if is_post_close_replay else 'From ' + start_t_str} → 16:00 ET: "
+                f"Time decay forces dealers to {flow_verb} {abs(charm_hedge_shares_k):,.1f}K shs (${abs(charm_hedge_flow_m):.1f}M); "
+                f"projects ${projected_close:.2f} ({close_delta_pct:+.2f}%) toward ${charm_pin_magnet:g} magnet."
+            ),
+        }
+    except Exception:
+        charm_close_projection = None
+
     # Air Pockets (Liquidity / Acceleration Voids) within spot +/- 8%
     air_pockets = []
     near_bands_idx = np.where((hm_prices >= spot_price * 0.92) & (hm_prices <= spot_price * 1.08))[0]
@@ -1442,6 +1672,7 @@ def compute_spotgamma_trace(
         "intraday_heatmap": intraday_heatmap,
         "hiro_series": hiro_series,
         "hiro_summary": hiro_summary,
+        "charm_close_projection": charm_close_projection,
         "air_pockets": air_pockets,
         "hedging_ruler": hedging_ruler,
         "trade_signals": trade_signals,
@@ -2168,7 +2399,7 @@ def compute_volland_analytics(
             primary_magnet=mag_k,
         ) if (build_full_hm and sc_contracts) else {}
 
-        vanna_1vol = round(sp_vex_m * vanna_dir, 2)
+        vanna_1vol = round(sp_vex_m, 2)
         d_1pct_up = round(-sp_gex_m, 2)
         shs_1pct_up = int(round((d_1pct_up * 1e6) / spot_price)) if spot_price > 0 else 0
 
@@ -2273,8 +2504,8 @@ def compute_volland_analytics(
         "dealer_action_1pct_up_m": round(-spot_gex_raw, 2),
         "dealer_action_1pct_down_m": round(spot_gex_raw, 2),
         "net_charm_daily_m": round(spot_cex_raw, 2),
-        "vanna_1vol_m": round(spot_vex_raw * vanna_dir, 2),
-        "net_vanna_charm_drift_m": round(spot_cex_raw + 0.5 * spot_vex_raw * vanna_dir, 2),
+        "vanna_1vol_m": round(spot_vex_raw, 2),
+        "net_vanna_charm_drift_m": round(spot_cex_raw + 0.5 * spot_vex_raw, 2),
         "strike_map": legacy_strike_map,
         "strike_signals": strike_signals,
         "intraday_flow_schedule": legacy_clock,
@@ -3096,6 +3327,7 @@ def compute_live_option_flow(
     r: float = 0.045,
     latest_stock_vol: float = 0.0,
     total_net_gex: float = 0.0,
+    prev_close: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Live All-Expiry Call/Put Volume Flow, Buying/Selling Acceleration Engine, & Move Impact Attribution.
@@ -4011,8 +4243,16 @@ def compute_live_option_flow(
     # 4-Factor Live Stock-Move vs Options-Flow Impact Attribution (YES / PARTIAL / NO)
     bars_rth = (intraday_bars or {}).get("bars", [])
     session_open = float(bars_rth[0].get("o") or spot_price) if bars_rth else float(spot_price)
-    stock_move_pts = round(float(spot_price) - session_open, 2)
-    stock_move_pct = round(((float(spot_price) - session_open) / session_open) * 100.0, 2) if session_open > 0 else 0.0
+    intraday_move_pts = round(float(spot_price) - session_open, 2)
+    intraday_move_pct = round(((float(spot_price) - session_open) / session_open) * 100.0, 2) if session_open > 0 else 0.0
+    if float(prev_close or 0.0) > 0:
+        stock_move_pts = round(float(spot_price) - float(prev_close), 2)
+        stock_move_pct = round(((float(spot_price) - float(prev_close)) / float(prev_close)) * 100.0, 2)
+        overnight_gap_pct = round(((session_open - float(prev_close)) / float(prev_close)) * 100.0, 2) if session_open > 0 else 0.0
+    else:
+        stock_move_pts = intraday_move_pts
+        stock_move_pct = intraday_move_pct
+        overnight_gap_pct = 0.0
     stock_move_dir = "UP" if stock_move_pct >= 0.15 else ("DOWN" if stock_move_pct <= -0.15 else "FLAT")
 
     bars_vol_sum = sum(float(b.get("v") or 0.0) for b in bars_rth)
@@ -4156,10 +4396,17 @@ def compute_live_option_flow(
         verdict_badge = "❌ NO · CASH EQUITY DRIVEN"
         verdict_color = "#94a3b8"
         short_answer = "NO"
-        explanation = (
-            f"Cash equity flow dominates today's {stock_move_pct:+.2f}% move: live option Δ represents only "
-            f"{gross_opt_vs_stock_pct:.1f}% of stock volume (5m ρ={flow_price_corr:+.2f})."
-        )
+        if gross_opt_vs_stock_pct >= 35.0:
+            explanation = (
+                f"Cash equity flow dominates today's {stock_move_pct:+.2f}% move: despite active option turnover "
+                f"({gross_opt_vs_stock_pct:.1f}% opt Δ vs stock vol), 5m flow↔price alignment is weak "
+                f"(ρ={flow_price_corr:+.2f}, {bar_agreement_pct:.0f}% match)."
+            )
+        else:
+            explanation = (
+                f"Cash equity flow dominates today's {stock_move_pct:+.2f}% move: live option Δ represents only "
+                f"{gross_opt_vs_stock_pct:.1f}% of stock volume (5m ρ={flow_price_corr:+.2f})."
+            )
 
     move_impact = {
         "is_impacted": is_impacted,
@@ -4170,6 +4417,10 @@ def compute_live_option_flow(
         "short_answer": short_answer,
         "stock_move_pct": stock_move_pct,
         "stock_move_pts": stock_move_pts,
+        "intraday_move_pct": intraday_move_pct,
+        "intraday_move_pts": intraday_move_pts,
+        "overnight_gap_pct": overnight_gap_pct,
+        "prev_close": round(float(prev_close), 2) if float(prev_close or 0.0) > 0 else None,
         "stock_move_dir": stock_move_dir,
         "direction_status": direction_status,
         "gross_opt_vs_stock_pct": gross_opt_vs_stock_pct,
@@ -4321,6 +4572,322 @@ def _classify_net_pressure(
     }
 
 
+def _compute_session_progression(
+    spot_price: float,
+    session_open: float,
+    rth_bars: List[Dict[str, Any]],
+    live_flow_series: Optional[List[Dict[str, Any]]],
+    live_flow_net_usd: float,
+    is_market_open: bool,
+    now_et: datetime.datetime,
+    elapsed_mins: float,
+    dt_elapsed_yr: float,
+    t0_arr: Optional[np.ndarray],
+    t1_arr: Optional[np.ndarray],
+    sig0_arr: Optional[np.ndarray],
+    sig1_arr: Optional[np.ndarray],
+    d000: Optional[np.ndarray],
+    g000: Optional[np.ndarray],
+    eval_fn: Any,
+    fallback_net_gex_usd: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Build 5-minute intraday progression (09:30 ET Open -> Live) tracking whether
+    dealer pressure is Building / Fading / Reversing and whether Gamma Trend is
+    Strengthening / Weakening across session phases.
+    """
+    now_min_et = max(0, min(390, (now_et.hour * 60 + now_et.minute) - 570)) if is_market_open else 390
+    live_flow_m = float(live_flow_net_usd or 0.0) / 1e6
+
+    bars_in = list(rth_bars or [])
+    if len(bars_in) > 85:
+        bars_in = bars_in[-85:]
+    if not bars_in:
+        bars_in = [{
+            "t": now_et.strftime("%H:%M"),
+            "min_idx": int(now_min_et),
+            "o": round(float(session_open or spot_price), 2),
+            "h": round(float(spot_price), 2),
+            "l": round(float(spot_price), 2),
+            "c": round(float(spot_price), 2),
+            "vwap": round(float(spot_price), 2),
+        }]
+
+    # Map cumulative option flow ($M) cleanly by bar min_idx
+    flow_pts = sorted(
+        [(int(p.get("min_idx", 0)), float(p.get("cum_flow_m", 0.0))) for p in (live_flow_series or []) if isinstance(p, dict)],
+        key=lambda x: x[0],
+    )
+    has_flow_series = bool(flow_pts)
+    last_bar_min = int(bars_in[-1].get("min_idx", now_min_et))
+
+    def _cum_flow_at(m_idx: int, frac_progress: float) -> float:
+        if not has_flow_series:
+            return live_flow_m * frac_progress
+        val = 0.0
+        for fm, fv in flow_pts:
+            if fm <= m_idx:
+                val = fv
+            else:
+                break
+        if m_idx >= last_bar_min and abs(val - live_flow_m) > 0.05:
+            return live_flow_m
+        return val
+
+    series: List[Dict[str, Any]] = []
+    has_arrays = (
+        eval_fn is not None
+        and t0_arr is not None and t1_arr is not None
+        and sig0_arr is not None and sig1_arr is not None
+        and d000 is not None and g000 is not None
+        and len(t0_arr) > 0
+    )
+
+    if has_arrays:
+        d0_sum = float(np.sum(np.nan_to_num(d000, nan=0.0, posinf=0.0, neginf=0.0)))
+        g0_m = round(float(np.sum(np.nan_to_num(g000, nan=0.0, posinf=0.0, neginf=0.0))) / 1e6, 2)
+    else:
+        d0_sum = 0.0
+        g0_m = round(float(fallback_net_gex_usd or 0.0) / 1e6, 2)
+
+    spot_span = float(spot_price) - float(session_open or spot_price)
+    span_thresh = max(0.02, float(session_open or 100.0) * 0.0005)
+    prev_press_m = 0.0
+
+    for idx, b in enumerate(bars_in):
+        is_last = (idx == len(bars_in) - 1)
+        m_idx = int(b.get("min_idx", idx * 5))
+        bar_c = float(spot_price) if (is_last and spot_price > 0) else float(b.get("c") or spot_price)
+        bar_vwap = float(b.get("vwap") or bar_c)
+        frac_t = min(1.0, max(0.0, float(m_idx) / max(elapsed_mins, 5.0)))
+        if has_arrays:
+            if is_last:
+                t_i = t1_arr
+                sig_i = sig1_arr
+            else:
+                t_i = t0_arr - frac_t * dt_elapsed_yr
+                if abs(spot_span) > span_thresh:
+                    mv_f = max(-1.5, min(1.5, (bar_c - float(session_open)) / spot_span))
+                else:
+                    mv_f = frac_t
+                iv_w = max(-0.5, min(1.5, 0.65 * mv_f + 0.35 * frac_t))
+                sig_i = np.clip(sig0_arr + iv_w * (sig1_arr - sig0_arr), 0.03, 3.5)
+            d_i, g_i = eval_fn(bar_c, t_i, sig_i)
+            d_i_sum = float(np.sum(np.nan_to_num(d_i, nan=0.0, posinf=0.0, neginf=0.0)))
+            g_i_sum = float(np.sum(np.nan_to_num(g_i, nan=0.0, posinf=0.0, neginf=0.0)))
+            greek_press_m = round((-(d_i_sum - d0_sum) * bar_c) / 1e6, 2)
+            net_gex_m = round(g_i_sum / 1e6, 2)
+        else:
+            greek_press_m = 0.0
+            net_gex_m = g0_m
+
+        flow_press_m = round(_cum_flow_at(m_idx, frac_t), 2)
+        net_press_m = round(greek_press_m + flow_press_m, 2)
+        bar_press_delta_m = round(net_press_m if idx == 0 else (net_press_m - prev_press_m), 2)
+        prev_press_m = net_press_m
+
+        series.append({
+            "t": str(b.get("t") or f"{9 + (30 + m_idx) // 60:02d}:{(30 + m_idx) % 60:02d}"),
+            "min_idx": m_idx,
+            "spot": round(bar_c, 2),
+            "vwap": round(bar_vwap, 2),
+            "net_pressure_m": net_press_m,
+            "greek_pressure_m": greek_press_m,
+            "flow_pressure_m": flow_press_m,
+            "bar_pressure_delta_m": bar_press_delta_m,
+            "net_gex_m": net_gex_m,
+            "gex_vs_open_m": round(net_gex_m - g0_m, 2),
+        })
+
+    # --- Pressure Momentum Classification (Building / Fading / Reversing) ---
+    curr_pt = series[-1]
+    curr_press_m = float(curr_pt["net_pressure_m"])
+    peak_pos_pt = max(series, key=lambda x: x["net_pressure_m"])
+    peak_neg_pt = min(series, key=lambda x: x["net_pressure_m"])
+    peak_abs_pt = max(series, key=lambda x: abs(x["net_pressure_m"]))
+    peak_abs_m = abs(float(peak_abs_pt["net_pressure_m"]))
+    dom_peak_pt = peak_pos_pt if curr_press_m >= 0 else peak_neg_pt
+    dom_peak_m = float(dom_peak_pt["net_pressure_m"])
+
+    back_30_idx = max(0, len(series) - 7)
+    last_30m_press_delta_m = round(curr_press_m - float(series[back_30_idx]["net_pressure_m"]), 2)
+    noise_floor_m = max(0.25, peak_abs_m * 0.08)
+    retention_pct = round(min(100.0, (abs(curr_press_m) / max(abs(dom_peak_m), 0.01)) * 100.0), 1) if abs(dom_peak_m) > 0.01 else 100.0
+
+    if abs(curr_press_m) < noise_floor_m and abs(last_30m_press_delta_m) < noise_floor_m:
+        press_state = "BALANCED"
+        press_badge = "⚖️ PRESSURE BALANCED"
+        press_color = "#94a3b8"
+        press_action = "Two-way hedging flows remain near neutral since 09:30 ET."
+    elif (float(peak_abs_pt["net_pressure_m"]) * curr_press_m < 0) and peak_abs_m >= (2.0 * noise_floor_m):
+        press_state = "REVERSING"
+        press_badge = "🔄 PRESSURE REVERSING"
+        press_color = "#c084fc"
+        press_action = f"Flipped from {float(peak_abs_pt['net_pressure_m']):+.1f}M peak @ {peak_abs_pt['t']} to {curr_press_m:+.1f}M live."
+    elif curr_press_m > 0:
+        if retention_pct >= 80.0 and last_30m_press_delta_m >= -0.05 * max(abs(curr_press_m), 0.5):
+            press_state = "BUILDING_BUYING"
+            press_badge = "🔥 BUYING PRESSURE BUILDING"
+            press_color = "#00E676"
+            press_action = f"Retaining {retention_pct:.0f}% of open highs with +{abs(last_30m_press_delta_m):.1f}M over last 30m."
+        else:
+            press_state = "FADING_BUYING"
+            press_badge = "📉 BUYING PRESSURE FADING"
+            press_color = "#fbbf24"
+            press_action = f"Pulled back from +{peak_pos_pt['net_pressure_m']:.1f}M peak @ {peak_pos_pt['t']} ({retention_pct:.0f}% retained)."
+    else:
+        if retention_pct >= 80.0 and last_30m_press_delta_m <= 0.05 * max(abs(curr_press_m), 0.5):
+            press_state = "BUILDING_SELLING"
+            press_badge = "🔻 SELLING PRESSURE BUILDING"
+            press_color = "#f43f5e"
+            press_action = f"Accelerating downside pressure ({retention_pct:.0f}% near lows, 30m Δ {last_30m_press_delta_m:+.1f}M)."
+        else:
+            press_state = "FADING_SELLING"
+            press_badge = "🛡️ SELLING PRESSURE FADING"
+            press_color = "#38bdf8"
+            press_action = f"Selling intensity easing off {peak_neg_pt['net_pressure_m']:+.1f}M trough @ {peak_neg_pt['t']}."
+
+    # --- Gamma Trend Strength / Weakness Classification ---
+    gex_open_m = float(series[0]["net_gex_m"])
+    gex_now_m = float(curr_pt["net_gex_m"])
+    gex_change_open_m = round(gex_now_m - gex_open_m, 2)
+    gex_change_open_pct = round((gex_change_open_m / max(abs(gex_open_m), 0.1)) * 100.0, 1)
+    gex_30m_delta_m = round(gex_now_m - float(series[back_30_idx]["net_gex_m"]), 2)
+    gex_high_m = round(max(float(p["net_gex_m"]) for p in series), 2)
+    gex_low_m = round(min(float(p["net_gex_m"]) for p in series), 2)
+
+    zero_flips: List[Tuple[int, str]] = []
+    for i in range(1, len(series)):
+        g_prev = float(series[i - 1]["net_gex_m"])
+        g_curr = float(series[i]["net_gex_m"])
+        if (g_prev < 0.0 and g_curr >= 0.0) or (g_prev > 0.0 and g_curr <= 0.0):
+            zero_flips.append((int(series[i]["min_idx"]), str(series[i]["t"])))
+
+    recent_flip = bool(zero_flips and (int(curr_pt["min_idx"]) - zero_flips[-1][0]) <= 60)
+    raw_score = 50.0 + (22.0 if gex_now_m >= 0 else -22.0)
+    raw_score += max(-18.0, min(18.0, gex_change_open_pct * 0.45))
+    raw_score += max(-10.0, min(10.0, (gex_30m_delta_m / max(abs(gex_open_m), 1.0)) * 40.0))
+    gamma_strength_score = int(round(max(0.0, min(100.0, raw_score))))
+
+    ref_gex = max(abs(gex_open_m), 1.0)
+    if recent_flip:
+        gamma_state = "ZERO_FLIPPED"
+        gamma_badge = "⚡ ZERO-GAMMA FLIPPED"
+        gamma_color = "#c084fc"
+        gamma_note = f"Net GEX crossed zero @ {zero_flips[-1][1]} ET — hedging regime inflected intraday."
+    elif gex_now_m >= 0:
+        if gex_change_open_m >= -0.02 * ref_gex and gex_30m_delta_m >= -0.02 * ref_gex:
+            gamma_state = "STRENGTHENING"
+            gamma_badge = "💪 GAMMA STRENGTHENING"
+            gamma_color = "#00E676"
+            gamma_note = f"Positive gamma shield growing ({gex_open_m:+.1f}M → {gex_now_m:+.1f}M), damping swings."
+        else:
+            gamma_state = "WEAKENING"
+            gamma_badge = "⚠️ GAMMA WEAKENING"
+            gamma_color = "#fbbf24"
+            gamma_note = f"Positive gamma cushion eroding since open ({gex_change_open_m:+.1f}M); watch volatility expansion."
+    else:
+        if gex_30m_delta_m > 0 and gex_now_m > gex_low_m:
+            gamma_state = "SHORT_GAMMA_RECOVERING"
+            gamma_badge = "🌤️ SHORT GAMMA RECOVERING"
+            gamma_color = "#38bdf8"
+            gamma_note = f"Negative gamma stabilizing off {gex_low_m:+.1f}M trough (+{gex_30m_delta_m:.1f}M last 30m)."
+        else:
+            gamma_state = "SHORT_GAMMA_DEEPENING"
+            gamma_badge = "🌪️ SHORT GAMMA DEEPENING"
+            gamma_color = "#f43f5e"
+            gamma_note = f"Dealers moving deeper short gamma ({gex_open_m:+.1f}M → {gex_now_m:+.1f}M), fueling range expansion."
+
+    # --- 4-Phase Session Breakdown (09:30→10:30, 10:30→12:00, 12:00→14:00, 14:00→16:00) ---
+    phase_defs = [
+        ("OPEN", "Open Drive", "09:30–10:30", 0, 60),
+        ("MORNING", "Morning Trend", "10:30–12:00", 60, 150),
+        ("MIDDAY", "Midday Auction", "12:00–14:00", 150, 270),
+        ("POWER_HR", "Power Hour", "14:00–16:00", 270, 395),
+    ]
+    phases: List[Dict[str, Any]] = []
+    for p_id, p_name, p_win, p_start, p_end in phase_defs:
+        win_pts = [pt for pt in series if p_start <= int(pt["min_idx"]) < p_end]
+        if not win_pts:
+            phases.append({
+                "id": p_id,
+                "name": p_name,
+                "window": p_win,
+                "status": "UPCOMING",
+                "pressure_delta_m": 0.0,
+                "gex_delta_m": 0.0,
+                "tag": "UPCOMING",
+                "color": "#64748b",
+            })
+            continue
+        is_live_phase = bool(is_market_open and p_start <= now_min_et < p_end)
+        p_status = "LIVE" if is_live_phase else "DONE"
+        before_pts = [pt for pt in series if int(pt["min_idx"]) < p_start]
+        base_press = float(before_pts[-1]["net_pressure_m"]) if before_pts else 0.0
+        base_gex = float(before_pts[-1]["net_gex_m"]) if before_pts else float(win_pts[0]["net_gex_m"])
+        p_delta = round(float(win_pts[-1]["net_pressure_m"]) - base_press, 2)
+        g_delta = round(float(win_pts[-1]["net_gex_m"]) - base_gex, 2)
+        if abs(p_delta) < noise_floor_m * 0.7:
+            p_tag, p_col = "FLAT", "#94a3b8"
+        elif (base_press * p_delta) < 0 and abs(base_press) >= noise_floor_m:
+            p_tag, p_col = "FADING", "#fbbf24"
+        elif p_delta > 0:
+            p_tag, p_col = "BUILDING+", "#00E676"
+        else:
+            p_tag, p_col = "BUILDING-", "#f43f5e"
+        phases.append({
+            "id": p_id,
+            "name": p_name,
+            "window": p_win,
+            "status": p_status,
+            "pressure_delta_m": p_delta,
+            "gex_delta_m": g_delta,
+            "tag": p_tag,
+            "color": p_col,
+        })
+
+    return {
+        "session_open": round(float(session_open or spot_price), 2),
+        "spot_now": round(float(spot_price), 2),
+        "bars_count": len(series),
+        "pressure_state": press_state,
+        "pressure_badge": press_badge,
+        "pressure_color": press_color,
+        "pressure_action": press_action,
+        "curr_pressure_m": curr_press_m,
+        "peak_pressure_m": round(float(dom_peak_m), 2),
+        "peak_pressure_time": str(dom_peak_pt["t"]),
+        "last_30m_press_delta_m": last_30m_press_delta_m,
+        "retention_pct": retention_pct,
+        "gamma_trend_state": gamma_state,
+        "gamma_trend_badge": gamma_badge,
+        "gamma_trend_color": gamma_color,
+        "gamma_trend_note": gamma_note,
+        "gamma_strength_score": gamma_strength_score,
+        "gex_open_m": gex_open_m,
+        "gex_now_m": gex_now_m,
+        "gex_change_open_m": gex_change_open_m,
+        "gex_change_open_pct": gex_change_open_pct,
+        "gex_30m_delta_m": gex_30m_delta_m,
+        "gex_high_m": gex_high_m,
+        "gex_low_m": gex_low_m,
+        "zero_flip_count": len(zero_flips),
+        "last_zero_flip_time": zero_flips[-1][1] if zero_flips else None,
+        "summary_headline": f"{press_badge} ({curr_press_m:+.1f}M since 09:30 open) · {gamma_badge} (Strength {gamma_strength_score}/100).",
+        "phases": phases,
+        "series": series,
+    }
+
+
+def _effective_expiry_T(dte: int, is_market_open: bool, now_et: datetime.datetime) -> float:
+    """Unified intraday time-to-expiry (in years) shared by main GEX loop and 3rd-order Greeks."""
+    et_mins = now_et.hour * 60 + now_et.minute
+    mins_to_close = max(45.0, 960.0 - float(et_mins)) if is_market_open else (390.0 if et_mins < 570 else 60.0)
+    if dte <= 0:
+        return max(45.0, mins_to_close) / (24.0 * 60.0 * 365.25)
+    return (float(dte) + (mins_to_close / (24.0 * 60.0))) / 365.25
+
+
 def compute_third_order_greeks(
     ticker: str,
     spot_price: float,
@@ -4333,6 +4900,9 @@ def compute_third_order_greeks(
     total_net_gex: float,
     r: float = 0.045,
     live_flow_net_usd: float = 0.0,
+    live_flow_series: Optional[List[Dict[str, Any]]] = None,
+    fallback_live_d_iv_pts: Optional[float] = None,
+    prev_close: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Compute chain-wide analytical Speed (dGamma/dSpot), Color (dGamma/dt), and Zomma (dGamma/dSigma)
@@ -4347,6 +4917,16 @@ def compute_third_order_greeks(
     rth_bars = (intraday_bars or {}).get("bars", []) or []
     session_open = float(rth_bars[0].get("o") or spot_price) if rth_bars else float(spot_price)
     spot_move_pct = round(((float(spot_price) - session_open) / session_open) * 100.0, 2) if session_open > 0 else 0.0
+    day_change_pct = (
+        round(((float(spot_price) - float(prev_close)) / float(prev_close)) * 100.0, 2)
+        if float(prev_close or 0.0) > 0
+        else spot_move_pct
+    )
+    overnight_gap_pct = (
+        round(((session_open - float(prev_close)) / float(prev_close)) * 100.0, 2)
+        if (float(prev_close or 0.0) > 0 and session_open > 0)
+        else 0.0
+    )
 
     et_mins = now_et.hour * 60 + now_et.minute
     elapsed_mins = max(15.0, min(390.0, float(et_mins) - 570.0)) if is_market_open else 390.0
@@ -4356,6 +4936,7 @@ def compute_third_order_greeks(
     if not all_contracts or spot_price <= 0:
         return {
             "methodology": "EXACT_SHAPLEY_BS_3RD_ORDER",
+            "share_methodology": "STRIKE_L1_REDISTRIBUTION",
             "net_gex_open": 0.0,
             "net_gex_now": 0.0,
             "conservation_err_usd": 0.0,
@@ -4383,8 +4964,13 @@ def compute_third_order_greeks(
             "live_speed_impact": 0.0,
             "live_color_impact": 0.0,
             "live_zomma_impact": 0.0,
+            "l1_speed_impact": 0.0,
+            "l1_color_impact": 0.0,
+            "l1_zomma_impact": 0.0,
             "net_gamma_shift_today": 0.0,
             "spot_move_pct": spot_move_pct,
+            "day_change_pct": day_change_pct,
+            "overnight_gap_pct": overnight_gap_pct,
             "elapsed_day_frac": elapsed_day_frac,
             "d_iv_pts": 0.0,
             "iv_change_source": "UNAVAILABLE",
@@ -4415,6 +5001,25 @@ def compute_third_order_greeks(
                 "zomma_share_pct": 33.3,
             },
             "net_pressure": _classify_net_pressure(0.0, 0.0, 0.0, float(live_flow_net_usd or 0.0)),
+            "session_progression": _compute_session_progression(
+                spot_price=spot_price,
+                session_open=session_open,
+                rth_bars=rth_bars,
+                live_flow_series=live_flow_series,
+                live_flow_net_usd=live_flow_net_usd,
+                is_market_open=is_market_open,
+                now_et=now_et,
+                elapsed_mins=elapsed_mins,
+                dt_elapsed_yr=elapsed_mins / (24.0 * 60.0 * 365.25),
+                t0_arr=None,
+                t1_arr=None,
+                sig0_arr=None,
+                sig1_arr=None,
+                d000=None,
+                g000=None,
+                eval_fn=None,
+                fallback_net_gex_usd=float(total_net_gex or 0.0),
+            ),
             "strike_profile": [],
         }
 
@@ -4426,6 +5031,7 @@ def compute_third_order_greeks(
     front_2dte_abs_gex = 0.0
     strike_buckets: Dict[float, Dict[str, float]] = {}
     iv_diffs: List[float] = []
+    iv_diffs_short: List[float] = []
     k_list: List[float] = []
     t1_list: List[float] = []
     iv1_list: List[float] = []
@@ -4447,10 +5053,9 @@ def compute_third_order_greeks(
         side = c.get("type") or "call"
         sgn = 1.0 if side == "call" else -1.0
 
-        if dte <= 0:
-            t_eff = max(45.0, mins_to_close) / (24.0 * 60.0 * 365.25)
-        else:
-            t_eff = (dte + (mins_to_close / (24.0 * 60.0))) / 365.25
+        t_eff = float(c.get("T") or 0.0)
+        if t_eff <= 1e-6:
+            t_eff = _effective_expiry_T(dte, is_market_open, now_et)
 
         gm, sp, co, zo = _bs_third_order_tuple(spot_price, k, t_eff, r, iv)
         # Dollar GEX(S) = sgn * w * 100 * (Gamma(S) * S^2) * 0.01
@@ -4460,7 +5065,12 @@ def compute_third_order_greeks(
         gex_k = scale * gm
         # Product-rule Dollar GEX Speed: d(Gamma * S^2)/dS * (0.01 * S)
         s_1p = sgn * w * 100.0 * 0.01 * ((spot_price * spot_price * sp) + (2.0 * spot_price * gm)) * (0.01 * spot_price)
-        c_1d = scale * co * dt_1d
+        if dte <= 1:
+            t_end = max(1e-5, t_eff - dt_1d)
+            gm_end = _bs_third_order_tuple(spot_price, k, t_end, r, iv)[0]
+            c_1d = scale * (gm_end - gm)
+        else:
+            c_1d = scale * co * dt_1d
         z_1v = scale * zo * 0.01
 
         if not (math.isfinite(s_1p) and math.isfinite(c_1d) and math.isfinite(z_1v) and math.isfinite(gex_k)):
@@ -4498,10 +5108,21 @@ def compute_third_order_greeks(
             iv_open = _bs_implied_vol(d_open, session_open, k, t_open, r, side, init_iv=iv)
             if iv_open is not None and abs(iv - iv_open) < 0.25:
                 iv_diffs.append((iv - iv_open) * 100.0)
+        elif 0 <= dte < 2 and abs(k - spot_price) / spot_price <= 0.025 and vol_c >= 25 and d_open > 0.20:
+            t_open = t_eff + (elapsed_mins / (24.0 * 60.0 * 365.25))
+            iv_open = _bs_implied_vol(d_open, session_open, k, t_open, r, side, init_iv=iv)
+            if iv_open is not None and abs(iv - iv_open) < 0.25:
+                iv_diffs_short.append((iv - iv_open) * 100.0)
 
     if len(iv_diffs) >= 3:
         d_iv_pts = round(float(np.median(iv_diffs)), 2)
         iv_change_source = "LIVE_ATM_OPTIONS"
+    elif fallback_live_d_iv_pts is not None:
+        d_iv_pts = round(float(fallback_live_d_iv_pts), 2)
+        iv_change_source = "LIVE_ATM_OPTIONS_CHAIN"
+    elif len(iv_diffs_short) >= 3:
+        d_iv_pts = round(float(np.median(iv_diffs_short)), 2)
+        iv_change_source = "LIVE_FRONT_OPTIONS"
     else:
         atm_iv_pct = float((expected_move or {}).get("atm_iv_pct") or 22.0)
         # Fixed sign: negative spot_vol_corr (-0.65) * negative spot_move (-2%) -> +IV spike
@@ -4519,6 +5140,7 @@ def compute_third_order_greeks(
     net_gex_now = 0.0
     conservation_err_usd = 0.0
     strike_net_press: Dict[float, float] = {}
+    session_progression: Optional[Dict[str, Any]] = None
     if k_list:
         k_arr = np.asarray(k_list, dtype=np.float64)
         t1_arr = np.asarray(t1_list, dtype=np.float64)
@@ -4549,12 +5171,13 @@ def compute_third_order_greeks(
         d100, g100 = _dealer_delta_and_gex_vec(spot_price, t0_arr, sig0_arr)
         d110, g110 = _dealer_delta_and_gex_vec(spot_price, t1_arr, sig0_arr)
         d111, g111 = _dealer_delta_and_gex_vec(spot_price, t1_arr, sig1_arr)
-        _, g001 = _dealer_delta_and_gex_vec(session_open, t0_arr, sig1_arr)
-        _, g011 = _dealer_delta_and_gex_vec(session_open, t1_arr, sig1_arr)
+        d001, g001 = _dealer_delta_and_gex_vec(session_open, t0_arr, sig1_arr)
+        d011, g011 = _dealer_delta_and_gex_vec(session_open, t1_arr, sig1_arr)
 
-        spot_arr = np.nan_to_num(-(d100 - d000) * spot_price, nan=0.0, posinf=0.0, neginf=0.0)
-        time_arr = np.nan_to_num(-(d110 - d100) * spot_price, nan=0.0, posinf=0.0, neginf=0.0)
-        vol_arr = np.nan_to_num(-(d111 - d110) * spot_price, nan=0.0, posinf=0.0, neginf=0.0)
+        # Symmetric 2-path Shapley decomposition for Dealer Delta Hedge Pressure (exact conservation == -(d111 - d000) * spot_price)
+        spot_arr = np.nan_to_num(-0.5 * ((d100 - d000) + (d111 - d011)) * spot_price, nan=0.0, posinf=0.0, neginf=0.0)
+        time_arr = np.nan_to_num(-0.5 * ((d110 - d100) + (d011 - d001)) * spot_price, nan=0.0, posinf=0.0, neginf=0.0)
+        vol_arr = np.nan_to_num(-0.5 * ((d111 - d110) + (d001 - d000)) * spot_price, nan=0.0, posinf=0.0, neginf=0.0)
         net_arr = spot_arr + time_arr + vol_arr
 
         spot_pressure_usd = float(np.sum(spot_arr))
@@ -4581,6 +5204,47 @@ def compute_third_order_greeks(
                 bk["live_color"] += gc
                 bk["live_zomma"] += gz
 
+        session_progression = _compute_session_progression(
+            spot_price=spot_price,
+            session_open=session_open,
+            rth_bars=rth_bars,
+            live_flow_series=live_flow_series,
+            live_flow_net_usd=live_flow_net_usd,
+            is_market_open=is_market_open,
+            now_et=now_et,
+            elapsed_mins=elapsed_mins,
+            dt_elapsed_yr=dt_elapsed_yr,
+            t0_arr=t0_arr,
+            t1_arr=t1_arr,
+            sig0_arr=sig0_arr,
+            sig1_arr=sig1_arr,
+            d000=d000,
+            g000=g000,
+            eval_fn=_dealer_delta_and_gex_vec,
+            fallback_net_gex_usd=float(total_net_gex or 0.0),
+        )
+
+    if session_progression is None:
+        session_progression = _compute_session_progression(
+            spot_price=spot_price,
+            session_open=session_open,
+            rth_bars=rth_bars,
+            live_flow_series=live_flow_series,
+            live_flow_net_usd=live_flow_net_usd,
+            is_market_open=is_market_open,
+            now_et=now_et,
+            elapsed_mins=elapsed_mins,
+            dt_elapsed_yr=elapsed_mins / (24.0 * 60.0 * 365.25),
+            t0_arr=None,
+            t1_arr=None,
+            sig0_arr=None,
+            sig1_arr=None,
+            d000=None,
+            g000=None,
+            eval_fn=None,
+            fallback_net_gex_usd=float(total_net_gex or 0.0),
+        )
+
     net_pressure = _classify_net_pressure(
         spot_pressure_usd=spot_pressure_usd,
         time_pressure_usd=time_pressure_usd,
@@ -4590,14 +5254,23 @@ def compute_third_order_greeks(
 
     net_gamma_shift_today = live_speed_impact + live_color_impact + live_zomma_impact
 
+    # Strike-level L1 Gamma redistribution avoids +ATM vs -Wing cancellation that suppresses Color & Zomma
+    l1_speed_usd = sum(abs(b["live_speed"]) for b in strike_buckets.values())
+    l1_color_usd = sum(abs(b["live_color"]) for b in strike_buckets.values())
+    l1_zomma_usd = sum(abs(b["live_zomma"]) for b in strike_buckets.values())
+
+    l1_unit_speed_1pct = sum(abs(b["net_speed"]) for b in strike_buckets.values())
+    l1_unit_color_1d = sum(abs(b["net_color"]) for b in strike_buckets.values())
+    l1_unit_zomma_1iv = sum(abs(b["net_zomma"]) for b in strike_buckets.values())
+
     em_1d_pct = float((expected_move or {}).get("move_1d_pct") or 1.2)
     spot_1h_pct = max(0.15, em_1d_pct / math.sqrt(6.5))
     day_1h_frac = 1.0 / 6.5
     iv_1h_pts = max(0.35, abs(d_iv_pts) / max(elapsed_mins / 60.0, 1.0))
 
-    fwd_sp_abs = abs(total_speed_1pct) * spot_1h_pct
-    fwd_co_abs = abs(total_color_1d) * day_1h_frac
-    fwd_zo_abs = abs(total_zomma_1iv) * iv_1h_pts
+    fwd_sp_abs = l1_unit_speed_1pct * spot_1h_pct
+    fwd_co_abs = l1_unit_color_1d * day_1h_frac
+    fwd_zo_abs = l1_unit_zomma_1iv * iv_1h_pts
     f_sp_sh, f_co_sh, f_zo_sh = _normalize_three_shares(fwd_sp_abs, fwd_co_abs, fwd_zo_abs)
     fwd_ranked = sorted(
         [("SPEED", f_sp_sh), ("COLOR", f_co_sh), ("ZOMMA", f_zo_sh)],
@@ -4606,15 +5279,12 @@ def compute_third_order_greeks(
     )
     fwd_dom_code, fwd_dom_share = fwd_ranked[0]
 
-    abs_sp = abs(live_speed_impact)
-    abs_co = abs(live_color_impact)
-    abs_zo = abs(live_zomma_impact)
-    if (abs_sp + abs_co + abs_zo) < 1000.0:
+    if (l1_speed_usd + l1_color_usd + l1_zomma_usd) < 1000.0:
         basis = "FORWARD_1H_OPEN"
         speed_share_pct, color_share_pct, zomma_share_pct = f_sp_sh, f_co_sh, f_zo_sh
     else:
         basis = "LIVE_SESSION_REALIZED"
-        speed_share_pct, color_share_pct, zomma_share_pct = _normalize_three_shares(abs_sp, abs_co, abs_zo)
+        speed_share_pct, color_share_pct, zomma_share_pct = _normalize_three_shares(l1_speed_usd, l1_color_usd, l1_zomma_usd)
 
     ranked = sorted(
         [("SPEED", speed_share_pct), ("COLOR", color_share_pct), ("ZOMMA", zomma_share_pct)],
@@ -4657,21 +5327,39 @@ def compute_third_order_greeks(
             f"1-hour gamma shock sensitivity ({dominant_share_pct:.1f}% share) across the active chain, with Spot {spot_move_pct:+.2f}% and IV {d_iv_pts:+.2f} pts."
         )
     else:
+        l1_map = {"SPEED": l1_speed_usd, "COLOR": l1_color_usd, "ZOMMA": l1_zomma_usd}
+        dom_l1_usd = l1_map[dominant_code]
+        dom_net_usd = {"SPEED": live_speed_impact, "COLOR": live_color_impact, "ZOMMA": live_zomma_impact}[dominant_code]
         explanation = (
-            f"Right now {dominant_code} ({meta_map[dominant_code][2]}) is impacting {ticker} gamma most "
-            f"({dominant_share_pct:.1f}% share, {_fmt_signed_compact_dollars(eval_val := {'SPEED': live_speed_impact, 'COLOR': live_color_impact, 'ZOMMA': live_zomma_impact}[dominant_code])} ΔGEX), "
-            f"driven by {spot_move_pct:+.2f}% spot move (Speed {_fmt_signed_compact_dollars(live_speed_impact)}, {speed_share_pct:.1f}%), "
-            f"{elapsed_day_frac * 100:.0f}% session time decay (Color {_fmt_signed_compact_dollars(live_color_impact)}, {color_share_pct:.1f}%), "
-            f"and {d_iv_pts:+.2f} vol-pt IV move (Zomma {_fmt_signed_compact_dollars(live_zomma_impact)}, {zomma_share_pct:.1f}%), "
+            f"Right now {dominant_code} ({meta_map[dominant_code][2]}) is reshaping {ticker} gamma most "
+            f"({dominant_share_pct:.1f}% strike-level shift: {_fmt_signed_compact_dollars(dom_l1_usd).lstrip('+')} gross / {_fmt_signed_compact_dollars(dom_net_usd)} net ΔGEX), "
+            f"driven by {spot_move_pct:+.2f}% RTH move (Speed {speed_share_pct:.1f}%), "
+            f"{elapsed_day_frac * 100:.0f}% session time decay (Color {color_share_pct:.1f}%), "
+            f"and {d_iv_pts:+.2f} vol-pt IV move (Zomma {zomma_share_pct:.1f}%), "
             f"net {shift_phrase} ({_fmt_signed_compact_dollars(net_gamma_shift_today)})."
         )
 
-    # Filter strike profile to ±12% band (up to 45 strikes nearest spot)
+    # Active intraday inflection band: +/-max(3.5%, 2.5*EM_1D) capped at +/-6% so Zomma/Speed never pick far wing outliers
+    active_band_pct = min(0.06, max(0.035, 2.5 * (em_1d_pct / 100.0)))
+    active_strikes = [
+        k for k in strike_buckets
+        if spot_price * (1.0 - active_band_pct) <= k <= spot_price * (1.0 + active_band_pct)
+    ]
+    if not active_strikes:
+        active_strikes = sorted(strike_buckets.keys(), key=lambda k: abs(k - spot_price))[:15] or sorted(strike_buckets.keys())
+
+    max_speed_strike = max(active_strikes, key=lambda k: abs(strike_buckets[k]["net_speed"]))
+    max_color_strike = max(active_strikes, key=lambda k: abs(strike_buckets[k]["net_color"]))
+    max_zomma_strike = max(active_strikes, key=lambda k: abs(strike_buckets[k]["net_zomma"]))
+
+    # Filter strike profile to ±12% band (up to 45 strikes nearest spot) and always retain key_strikes so chart markers never disappear
     band_strikes = sorted(k for k in strike_buckets if spot_price * 0.88 <= k <= spot_price * 1.12)
     if not band_strikes:
         band_strikes = sorted(strike_buckets.keys())
     if len(band_strikes) > 45:
-        band_strikes = sorted(sorted(band_strikes, key=lambda k: abs(k - spot_price))[:45])
+        keep_set = set(sorted(band_strikes, key=lambda k: abs(k - spot_price))[:45])
+        keep_set.update([max_speed_strike, max_color_strike, max_zomma_strike])
+        band_strikes = sorted(keep_set)
 
     strike_profile: List[Dict[str, Any]] = []
     for k in band_strikes:
@@ -4694,19 +5382,6 @@ def compute_third_order_greeks(
             "net_pressure_usd": round(strike_net_press.get(k, 0.0), 2),
             "dominant_greek": dom_k,
         })
-
-    # Active intraday inflection band: +/-max(3.5%, 2.5*EM_1D) capped at +/-6% so Zomma/Speed never pick far wing outliers
-    active_band_pct = min(0.06, max(0.035, 2.5 * (em_1d_pct / 100.0)))
-    active_strikes = [
-        k for k in strike_buckets
-        if spot_price * (1.0 - active_band_pct) <= k <= spot_price * (1.0 + active_band_pct)
-    ]
-    if not active_strikes:
-        active_strikes = sorted(strike_buckets.keys(), key=lambda k: abs(k - spot_price))[:15] or sorted(strike_buckets.keys())
-
-    max_speed_strike = max(active_strikes, key=lambda k: abs(strike_buckets[k]["net_speed"]))
-    max_color_strike = max(active_strikes, key=lambda k: abs(strike_buckets[k]["net_color"]))
-    max_zomma_strike = max(active_strikes, key=lambda k: abs(strike_buckets[k]["net_zomma"]))
 
     # Explicit Speed · Color · Zomma Activation Windows Engine
     em_1d_usd = max(0.25, spot_price * (em_1d_pct / 100.0))
@@ -4789,6 +5464,7 @@ def compute_third_order_greeks(
 
     return {
         "methodology": "EXACT_SHAPLEY_BS_3RD_ORDER",
+        "share_methodology": "STRIKE_L1_REDISTRIBUTION",
         "net_gex_open": round(net_gex_open, 2),
         "net_gex_now": round(net_gex_now, 2),
         "conservation_err_usd": round(conservation_err_usd, 6),
@@ -4812,8 +5488,13 @@ def compute_third_order_greeks(
         "live_speed_impact": round(live_speed_impact, 2),
         "live_color_impact": round(live_color_impact, 2),
         "live_zomma_impact": round(live_zomma_impact, 2),
+        "l1_speed_impact": round(l1_speed_usd, 2),
+        "l1_color_impact": round(l1_color_usd, 2),
+        "l1_zomma_impact": round(l1_zomma_usd, 2),
         "net_gamma_shift_today": round(net_gamma_shift_today, 2),
         "spot_move_pct": spot_move_pct,
+        "day_change_pct": day_change_pct,
+        "overnight_gap_pct": overnight_gap_pct,
         "elapsed_day_frac": elapsed_day_frac,
         "d_iv_pts": d_iv_pts,
         "iv_change_source": iv_change_source,
@@ -4844,6 +5525,7 @@ def compute_third_order_greeks(
             "zomma_share_pct": f_zo_sh,
         },
         "net_pressure": net_pressure,
+        "session_progression": session_progression,
         "strike_profile": strike_profile,
     }
 
@@ -4873,7 +5555,7 @@ def evaluate_gex_regime(ticker: str, spot_price: float, call_wall: float, put_wa
                 f"amplifying parabolic upside momentum."
             )
         }
-    elif spot_below_put_wall:
+    elif spot_below_put_wall and ((not is_net_long) or spot_below_zero_gamma):
         return {
             "title": "VOLATILITY ACCELERATION CRASH ZONE ⚠️",
             "posture": "NEGATIVE GAMMA REGIME · HIGH DOWNSIDE VOL",
@@ -4886,25 +5568,29 @@ def evaluate_gex_regime(ticker: str, spot_price: float, call_wall: float, put_wa
             )
         }
     elif (not is_net_long) or spot_below_zero_gamma:
-        net_str = f"-${abs(round(total_net_gex / 1e6, 1))}M"
+        net_str = f"{'+' if is_net_long else '-'}${abs(round(total_net_gex / 1e6, 1))}M"
         if not is_net_long:
-            summary = (
-                f"{ticker} aggregate dealer gamma is deeply negative ({net_str}). "
-                f"Market makers trade WITH the prevailing trend, accelerating directional selloffs and price swings. "
-                f"Expect violent intraday ranges and rapid directional expansion."
-            )
-        else:
-            summary = (
-                f"{ticker} (${spot_price:.2f}) trades below the Zero Gamma Flip Point (${zero_gamma:.2f}). "
-                f"Market makers trade WITH the prevailing trend. "
-                f"Expect violent intraday ranges and rapid directional moves until Zero Gamma is reclaimed."
-            )
+            return {
+                "title": "NEGATIVE GAMMA EXPANSION REGIME 🌪️",
+                "posture": "SHORT GAMMA ACCELERATOR · WIDENING SWINGS",
+                "badge": "HIGH VOLATILITY",
+                "color": "#fbbf24",
+                "summary": (
+                    f"{ticker} aggregate dealer gamma is deeply negative ({net_str}). "
+                    f"Market makers trade WITH the prevailing trend, accelerating directional selloffs and price swings. "
+                    f"Expect violent intraday ranges and rapid directional expansion."
+                ),
+            }
         return {
-            "title": "NEGATIVE GAMMA EXPANSION REGIME 🌪️",
-            "posture": "SHORT GAMMA ACCELERATOR · WIDENING SWINGS",
-            "badge": "HIGH VOLATILITY",
+            "title": "TRANSITIONAL GAMMA BOUNDARY ⚖️",
+            "posture": "MIXED LONG BOOK · BELOW PORTFOLIO FLIP",
+            "badge": "TRANSITIONAL",
             "color": "#fbbf24",
-            "summary": summary
+            "summary": (
+                f"{ticker} (${spot_price:.2f}) holds Positive aggregate GEX ({net_str}) while trading below "
+                f"the Zero Gamma Flip (${zero_gamma:.2f}). Expect two-way dealer cushion near Put Wall (${put_wall:.2f}) "
+                f"unless Zero Gamma resistance rejects upside rallies."
+            ),
         }
     else:
         net_str = f"+${round(total_net_gex / 1e6, 1)}M"
@@ -5002,11 +5688,283 @@ def fetch_cboe_options(ticker: str):
         print(f"CBOE fetch error for {ticker}: {e}")
         return None
 
+_TRADIER_OPT_CACHE = {}
+_TRADIER_OPT_CACHE_TTL = 60.0
+
+try:
+    from backend import tradier_client
+except Exception:
+    try:
+        import tradier_client
+    except Exception:
+        tradier_client = None
+
+
+def fetch_tradier_options(ticker: str):
+    """Fetches real-time OPRA chains + ORATS Greeks + NBBO spot from Tradier Production."""
+    if tradier_client is None or not tradier_client.is_configured():
+        return None
+    sym_key = ticker.upper().strip()
+    now_ts = time.time()
+    cached = _TRADIER_OPT_CACHE.get(sym_key)
+    if cached and (now_ts - cached[1]) < _TRADIER_OPT_CACHE_TTL:
+        return cached[0]
+    try:
+        qmap = tradier_client.get_quotes([sym_key])
+        q = qmap.get(sym_key) or {}
+        spot_price = float(q.get("price") or 0.0)
+        stock_vol = float(q.get("volume") or 0.0)
+        cdf, spot_from_chain = tradier_client.get_option_chain_df(
+            sym_key, max_dte=90, include_far_iv90=True, max_expirations=6, spot_hint=spot_price
+        )
+        if cdf is None or cdf.empty:
+            return None
+        if spot_price <= 0:
+            spot_price = float(spot_from_chain or 0.0)
+        if spot_price <= 0:
+            return None
+
+        # Normalize impliedVolatility for downstream GEX computations
+        cdf = cdf.copy()
+        cdf["impliedVolatility"] = pd.to_numeric(cdf["impliedVolatility"], errors="coerce").fillna(0.25)
+        calls_df = cdf[cdf["optionType"] == "calls"].copy()
+        puts_df = cdf[cdf["optionType"] == "puts"].copy()
+        if calls_df.empty or puts_df.empty:
+            return None
+        expirations = sorted(list(cdf["expiration"].dropna().unique()))
+        res = (spot_price, stock_vol, calls_df, puts_df, expirations)
+        _TRADIER_OPT_CACHE[sym_key] = (res, now_ts)
+        return res
+    except Exception as e:
+        print(f"Tradier options fetch warning for {ticker}: {e}")
+        return None
+
+
 _ALPACA_OPT_CACHE = {}
-_ALPACA_OPT_CACHE_TTL = 180  # 3 minutes
+_ALPACA_OPT_CACHE_TTL = 300  # 5 minutes (full multi-expiry OCC OI structure; Tradier streams live overlays)
+_ALPACA_STALE_MAX_TTL = 900  # 15 minutes max stale-while-revalidate window for live_tick
+_ALPACA_FAIL_COOLDOWN: Dict[str, float] = {}
+_ALPACA_FAIL_TTL = 45.0
+_ALPACA_BG_LOCK = threading.Lock()
+_ALPACA_BG_INFLIGHT = set()
+_SV_HIST_CACHE: Dict[str, Any] = {}
+_SV_HIST_CACHE_TTL = 3600.0
 _ALPACA_CONTRACTS_CACHE: Dict[str, Any] = {}
 _ALPACA_CONTRACTS_TTL = 900  # 15 minutes (OCC OI settles overnight)
 _ALPACA_CLIENTS = None
+
+
+def _bg_refresh_alpaca_options(sym_key: str) -> None:
+    """Refresh Alpaca all-expiry options cache asynchronously without blocking live_tick requests."""
+    with _ALPACA_BG_LOCK:
+        if sym_key in _ALPACA_BG_INFLIGHT:
+            return
+        fail_ts = _ALPACA_FAIL_COOLDOWN.get(sym_key)
+        if fail_ts and (time.time() - fail_ts) < _ALPACA_FAIL_TTL:
+            return
+        _ALPACA_BG_INFLIGHT.add(sym_key)
+
+    def _worker():
+        try:
+            fetch_alpaca_options(sym_key, allow_stale=False)
+        except Exception:
+            pass
+        finally:
+            with _ALPACA_BG_LOCK:
+                _ALPACA_BG_INFLIGHT.discard(sym_key)
+
+    threading.Thread(target=_worker, daemon=True, name=f"alpaca-bg-{sym_key}").start()
+
+_GEX_LIVE_TAPE_LOCK = threading.Lock()
+_GEX_LIVE_TAPE: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+
+
+def _overlay_tradier_live_front_chains(
+    ticker: str,
+    spot_price: float,
+    calls_df: Optional[pd.DataFrame],
+    puts_df: Optional[pd.DataFrame],
+    valid_expiries: List[str],
+) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame], Dict[str, Any]]:
+    """
+    Overlay 0s-delay Tradier Production OPRA volume, NBBO bid/ask, lastPrice, gamma & IV
+    onto the front 2 active expirations of the cached Alpaca all-expiry OI structure.
+    Never mutates the cached DataFrames in _ALPACA_OPT_CACHE.
+    """
+    meta = {"active": False, "expiries": [], "contracts_updated": 0}
+    if tradier_client is None or not tradier_client.is_configured() or not valid_expiries:
+        return calls_df, puts_df, meta
+
+    target_front = list(valid_expiries[:2])
+    if not target_front:
+        return calls_df, puts_df, meta
+
+    c_lookup: Dict[Tuple[str, float], Dict[str, Any]] = {}
+    p_lookup: Dict[Tuple[str, float], Dict[str, Any]] = {}
+    overlaid_exps: List[str] = []
+
+    for exp_str in target_front:
+        try:
+            rows = tradier_client._fetch_single_expiry_chain(ticker, exp_str, priority="interactive")
+        except Exception:
+            rows = []
+        if not rows:
+            continue
+        overlaid_exps.append(exp_str)
+        for r in rows:
+            try:
+                k_val = round(float(r.get("strike") or 0.0), 4)
+            except Exception:
+                continue
+            if k_val <= 0:
+                continue
+            if spot_price > 0 and (k_val < spot_price * 0.70 or k_val > spot_price * 1.30):
+                continue
+            otype = r.get("optionType")
+            key = (exp_str, k_val)
+            if otype == "calls":
+                c_lookup[key] = r
+            elif otype == "puts":
+                p_lookup[key] = r
+
+    if not overlaid_exps:
+        return calls_df, puts_df, meta
+
+    updated_count = 0
+
+    def _apply_side(df_in: Optional[pd.DataFrame], lkp: Dict[Tuple[str, float], Dict[str, Any]]) -> Optional[pd.DataFrame]:
+        nonlocal updated_count
+        if df_in is None or df_in.empty or not lkp:
+            return df_in
+        df_out = df_in.copy()
+        exp_set = set(overlaid_exps)
+        if "expiration" not in df_out.columns or "strike" not in df_out.columns:
+            return df_out
+        mask = df_out["expiration"].isin(exp_set)
+        if not mask.any():
+            return df_out
+        for idx in df_out.index[mask]:
+            exp_v = str(df_out.at[idx, "expiration"])
+            try:
+                k_v = round(float(df_out.at[idx, "strike"]), 4)
+            except Exception:
+                continue
+            t_row = lkp.get((exp_v, k_v))
+            if not t_row:
+                continue
+            t_vol = int(t_row.get("volume") or 0)
+            cur_vol = int(df_out.at[idx, "volume"] or 0) if "volume" in df_out.columns and pd.notna(df_out.at[idx, "volume"]) else 0
+            if t_vol > cur_vol:
+                df_out.at[idx, "volume"] = t_vol
+                if "traded_today" in df_out.columns:
+                    df_out.at[idx, "traded_today"] = True
+            t_oi = int(t_row.get("openInterest") or 0)
+            if "openInterest" in df_out.columns:
+                cur_oi = int(df_out.at[idx, "openInterest"] or 0) if pd.notna(df_out.at[idx, "openInterest"]) else 0
+                if cur_oi <= 0 and t_oi > 0:
+                    df_out.at[idx, "openInterest"] = t_oi
+            for col_name, src_key in (("bid", "bid"), ("ask", "ask"), ("lastPrice", "lastPrice"), ("gamma", "gamma")):
+                t_val = float(t_row.get(src_key) or 0.0)
+                if t_val > 0 and col_name in df_out.columns:
+                    df_out.at[idx, col_name] = t_val
+            try:
+                t_iv = float(t_row.get("impliedVolatility") or 0.0)
+                if math.isfinite(t_iv) and 0.02 <= t_iv <= 4.0 and "impliedVolatility" in df_out.columns:
+                    df_out.at[idx, "impliedVolatility"] = t_iv
+            except Exception:
+                pass
+            updated_count += 1
+        return df_out
+
+    c_out = _apply_side(calls_df, c_lookup)
+    p_out = _apply_side(puts_df, p_lookup)
+    meta["active"] = True
+    meta["expiries"] = overlaid_exps
+    meta["contracts_updated"] = updated_count
+    return c_out, p_out, meta
+
+
+def _record_and_build_live_delta(
+    cache_key: Tuple[str, str],
+    session_date: str,
+    now_et_str: str,
+    spot_price: float,
+    total_net_gex: float,
+    total_call_vol: int,
+    total_put_vol: int,
+    call_wall: float,
+    put_wall: float,
+    zero_gamma: float,
+    is_fast_live_tick: bool,
+) -> Dict[str, Any]:
+    """Track intra-session live GEX ticks and return tick-over-tick deltas & wall shift alerts."""
+    now_ts = time.time()
+    net_gex_m = round(float(total_net_gex) / 1e6, 2)
+    snap = {
+        "ts": now_ts,
+        "t": now_et_str[:5],
+        "fetched_at_et": now_et_str,
+        "session_date": session_date,
+        "spot": round(float(spot_price), 2),
+        "net_gex_m": net_gex_m,
+        "call_vol": int(total_call_vol),
+        "put_vol": int(total_put_vol),
+        "call_wall": float(call_wall),
+        "put_wall": float(put_wall),
+        "zero_gamma": float(zero_gamma),
+    }
+
+    with _GEX_LIVE_TAPE_LOCK:
+        hist = _GEX_LIVE_TAPE.get(cache_key)
+        if not hist or (session_date and hist[-1].get("session_date") != session_date):
+            hist = []
+
+        prev = hist[-1] if hist else None
+        if prev is not None and (now_ts - float(prev.get("ts") or 0.0)) < 1.5:
+            # Reuse comparison point if an immediate identical recompute happened
+            comp = hist[-2] if len(hist) >= 2 else prev
+            hist[-1] = snap
+        else:
+            comp = prev
+            hist.append(snap)
+        if len(hist) > 40:
+            hist = hist[-40:]
+        _GEX_LIVE_TAPE[cache_key] = hist
+
+        wall_shifts: List[str] = []
+        if comp is not None:
+            if abs(snap["call_wall"] - comp["call_wall"]) >= 0.01:
+                wall_shifts.append(f"Call Wall ${comp['call_wall']:g} → ${snap['call_wall']:g}")
+            if abs(snap["put_wall"] - comp["put_wall"]) >= 0.01:
+                wall_shifts.append(f"Put Wall ${comp['put_wall']:g} → ${snap['put_wall']:g}")
+            if abs(snap["zero_gamma"] - comp["zero_gamma"]) >= 0.05:
+                wall_shifts.append(f"Zero Gamma ${comp['zero_gamma']:g} → ${snap['zero_gamma']:g}")
+
+        spot_delta = round(snap["spot"] - comp["spot"], 2) if comp else 0.0
+        spot_delta_pct = round((spot_delta / comp["spot"]) * 100.0, 3) if (comp and comp["spot"] > 0) else 0.0
+        net_gex_delta_m = round(snap["net_gex_m"] - comp["net_gex_m"], 2) if comp else 0.0
+        call_vol_delta = int(snap["call_vol"] - comp["call_vol"]) if comp else 0
+        put_vol_delta = int(snap["put_vol"] - comp["put_vol"]) if comp else 0
+        elapsed_sec = round(now_ts - float(comp["ts"]), 1) if comp else 0.0
+
+        recent_ticks = [
+            {"t": h["t"], "spot": h["spot"], "net_gex_m": h["net_gex_m"]}
+            for h in hist[-14:]
+        ]
+        return {
+            "has_prev": comp is not None,
+            "is_fast_live_tick": bool(is_fast_live_tick),
+            "tick_count": len(hist),
+            "prev_fetched_at_et": comp["fetched_at_et"] if comp else None,
+            "elapsed_sec": elapsed_sec,
+            "spot_delta": spot_delta,
+            "spot_delta_pct": spot_delta_pct,
+            "net_gex_delta_m": net_gex_delta_m,
+            "call_vol_delta": call_vol_delta,
+            "put_vol_delta": put_vol_delta,
+            "wall_shifts": wall_shifts,
+            "recent_ticks": recent_ticks,
+        }
 
 
 def _get_alpaca_gex_clients():
@@ -5029,12 +5987,13 @@ def _get_alpaca_gex_clients():
     return _ALPACA_CLIENTS
 
 
-def fetch_alpaca_options(ticker: str):
+def fetch_alpaca_options(ticker: str, allow_stale: bool = False):
     """
     Primary institutional options chain + equity history feed via Alpaca Markets.
     Fetches live spot snapshot, 95D daily bars, authoritative OCC open interest across
     ALL expirations (+/-30% strikes), real cumulative Day option volume across ALL
     traded contracts, and 5m intraday option bars for top active contracts.
+    Supports stale-while-revalidate and 429 negative-cache cooldown so live_tick never stalls.
     Returns (spot_price, adtv, latest_stock_vol, calls_df, puts_df, expirations, sv_hist, opt_5m_df) or None.
     """
     clients = _get_alpaca_gex_clients()
@@ -5043,11 +6002,22 @@ def fetch_alpaca_options(ticker: str):
 
     sym_key = ticker.upper().strip()
     now_ts = time.time()
-    dyn_ttl = _dynamic_gex_ttl()
     if sym_key in _ALPACA_OPT_CACHE:
         cached_entry, cached_ts = _ALPACA_OPT_CACHE[sym_key]
-        if now_ts - cached_ts < dyn_ttl:
+        age = now_ts - cached_ts
+        if age < _ALPACA_OPT_CACHE_TTL:
             return cached_entry
+        if allow_stale and age < _ALPACA_STALE_MAX_TTL:
+            _bg_refresh_alpaca_options(sym_key)
+            return cached_entry
+
+    fail_ts = _ALPACA_FAIL_COOLDOWN.get(sym_key)
+    if fail_ts and (now_ts - fail_ts) < _ALPACA_FAIL_TTL:
+        return None
+
+    if allow_stale:
+        _bg_refresh_alpaca_options(sym_key)
+        return None
 
     sc, oc, tc = clients
     a_sym = sym_key.replace('-', '.')
@@ -5129,7 +6099,16 @@ def fetch_alpaca_options(ticker: str):
                     limit=1000,
                     page_token=page_token,
                 )
-                resp = tc.get_option_contracts(req)
+                resp = None
+                for _attempt, _backoff in enumerate((0.4, 0.9, 1.6)):
+                    try:
+                        resp = tc.get_option_contracts(req)
+                        break
+                    except Exception as _ce:
+                        if _attempt < 2 and ("too many" in str(_ce).lower() or "429" in str(_ce)):
+                            time.sleep(_backoff)
+                            continue
+                        raise
                 out_c.extend(getattr(resp, 'option_contracts', None) or [])
                 page_token = getattr(resp, 'next_page_token', None)
                 if not page_token:
@@ -5142,12 +6121,20 @@ def fetch_alpaca_options(ticker: str):
             ]
 
         def _fetch_chain_snaps():
-            return oc.get_option_chain(OptionChainRequest(
+            req_sn = OptionChainRequest(
                 underlying_symbol=a_sym,
                 expiration_date_gte=today_et,
                 strike_price_gte=lo_strike,
                 strike_price_lte=hi_strike,
-            )) or {}
+            )
+            for _attempt, _backoff in enumerate((0.4, 0.9, 1.6)):
+                try:
+                    return oc.get_option_chain(req_sn) or {}
+                except Exception as _se:
+                    if _attempt < 2 and ("too many" in str(_se).lower() or "429" in str(_se)):
+                        time.sleep(_backoff)
+                        continue
+                    raise
 
         with ThreadPoolExecutor(max_workers=3) as ex:
             f_hist = ex.submit(_fetch_sv_hist)
@@ -5437,14 +6424,18 @@ def fetch_alpaca_options(ticker: str):
 
         result = (spot_price, adtv, latest_stock_vol, calls_df, puts_df, expirations, sv_hist, opt_5m_df)
         _ALPACA_OPT_CACHE[sym_key] = (result, now_ts)
+        _ALPACA_FAIL_COOLDOWN.pop(sym_key, None)
         return result
     except Exception as e:
         print(f"Alpaca options fetch error for {ticker}: {e}")
+        _ALPACA_FAIL_COOLDOWN[sym_key] = time.time()
+        if sym_key in _ALPACA_OPT_CACHE:
+            return _ALPACA_OPT_CACHE[sym_key][0]
         return None
 
 
 _GEX_PROFILE_CACHE = {}
-_GEX_PROFILE_CACHE_TTL = 180  # 3 minutes (off-hours; dynamically 25s during live RTH)
+_GEX_PROFILE_CACHE_TTL = 180  # 3 minutes (off-hours; dynamically 15s during live RTH)
 _GEX_LOCK_GUARD = threading.Lock()
 _GEX_TICKER_LOCKS: Dict[str, threading.Lock] = {}
 
@@ -5459,17 +6450,23 @@ def _get_ticker_lock(sym: str) -> threading.Lock:
         return lock
 
 
-def get_gex_profile(ticker: str, expiry_filter: str = "ALL", force_refresh: bool = False) -> Dict[str, Any]:
+def get_gex_profile(
+    ticker: str,
+    expiry_filter: str = "ALL",
+    force_refresh: bool = False,
+    live_tick: bool = False,
+) -> Dict[str, Any]:
     """
     Calculates institutional Gamma Exposure (GEX) profile across ALL strikes and ALL expirations.
-    Uses single-flight locking + an 8s refresh cooldown to prevent concurrent Alpaca bursts.
+    Uses single-flight locking, 15s RTH cache, and a sub-2s live_tick mode that overlays
+    live Tradier NBBO quotes, 5m bars, and front-2 OPRA chains onto the cached multi-expiry OI base.
     """
     ticker = ticker.upper().strip()
     cache_key = (ticker, expiry_filter.upper().strip())
     is_open_now, _, _ = _is_us_market_open_et()
-    dyn_ttl = 25 if is_open_now else _GEX_PROFILE_CACHE_TTL
+    dyn_ttl = 15 if is_open_now else _GEX_PROFILE_CACHE_TTL
 
-    if not force_refresh and cache_key in _GEX_PROFILE_CACHE:
+    if not force_refresh and not live_tick and cache_key in _GEX_PROFILE_CACHE:
         cached_prof, cached_ts = _GEX_PROFILE_CACHE[cache_key]
         if time.time() - cached_ts < dyn_ttl:
             return cached_prof
@@ -5479,44 +6476,141 @@ def get_gex_profile(ticker: str, expiry_filter: str = "ALL", force_refresh: bool
         if cache_key in _GEX_PROFILE_CACHE:
             cached_prof, cached_ts = _GEX_PROFILE_CACHE[cache_key]
             age = now_ts - cached_ts
-            if not force_refresh and age < dyn_ttl:
+            if not force_refresh and not live_tick and age < dyn_ttl:
                 return cached_prof
             if force_refresh and age < 8.0:
+                return cached_prof
+            if live_tick and not force_refresh and age < 5.0:
                 return cached_prof
 
         if force_refresh:
             _GEX_PROFILE_CACHE.pop(cache_key, None)
             _ALPACA_OPT_CACHE.pop(ticker, None)
+            _ALPACA_FAIL_COOLDOWN.pop(ticker, None)
+            _TRADIER_OPT_CACHE.pop(ticker, None)
             _CBOE_RAW_CACHE.pop(ticker, None)
             _INTRADAY_5M_CACHE.pop(ticker, None)
+        elif live_tick:
+            # Fast live tick: preserve multi-expiry OCC OI skeleton in _ALPACA_OPT_CACHE,
+            # refresh 5m bars + Tradier NBBO quote + Tradier front-2 OPRA chains.
+            _GEX_PROFILE_CACHE.pop(cache_key, None)
+            _INTRADAY_5M_CACHE.pop(ticker, None)
 
-        return _compute_gex_profile_uncached(ticker, expiry_filter)
+        return _compute_gex_profile_uncached(ticker, expiry_filter, live_tick=live_tick)
 
 
-def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Dict[str, Any]:
+def _compute_gex_profile_uncached(
+    ticker: str,
+    expiry_filter: str = "ALL",
+    live_tick: bool = False,
+) -> Dict[str, Any]:
     """
     Uncached GEX profile computation across ALL strikes and ALL expirations.
-    Uses Alpaca Markets live options/OI + Day & 5m option bars first (zero rate limits),
+    Uses Alpaca Markets live options/OI + Day & 5m option bars layered with Tradier Production
+    0s-delay NBBO spot, consolidated 5m+1m bars, and live front-2 OPRA Greeks/volume,
     falling back seamlessly to CBOE delayed quotes and yfinance.
     """
     try:
+        compute_start_ts = time.time()
         ticker = ticker.upper().strip()
         cache_key = (ticker, expiry_filter.upper().strip())
         now_ts = time.time()
         is_open_now, now_et_main, _ = _is_us_market_open_et()
-        dyn_ttl = 25 if is_open_now else _GEX_PROFILE_CACHE_TTL
+        dyn_ttl = 15 if is_open_now else _GEX_PROFILE_CACHE_TTL
 
         alpaca_sv_hist = None
         opt_5m_df = None
-        alpaca_data = fetch_alpaca_options(ticker)
+        prev_close_val = 0.0
+        tradier_spot_used = False
+        tradier_overlay_meta: Dict[str, Any] = {"active": False, "expiries": [], "contracts_updated": 0}
+        alpaca_data = fetch_alpaca_options(ticker, allow_stale=live_tick)
         cboe_data = fetch_cboe_options(ticker) if alpaca_data is None else None
-        data_source = "ALPACA_LIVE" if alpaca_data is not None else ("CBOE_DELAYED" if cboe_data is not None else "YFINANCE")
+        tradier_data = fetch_tradier_options(ticker) if (alpaca_data is None and cboe_data is None) else None
+        data_source = (
+            "ALPACA_LIVE" if alpaca_data is not None
+            else ("CBOE_LIVE" if cboe_data is not None
+                  else ("TRADIER_LIVE" if tradier_data is not None else "YFINANCE"))
+        )
 
         if alpaca_data is not None:
             spot_price, adtv, latest_stock_vol, cboe_calls_df, cboe_puts_df, options, alpaca_sv_hist, opt_5m_df = alpaca_data
+            if tradier_client is not None and tradier_client.is_configured():
+                try:
+                    tq = tradier_client.get_quotes([ticker], priority="interactive").get(ticker)
+                    if tq and float(tq.get("price") or 0.0) > 0:
+                        spot_price = float(tq["price"])
+                        tradier_spot_used = True
+                        if float(tq.get("prev_close") or 0.0) > 0:
+                            prev_close_val = float(tq["prev_close"])
+                        if float(tq.get("volume") or 0.0) > latest_stock_vol:
+                            latest_stock_vol = float(tq["volume"])
+                except Exception:
+                    pass
+                try:
+                    today_d = now_et_main.date()
+                    valid_alp_exps = []
+                    for _e in (options or []):
+                        try:
+                            if datetime.datetime.strptime(_e, "%Y-%m-%d").date() >= today_d:
+                                valid_alp_exps.append(_e)
+                        except Exception:
+                            pass
+                    if valid_alp_exps:
+                        cboe_calls_df, cboe_puts_df, tradier_overlay_meta = _overlay_tradier_live_front_chains(
+                            ticker, spot_price, cboe_calls_df, cboe_puts_df, valid_alp_exps
+                        )
+                except Exception:
+                    pass
+            if tradier_spot_used or tradier_overlay_meta.get("active"):
+                data_source = "TRADIER+ALPACA_LIVE"
             t = None
         elif cboe_data is not None:
             spot_price, latest_stock_vol, cboe_calls_df, cboe_puts_df, options = cboe_data
+            if tradier_client is not None and tradier_client.is_configured():
+                try:
+                    tq = tradier_client.get_quotes([ticker], priority="interactive").get(ticker)
+                    if tq and float(tq.get("price") or 0.0) > 0:
+                        spot_price = float(tq["price"])
+                        tradier_spot_used = True
+                        if float(tq.get("prev_close") or 0.0) > 0:
+                            prev_close_val = float(tq["prev_close"])
+                        if float(tq.get("volume") or 0.0) > latest_stock_vol:
+                            latest_stock_vol = float(tq["volume"])
+                except Exception:
+                    pass
+                try:
+                    today_d = now_et_main.date()
+                    valid_cb_exps = []
+                    for _e in (options or []):
+                        try:
+                            if datetime.datetime.strptime(_e, "%Y-%m-%d").date() >= today_d:
+                                valid_cb_exps.append(_e)
+                        except Exception:
+                            pass
+                    if valid_cb_exps:
+                        cboe_calls_df, cboe_puts_df, tradier_overlay_meta = _overlay_tradier_live_front_chains(
+                            ticker, spot_price, cboe_calls_df, cboe_puts_df, valid_cb_exps
+                        )
+                except Exception:
+                    pass
+            if tradier_spot_used or tradier_overlay_meta.get("active"):
+                data_source = "TRADIER+CBOE_LIVE"
+            adtv = latest_stock_vol
+            t = None
+        elif tradier_data is not None:
+            spot_price, latest_stock_vol, cboe_calls_df, cboe_puts_df, options = tradier_data
+            if tradier_client is not None and tradier_client.is_configured():
+                try:
+                    tq = tradier_client.get_quotes([ticker], priority="interactive").get(ticker)
+                    if tq and float(tq.get("price") or 0.0) > 0:
+                        spot_price = float(tq["price"])
+                        tradier_spot_used = True
+                        if float(tq.get("prev_close") or 0.0) > 0:
+                            prev_close_val = float(tq["prev_close"])
+                        if float(tq.get("volume") or 0.0) > latest_stock_vol:
+                            latest_stock_vol = float(tq["volume"])
+                except Exception:
+                    pass
             adtv = latest_stock_vol
             t = None
         else:
@@ -5623,12 +6717,12 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
                 days_diff = (exp_date - today).days
                 if days_diff < 0:
                     continue
-                days_to_exp = max(0.5, days_diff)
-                T = days_to_exp / 365.25
+                days_to_exp = max(0, days_diff)
+                T = _effective_expiry_T(days_diff, is_open_now, now_et_main)
 
                 term_structure_dict[exp_date_str] = {
                     "expiry": exp_date_str,
-                    "dte": int(days_to_exp),
+                    "dte": int(days_diff),
                     "call_gex": 0.0,
                     "put_gex": 0.0,
                     "net_gex": 0.0,
@@ -5930,9 +7024,15 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
         # We find the strike with the largest Put GEX magnitude (most negative put_gex) across the chain (falling back to put OI/vol).
         puts_candidates = [p for p in gex_profile if p["put_gex"] < 0 or p["put_oi"] > 0 or p["put_vol"] > 0]
         if puts_candidates:
-            # Prioritize primary put support strictly below Call Wall
+            # Anchor institutional Put Wall support at or below spot (and below Call Wall) before falling back
+            puts_below_spot_cw = [p for p in puts_candidates if p["strike"] <= spot_price * 1.005 and p["strike"] < call_wall]
+            puts_below_spot = [p for p in puts_candidates if p["strike"] <= spot_price * 1.005]
             puts_below_cw = [p for p in puts_candidates if p["strike"] < call_wall]
-            if puts_below_cw:
+            if puts_below_spot_cw:
+                put_wall_point = max(puts_below_spot_cw, key=lambda x: (abs(x["put_gex"]), x["put_oi"], x["put_vol"]))
+            elif puts_below_spot:
+                put_wall_point = max(puts_below_spot, key=lambda x: (abs(x["put_gex"]), x["put_oi"], x["put_vol"]))
+            elif puts_below_cw:
                 put_wall_point = max(puts_below_cw, key=lambda x: (abs(x["put_gex"]), x["put_oi"], x["put_vol"]))
             else:
                 put_wall_point = max(puts_candidates, key=lambda x: (abs(x["put_gex"]), x["put_oi"], x["put_vol"]))
@@ -5994,94 +7094,6 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
                 max_pain_strike = test_k
         if min_total_payout == float('inf') or all(c.get("weight", 0) == 0 for c in all_calls_list):
             max_pain_strike = min(sorted_strikes, key=lambda k: abs(k - spot_price))
-
-        # ---------------------------------------------------------------------
-        # Quantitative Risk Gauges: Squeeze Vulnerability, Pin Risk, and Downside Cascade Risk
-        # ---------------------------------------------------------------------
-        corridor_width = (call_wall - put_wall) / spot_price if spot_price > 0 else 0.10
-        is_narrow_corridor = corridor_width <= 0.04
-
-        # 1. Squeeze Score (0-100):
-        # Measures dealer short-gamma covering risk upon Call Wall breakout.
-        # High ONLY when spot is breaking AT/ABOVE Call Wall, or pressing it with extreme call velocity above Zero Gamma.
-        dist_to_call_wall = (call_wall - spot_price) / spot_price
-        if dist_to_call_wall <= 0:
-            # Active Call Wall Breakout: Dealers short gamma, covering accelerates
-            squeeze_score = min(98, int(82 + abs(dist_to_call_wall) * 200))
-        elif dist_to_call_wall < 0.015:
-            squeeze_score = int(60 + (0.015 - dist_to_call_wall) * 1000)
-        elif dist_to_call_wall < 0.04:
-            squeeze_score = int(35 + (0.04 - dist_to_call_wall) * 600)
-        else:
-            squeeze_score = max(10, int(25 - dist_to_call_wall * 150))
-
-        if put_call_oi_ratio < 0.6:
-            squeeze_score = min(99, squeeze_score + 8)
-
-        # Regulating Squeeze Score by Gamma Flip Point (Zero Gamma):
-        # When trapped below Zero Gamma or in negative net GEX, an upside gamma squeeze is strongly inhibited
-        if spot_price < zero_gamma or total_net_gex < 0:
-            squeeze_score = max(8, squeeze_score - 40)
-        elif is_narrow_corridor and dist_to_call_wall > 0:
-            # Inside a narrow corridor prior to breakout: cap pre-breakout squeeze score so it doesn't falsely signal active squeeze
-            squeeze_score = min(50, squeeze_score)
-
-        # 2. Pin Risk Score (0-100):
-        # High when spot is near Max Pain / Equilibrium and within the Put Wall / Call Wall corridor in positive gamma
-        dist_to_max_pain = abs(spot_price - max_pain_strike) / spot_price
-        if dist_to_max_pain < 0.01:
-            pin_score = int(88 - dist_to_max_pain * 500)
-        elif dist_to_max_pain < 0.03:
-            pin_score = int(68 - (dist_to_max_pain - 0.01) * 1000)
-        else:
-            pin_score = max(15, int(42 - dist_to_max_pain * 300))
-
-        if total_net_gex > 0 and spot_price >= zero_gamma:
-            pin_score = min(99, pin_score + 10)
-            if is_narrow_corridor:
-                pin_score = min(99, pin_score + 15)  # Coiled inside narrow collar: high pin equilibrium
-        elif spot_price < zero_gamma or total_net_gex < 0:
-            pin_score = max(10, pin_score - 20)  # Free float / turbulent in negative gamma
-
-        # 3. Cascade Risk Score (0-100):
-        # Measures liquidation risk upon Put Wall breach or Negative Gamma expansion.
-        # High ONLY when spot is breaking AT/BELOW Put Wall, or trading below Zero Gamma in short dealer gamma.
-        dist_to_put_wall = (spot_price - put_wall) / spot_price
-        if dist_to_put_wall <= 0:
-            # Active Put Wall Breach: Dealers forced into pro-cyclical shorting
-            cascade_score = min(98, int(82 + abs(dist_to_put_wall) * 200))
-        elif dist_to_put_wall < 0.015:
-            # Pressing Put Wall
-            cascade_score = int(55 + (0.015 - dist_to_put_wall) * 1000)
-        elif dist_to_put_wall < 0.04:
-            cascade_score = int(30 + (0.04 - dist_to_put_wall) * 600)
-        else:
-            cascade_score = max(10, int(20 - dist_to_put_wall * 150))
-
-        # In positive gamma above Zero Gamma, Put Wall is a BUY CUSHION, not a cascade
-        if spot_price >= zero_gamma and total_net_gex >= 0:
-            # Volatility dampened by dealer dip buying; cap cascade score
-            cascade_score = min(45, max(10, int(cascade_score * 0.50)))
-        elif spot_price < zero_gamma or total_net_gex < 0:
-            cascade_score = min(98, cascade_score + 35)
-
-        if put_call_oi_ratio > 1.3:
-            cascade_score = min(99, cascade_score + 8)
-
-        if is_narrow_corridor and dist_to_put_wall > 0 and spot_price >= zero_gamma:
-            cascade_score = min(45, cascade_score)
-
-        risk_scores = {
-            "squeeze_score": squeeze_score,
-            "squeeze_rating": "EXTREME SQUEEZE RISK" if squeeze_score >= 80 else ("ELEVATED" if squeeze_score >= 60 else "LOW RISK"),
-            "squeeze_color": "#38bdf8" if squeeze_score >= 80 else ("#fbbf24" if squeeze_score >= 60 else "#94a3b8"),
-            "pin_score": pin_score,
-            "pin_rating": "HIGH PIN PROBABILITY" if pin_score >= 75 else ("MODERATE PINNING" if pin_score >= 50 else "FREE FLOAT"),
-            "pin_color": "#00E676" if pin_score >= 75 else ("#38bdf8" if pin_score >= 50 else "#94a3b8"),
-            "cascade_score": cascade_score,
-            "cascade_rating": "HIGH CASCADE RISK" if cascade_score >= 75 else ("MODERATE CASCADE" if cascade_score >= 50 else "LOW RISK"),
-            "cascade_color": "#f43f5e" if cascade_score >= 75 else ("#fbbf24" if cascade_score >= 50 else "#94a3b8")
-        }
 
         # Term Structure array
         term_structure = []
@@ -6380,6 +7392,40 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
 
         # Compute SpotGamma TRACE Studio v3.0 Engine (Vectorized BS + Intraday Price x Time Heatmap + HIRO)
         intraday_bars = _fetch_intraday_5m_bars(ticker, spot_price)
+        if prev_close_val <= 0:
+            try:
+                _hist_ref = alpaca_sv_hist if (alpaca_sv_hist is not None and not alpaca_sv_hist.empty) else None
+                if _hist_ref is not None and 'Close' in _hist_ref.columns:
+                    _prev_rows = _hist_ref[[pd.Timestamp(ix).date() < today for ix in _hist_ref.index]] if len(_hist_ref) > 1 else _hist_ref
+                    if not _prev_rows.empty:
+                        prev_close_val = float(_prev_rows['Close'].iloc[-1])
+                    elif len(_hist_ref) >= 2:
+                        prev_close_val = float(_hist_ref['Close'].iloc[-2])
+            except Exception:
+                pass
+        if adtv <= latest_stock_vol and alpaca_sv_hist is None:
+            try:
+                _sv_c = _SV_HIST_CACHE.get(ticker)
+                _hist_adtv = _sv_c[0] if _sv_c else yf.Ticker(ticker).history(period="1mo")
+                if _hist_adtv is not None and not _hist_adtv.empty and 'Volume' in _hist_adtv.columns:
+                    _adtv_calc = float(_hist_adtv['Volume'].tail(20).mean())
+                    if _adtv_calc > 0:
+                        adtv = _adtv_calc
+                    if prev_close_val <= 0 and 'Close' in _hist_adtv.columns:
+                        _prev_rows = _hist_adtv[[pd.Timestamp(ix).date() < today for ix in _hist_adtv.index]] if len(_hist_adtv) > 1 else _hist_adtv
+                        if not _prev_rows.empty:
+                            prev_close_val = float(_prev_rows['Close'].iloc[-1])
+                    # Recompute hedging_volume_ratio_pct & stock_dollar_adtv_m if adtv was updated
+                    hedging_volume_ratio_pct = round((total_options_hedging_shares / adtv) * 100.0, 1)
+                    stock_dollar_adtv = adtv * spot_price
+                    options_notional_ratio = round(total_options_notional / stock_dollar_adtv, 2) if stock_dollar_adtv > 0 else 1.0
+                    options_hedging_impact["hedging_volume_ratio_pct"] = hedging_volume_ratio_pct
+                    options_hedging_impact["adtv_shares"] = int(adtv)
+                    options_hedging_impact["stock_dollar_adtv_m"] = round(stock_dollar_adtv / 1e6, 1)
+                    options_hedging_impact["options_notional_ratio"] = options_notional_ratio
+            except Exception:
+                pass
+
         spotgamma_trace = compute_spotgamma_trace(
             spot_price=spot_price,
             all_contracts=all_contracts_list,
@@ -6395,6 +7441,81 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
             intraday_bars=intraday_bars,
             atm_iv=avg_atm_iv,
         )
+        # Harmonize key_levels.zero_gamma with Portfolio BS Flip from SpotGamma TRACE when available
+        if spotgamma_trace and spotgamma_trace.get("trace_zero_gamma_found") and spotgamma_trace.get("trace_zero_gamma"):
+            zero_gamma = round(float(spotgamma_trace["trace_zero_gamma"]), 2)
+            for _sc_item in ((spotgamma_trace.get("scopes") or {}).values()):
+                pass
+
+        # Compute Risk Scores AFTER zero_gamma & put_wall harmonization so all gauges match regime
+        corridor_width = (call_wall - put_wall) / spot_price if spot_price > 0 else 0.10
+        is_narrow_corridor = corridor_width <= 0.04
+
+        dist_to_call_wall = (call_wall - spot_price) / spot_price
+        if dist_to_call_wall <= 0:
+            squeeze_score = min(98, int(82 + abs(dist_to_call_wall) * 200))
+        elif dist_to_call_wall < 0.015:
+            squeeze_score = int(60 + (0.015 - dist_to_call_wall) * 1000)
+        elif dist_to_call_wall < 0.04:
+            squeeze_score = int(35 + (0.04 - dist_to_call_wall) * 600)
+        else:
+            squeeze_score = max(10, int(25 - dist_to_call_wall * 150))
+
+        if put_call_oi_ratio < 0.6:
+            squeeze_score = min(99, squeeze_score + 8)
+
+        if spot_price <= call_wall and (spot_price < zero_gamma or total_net_gex < 0):
+            squeeze_score = max(8, squeeze_score - 40)
+        elif is_narrow_corridor and dist_to_call_wall > 0:
+            squeeze_score = min(50, squeeze_score)
+
+        dist_to_max_pain = abs(spot_price - max_pain_strike) / spot_price
+        if dist_to_max_pain < 0.01:
+            pin_score = int(88 - dist_to_max_pain * 500)
+        elif dist_to_max_pain < 0.03:
+            pin_score = int(68 - (dist_to_max_pain - 0.01) * 1000)
+        else:
+            pin_score = max(15, int(42 - dist_to_max_pain * 300))
+
+        if total_net_gex > 0 and spot_price >= zero_gamma:
+            pin_score = min(99, pin_score + 10)
+            if is_narrow_corridor:
+                pin_score = min(99, pin_score + 15)
+        elif spot_price < zero_gamma or total_net_gex < 0:
+            pin_score = max(10, pin_score - 20)
+
+        dist_to_put_wall = (spot_price - put_wall) / spot_price
+        if dist_to_put_wall <= 0:
+            cascade_score = min(98, int(82 + abs(dist_to_put_wall) * 200))
+        elif dist_to_put_wall < 0.015:
+            cascade_score = int(55 + (0.015 - dist_to_put_wall) * 1000)
+        elif dist_to_put_wall < 0.04:
+            cascade_score = int(30 + (0.04 - dist_to_put_wall) * 600)
+        else:
+            cascade_score = max(10, int(20 - dist_to_put_wall * 150))
+
+        if spot_price > call_wall or (total_net_gex >= 0 and spot_price >= zero_gamma):
+            cascade_score = min(45, max(10, int(cascade_score * 0.50)))
+        elif total_net_gex >= 0 and dist_to_put_wall > 0:
+            cascade_score = min(55, cascade_score)
+        elif spot_price < zero_gamma or total_net_gex < 0:
+            cascade_score = min(98, cascade_score + 35)
+
+        if put_call_oi_ratio > 1.3 and not (total_net_gex >= 0 and spot_price >= zero_gamma):
+            cascade_score = min(99, cascade_score + 8)
+
+        risk_scores = {
+            "squeeze_score": squeeze_score,
+            "squeeze_rating": "EXTREME SQUEEZE RISK" if squeeze_score >= 80 else ("ELEVATED" if squeeze_score >= 60 else "LOW RISK"),
+            "squeeze_color": "#38bdf8" if squeeze_score >= 80 else ("#fbbf24" if squeeze_score >= 60 else "#94a3b8"),
+            "pin_score": pin_score,
+            "pin_rating": "HIGH PIN PROBABILITY" if pin_score >= 75 else ("MODERATE PINNING" if pin_score >= 50 else "FREE FLOAT"),
+            "pin_color": "#00E676" if pin_score >= 75 else ("#38bdf8" if pin_score >= 50 else "#94a3b8"),
+            "cascade_score": cascade_score,
+            "cascade_rating": "HIGH CASCADE RISK" if cascade_score >= 75 else ("MODERATE CASCADE" if cascade_score >= 50 else "LOW RISK"),
+            "cascade_color": "#f43f5e" if cascade_score >= 75 else ("#fbbf24" if cascade_score >= 50 else "#94a3b8")
+        }
+
         live_option_flow = compute_live_option_flow(
             ticker=ticker,
             spot_price=spot_price,
@@ -6407,6 +7528,7 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
             r=r,
             latest_stock_vol=latest_stock_vol,
             total_net_gex=total_net_gex,
+            prev_close=prev_close_val,
         )
         if spotgamma_trace:
             spotgamma_trace["live_option_flow"] = live_option_flow
@@ -6511,6 +7633,26 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
             invalidation_condition = f"Daily close below Zero Gamma (${zero_gamma}) flips market maker posture to short gamma."
             sizing_recommendation = "Full Tactical Allocation (2.5% Portfolio Risk Budget)"
             expected_holding = "3 to 10 Trading Days (OpEx Magnet Phase)"
+        elif is_long_gamma and spot_price >= put_wall:
+            playbook_id = "transitional_collar_pin"
+            setup_name = "Transitional Positive Gamma Range Collar ⚖️"
+            bias = "RANGE BOUND / CALL WALL RECLAIM"
+            bias_color = "cyan"
+            entry_min = round(max(put_wall, spot_price * 0.992), 2)
+            entry_max = round(spot_price * 1.004, 2)
+            raw_stop = max(put_wall * 0.99, spot_price * 0.985)
+            stop_loss = round(max(min(raw_stop, spot_price * 0.988), spot_price * 0.975), 2)
+            risk_amt = max(spot_price - stop_loss, 0.01)
+            target_primary = round(max(zero_gamma, spot_price + (2.0 * risk_amt)), 2)
+            target_secondary = round(max(call_wall, spot_price + (3.5 * risk_amt)), 2)
+            strategy_name = "Bull Call Spread or Iron Condor (Put Wall Cushion)"
+            long_strike = round(spot_price, 1)
+            short_strike = round(call_wall, 1)
+            options_spec = f"Buy ${long_strike:.1f} Call / Sell ${short_strike:.1f} Call (Positive GEX Reclaim Spread)"
+            trigger_condition = f"Hold Put Wall (${put_wall}) support and reclaim Zero Gamma (${zero_gamma})."
+            invalidation_condition = f"Break below Put Wall (${stop_loss}) invalidates positive-GEX support."
+            sizing_recommendation = "Measured Tactical Allocation (1.5% - 2.0% Risk Budget)"
+            expected_holding = "2 to 7 Trading Days (Mean-Reversion / Reclaim Window)"
         else:
             playbook_id = "negative_gamma_cascade"
             setup_name = "Negative Gamma Volatility Cascade / Short ⚠️"
@@ -6607,9 +7749,16 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
         try:
             if alpaca_sv_hist is not None and not alpaca_sv_hist.empty and len(alpaca_sv_hist) >= 10:
                 sv_hist = alpaca_sv_hist
+                _SV_HIST_CACHE[ticker] = (sv_hist, now_ts)
             else:
-                sv_ticker = t if t is not None else yf.Ticker(ticker)
-                sv_hist = sv_ticker.history(period="3mo")
+                cached_sv = _SV_HIST_CACHE.get(ticker)
+                if cached_sv and (now_ts - cached_sv[1]) < _SV_HIST_CACHE_TTL:
+                    sv_hist = cached_sv[0]
+                else:
+                    sv_ticker = t if t is not None else yf.Ticker(ticker)
+                    sv_hist = sv_ticker.history(period="3mo")
+                    if sv_hist is not None and not sv_hist.empty:
+                        _SV_HIST_CACHE[ticker] = (sv_hist, now_ts)
             if sv_hist is not None and not sv_hist.empty and len(sv_hist) >= 10:
                 c_s = sv_hist['Close']
                 h_s = sv_hist['High']
@@ -6670,6 +7819,59 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
             r=r,
         )
 
+        fallback_live_d_iv_pts = None
+        if expiry_filter.upper() != "ALL" and cboe_calls_df is not None and cboe_puts_df is not None:
+            try:
+                _bars_fb = (intraday_bars or {}).get("bars", []) or []
+                _sess_open = float(_bars_fb[0].get("o") or spot_price) if _bars_fb else float(spot_price)
+                _et_m = now_et_main.hour * 60 + now_et_main.minute
+                _el_m = max(15.0, min(390.0, float(_et_m) - 570.0)) if is_open_now else 390.0
+                _el_yr = _el_m / (24.0 * 60.0 * 365.25)
+                _fb_valid_exps = {
+                    _e for _e in valid_options
+                    if 2 <= (datetime.datetime.strptime(_e, "%Y-%m-%d").date() - today).days <= 60
+                }
+                _fb_candidates = []
+                for _side_fb, _df_fb in (("call", cboe_calls_df), ("put", cboe_puts_df)):
+                    if _df_fb is None or _df_fb.empty or "day_open" not in _df_fb.columns or not _fb_valid_exps:
+                        continue
+                    _sub = _df_fb[
+                        (_df_fb["expiration"].isin(_fb_valid_exps))
+                        & (_df_fb["strike"] >= spot_price * 0.96)
+                        & (_df_fb["strike"] <= spot_price * 1.04)
+                        & (_df_fb["volume"].fillna(0) >= 10)
+                        & (_df_fb["day_open"].fillna(0) > 0.12)
+                    ]
+                    if _sub.empty:
+                        continue
+                    for _rw in _sub.sort_values("volume", ascending=False).head(30).to_dict("records"):
+                        _fb_candidates.append((_side_fb, _rw))
+                _fb_candidates.sort(key=lambda x: float(x[1].get("volume") or 0.0), reverse=True)
+                _chain_iv_diffs = []
+                for _side_fb, _rw in _fb_candidates[:40]:
+                    _exp_s = str(_rw.get("expiration") or "")
+                    if not _exp_s:
+                        continue
+                    try:
+                        _dte_fb = (datetime.datetime.strptime(_exp_s, "%Y-%m-%d").date() - today).days
+                    except Exception:
+                        continue
+                    if not (2 <= _dte_fb <= 60):
+                        continue
+                    _k_fb = float(_rw.get("strike") or 0.0)
+                    _iv_fb = float(_rw.get("impliedVolatility") or 0.0)
+                    _dop_fb = float(_rw.get("day_open") or 0.0)
+                    if _k_fb <= 0 or _iv_fb <= 0.02 or _dop_fb <= 0.12:
+                        continue
+                    _t_now_fb = _effective_expiry_T(_dte_fb, is_open_now, now_et_main)
+                    _iv_open_fb = _bs_implied_vol(_dop_fb, _sess_open, _k_fb, _t_now_fb + _el_yr, r, _side_fb, init_iv=_iv_fb)
+                    if _iv_open_fb is not None and abs(_iv_fb - _iv_open_fb) < 0.25:
+                        _chain_iv_diffs.append((_iv_fb - _iv_open_fb) * 100.0)
+                if len(_chain_iv_diffs) >= 3:
+                    fallback_live_d_iv_pts = float(np.median(_chain_iv_diffs))
+            except Exception:
+                fallback_live_d_iv_pts = None
+
         # Compute Third-Order Gamma Greeks (Speed, Color, Zomma) & Live Dominance Attribution
         third_order_greeks = compute_third_order_greeks(
             ticker=ticker,
@@ -6683,6 +7885,9 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
             total_net_gex=total_net_gex,
             r=r,
             live_flow_net_usd=float((live_option_flow or {}).get("net_dealer_flow_m") or 0.0) * 1e6,
+            live_flow_series=(live_option_flow or {}).get("intraday_series") or [],
+            fallback_live_d_iv_pts=fallback_live_d_iv_pts,
+            prev_close=prev_close_val,
         )
 
         pillars = [
@@ -6731,10 +7936,26 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
 
         # Live freshness & market hours metadata (America/New_York)
         is_market_open, now_et, _ = _is_us_market_open_et()
+        fetched_at_et_str = now_et.strftime("%H:%M:%S ET")
+        session_date_str = (intraday_bars or {}).get("session_date", "") or now_et.strftime("%Y-%m-%d")
+        live_delta = _record_and_build_live_delta(
+            cache_key=cache_key,
+            session_date=session_date_str,
+            now_et_str=fetched_at_et_str,
+            spot_price=spot_price,
+            total_net_gex=total_net_gex,
+            total_call_vol=total_call_vol,
+            total_put_vol=total_put_vol,
+            call_wall=call_wall,
+            put_wall=put_wall,
+            zero_gamma=zero_gamma,
+            is_fast_live_tick=live_tick,
+        )
+        compute_ms = int((time.time() - compute_start_ts) * 1000)
         data_meta = {
             "source": data_source,
             "bars_source": (intraday_bars or {}).get("bars_source", ""),
-            "fetched_at_et": now_et.strftime("%H:%M:%S ET"),
+            "fetched_at_et": fetched_at_et_str,
             "fetched_date": now_et.strftime("%Y-%m-%d"),
             "session_date": (intraday_bars or {}).get("session_date", ""),
             "is_synthetic_bars": bool((intraday_bars or {}).get("is_synthetic", False)),
@@ -6743,12 +7964,31 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
             "today_contracts_traded": len([c for c in all_contracts_list if c.get("vol", 0) > 0]),
             "live_poll_samples": (live_option_flow or {}).get("live_poll_samples", 0),
             "cache_ttl_sec": dyn_ttl,
+            "is_fast_live_tick": bool(live_tick),
+            "tradier_spot_nbbo": bool(tradier_spot_used),
+            "tradier_overlay_expiries": tradier_overlay_meta.get("expiries", []),
+            "tradier_overlay_contracts": int(tradier_overlay_meta.get("contracts_updated", 0)),
+            "compute_ms": compute_ms,
         }
+
+        _bars_top = (intraday_bars or {}).get("bars", []) or []
+        _sess_open_top = float(_bars_top[0].get("o") or spot_price) if _bars_top else float(spot_price)
+        _intraday_chg_pct = round(((spot_price - _sess_open_top) / _sess_open_top) * 100.0, 2) if _sess_open_top > 0 else 0.0
+        _day_chg_pts = round(spot_price - prev_close_val, 2) if prev_close_val > 0 else round(spot_price - _sess_open_top, 2)
+        _day_chg_pct = round(((spot_price - prev_close_val) / prev_close_val) * 100.0, 2) if prev_close_val > 0 else _intraday_chg_pct
+        _gap_pct = round(((_sess_open_top - prev_close_val) / prev_close_val) * 100.0, 2) if (prev_close_val > 0 and _sess_open_top > 0) else 0.0
 
         result_payload = {
             "ticker": ticker.upper(),
             "spot_price": round(spot_price, 2),
+            "prev_close": round(prev_close_val, 2) if prev_close_val > 0 else None,
+            "session_open": round(_sess_open_top, 2),
+            "day_change_pts": _day_chg_pts,
+            "day_change_pct": _day_chg_pct,
+            "intraday_move_pct": _intraday_chg_pct,
+            "overnight_gap_pct": _gap_pct,
             "data_meta": data_meta,
+            "live_delta": live_delta,
             "live_option_flow": live_option_flow,
             "key_levels": {
                 "call_wall": call_wall,
@@ -6789,6 +8029,7 @@ def _compute_gex_profile_uncached(ticker: str, expiry_filter: str = "ALL") -> Di
                 "net_pressure_usd": (third_order_greeks.get("net_pressure") or {}).get("total_net_pressure_usd", 0.0),
             },
             "third_order_greeks": third_order_greeks,
+            "session_progression": third_order_greeks.get("session_progression"),
             "spotgamma_trace": spotgamma_trace,
             "volland": volland_data,
             "options_hedging_impact": options_hedging_impact,

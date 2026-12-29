@@ -135,7 +135,11 @@ def run_tradingview_sync():
     
     if results:
         for cat, items in results.items():
+            if not isinstance(items, list):
+                continue
             for item in items:
+                if not isinstance(item, dict) or "ticker" not in item:
+                    continue
                 mapped = category_map.get(cat, {"type": cat.replace("_", " ").title(), "priority": "Medium"})
                 flattened_alerts.append({
                     "ticker": item["ticker"],

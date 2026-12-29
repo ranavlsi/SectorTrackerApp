@@ -27,8 +27,12 @@ import SwingTradingSystem from './SwingTradingSystem';
 import OptionsIntelligenceScreener from './OptionsIntelligenceScreener';
 import WyckoffScreener from './WyckoffScreener';
 import ElliottWaveScreener from './ElliottWaveScreener';
+import ICTScreener from './ICTScreener';
 import GannScreener from './GannScreener';
+import MarketProfileScreener from './MarketProfileScreener';
+import FootprintScreener from './FootprintScreener';
 import StageCanslimScreener from './StageCanslimScreener';
+import CandlestickScreener from './CandlestickScreener';
 import RrgMoneyFlowDashboard from './RrgMoneyFlowDashboard';
 import RrgSmaDashboard from './RrgSmaDashboard';
 import SqueezeRadarDashboard from './SqueezeRadarDashboard';
@@ -36,6 +40,7 @@ import IntradayRadarDashboard from './IntradayRadarDashboard';
 import CleanUptrendDashboard from './CleanUptrendDashboard';
 import ExpertScreenersHub from './ExpertScreenersHub';
 import DailyTop3Report from './DailyTop3Report';
+import PremarketBriefDashboard from './PremarketBriefDashboard';
 const COLORS = [
   "#4facfe", "#00f2fe", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899",
   "#14b8a6", "#f97316", "#06b6d4", "#84cc16", "#a855f7", "#eab308", "#f43f5e",
@@ -64,6 +69,8 @@ const ScreenerCategories = {
   realsimple_framework: { title: "🛡️ Real Simple Framework (Ariel Hernandez)", icon: <Target color="#38bdf8" />, desc: "Ariel Hernandez's Core System: 3-Line Execution Dashboard (9-EMA / 21-EMA / 50-SMA alignment), Relative Strength Line vs SPY outperformance, Volatility Contraction (VCP), and 3-Tier Progressive Exposure Risk Sizing." },
   best_acting_stocks: { title: "🔥 Best-Acting Stock Apex Radar", icon: <Star color="#fbbf24" />, desc: "5-Pillar Institutional Scoring System: Ranks top leaders by Welles Wilder ADX Trend Strength, Relative Strength vs SPY, Bullish EMA Stacks, Volume Accumulation Footprints, and 52-Week High Proximity." },
   emerging_leaders: { title: "⚡ Emerging Market Leaders (Early Coiling)", icon: <Flame color="#3b82f6" />, desc: "4-Pillar Discovery Engine: Multi-agent quantitative model identifying early-stage market leaders coiling in tight bases with RS Line leading divergence, MA pinch (<5%), Pocket Pivots, and Volume Dry-Up (VDU)." },
+  ipo_leaders: { title: "🌟 IPO Leaders (Post-IPO Bases & Breakouts)", icon: <Rocket color="#00F0FF" />, desc: "4-Pillar Institutional IPO Engine: Scans recent operating-equity IPOs (3 weeks to 3 years old, non-ETF) holding IPO Anchored VWAP within 28% of Post-IPO ATH, ranked by Relative Strength vs SPY, VCP/Base tightness, and Up/Down Volume institutional accumulation." },
+  gap_finder: { title: "🧲 Gap Finder (≥7% Unfilled / Filled Today-Yest)", icon: <Zap color="#f59e0b" />, desc: "Strict ≥7% Gap Radar: Liquid non-ETF equities with a true open-air daily gap (≥7% up or down) that is either Completely Unfilled (0% touched virgin gap, within ≤8% of edge), Filled Today, or Filled Yesterday. Rejects all partially filled gaps and stale older fills." },
   deepvue_launchpad: { title: "DeepVue: Launchpad Setup", icon: <Rocket color="#f43f5e" />, desc: "TraderLion / Deepvue: Moving average convergence (21 SMA, 50 SMA, and 65 EMA pinch within 2.5%) with tight price action and Volume Dry-Up (VDU). Early low-risk entry inside bases." },
   chop_incubation_leaders: { title: "Next Leg Leaders (Chop Incubation)", icon: <ShieldCheck color="#10b981" />, desc: "William O'Neil's 5 Market Chop Rules: Stocks holding above their 50-day line with top-tier Relative Strength, tight base depth (<25%), and Volume Dry-Up (VDU) while the broader market consolidates." },
   relative_strength: { title: "Highest Relative Strength", icon: <TrendingUp color="#10b981" />, desc: "Top momentum stocks exhibiting the highest relative strength vs the S&P 500." },
@@ -368,7 +375,10 @@ function App() {
   // Intraday State
   const [intradayData, setIntradayData] = useState(null)
   const [intradayLoading, setIntradayLoading] = useState(false)
+  const [intradayStreamStatus, setIntradayStreamStatus] = useState('connecting')
   const [deepChartHandoff, setDeepChartHandoff] = useState(null)
+  const [mpHandoffTicker, setMpHandoffTicker] = useState(null)
+  const [fpHandoffTicker, setFpHandoffTicker] = useState(null)
   
   // Market Health State
   const [marketHealth, setMarketHealth] = useState(null)
@@ -715,26 +725,45 @@ function App() {
     };
   }, [])
 
-  // Ultra-fast 15s live tape polling while viewing Intraday Radar
+  // Zero-lag SSE live stream while viewing Intraday Radar
   useEffect(() => {
     if (activeTab !== 'intraday') return;
     let cancelled = false;
-    const pollIntraday = async () => {
+    setIntradayStreamStatus('connecting');
+    const es = new EventSource('/api/intraday_radar/stream');
+    es.onopen = () => {
+      if (!cancelled) setIntradayStreamStatus('live');
+    };
+    es.addEventListener('snapshot', (event) => {
       try {
-        const res = await fetch(`/intraday_results.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!event.data || cancelled) return;
+        const json = JSON.parse(event.data);
+        if (json && Array.isArray(json.results)) {
+          setIntradayData(json);
+          setIntradayStreamStatus('live');
+        }
+      } catch (err) {
+        console.debug("Intraday SSE parse skipped:", err);
+      }
+    });
+    es.onerror = () => {
+      if (!cancelled) setIntradayStreamStatus('reconnecting');
+    };
+    const fallbackInt = setInterval(async () => {
+      if (cancelled || es.readyState === EventSource.OPEN) return;
+      try {
+        const res = await fetch(`/api/intraday_radar?t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) return;
         const json = await res.json();
         if (!cancelled && json && Array.isArray(json.results)) {
           setIntradayData(json);
         }
-      } catch (err) {
-        console.debug("Intraday 15s poll skipped:", err);
-      }
-    };
-    const fastInterval = setInterval(pollIntraday, 15000);
+      } catch (_) {}
+    }, 10000);
     return () => {
       cancelled = true;
-      clearInterval(fastInterval);
+      clearInterval(fallbackInt);
+      es.close();
     };
   }, [activeTab]);
   
@@ -1108,15 +1137,19 @@ function App() {
     try {
       const endpoint = (forceLive === true || isAlreadyOnIntraday)
         ? `/api/intraday_radar?refresh=1&t=${Date.now()}`
-        : `/intraday_results.json?t=${Date.now()}`;
+        : `/api/intraday_radar?t=${Date.now()}`;
       const res = await fetch(endpoint, { cache: 'no-store' });
       const json = await res.json();
-      setIntradayData(json);
+      if (json && Array.isArray(json.results)) {
+        setIntradayData(json);
+      }
     } catch (err) {
       try {
         const resFallback = await fetch(`/intraday_results.json?t=${Date.now()}`, { cache: 'no-store' });
         const jsonFallback = await resFallback.json();
-        setIntradayData(jsonFallback);
+        if (jsonFallback && Array.isArray(jsonFallback.results)) {
+          setIntradayData(jsonFallback);
+        }
       } catch (e2) {
         console.error(e2);
       }
@@ -1203,6 +1236,19 @@ function App() {
           >
             <Trophy size={18} color="#fbbf24" /> Daily Top 3 🏆
           </button>
+          <button
+            data-testid="nav-premarket-brief"
+            className={activeTab === 'premarket_brief' ? 'tab-active' : ''}
+            onClick={() => setActiveTab('premarket_brief')}
+            style={{
+              background: activeTab === 'premarket_brief' ? undefined : 'rgba(245, 158, 11, 0.08)',
+              borderLeft: activeTab === 'premarket_brief' ? undefined : '3px solid #f59e0b',
+              color: activeTab === 'premarket_brief' ? undefined : '#fcd34d',
+              fontWeight: 800
+            }}
+          >
+            <Zap size={18} color="#f59e0b" /> Premarket Brief 🌅
+          </button>
           <button className={activeTab === 'dashboard' ? 'tab-active' : ''} onClick={() => setActiveTab('dashboard')}><Activity size={18} /> RRG Dashboard</button>
           <button
             className={activeTab === 'rrg_sma' ? 'tab-active' : ''}
@@ -1264,8 +1310,12 @@ function App() {
           <button className={activeTab === 'options_screener' ? 'tab-active' : ''} onClick={() => setActiveTab('options_screener')} style={{ color: activeTab === 'options_screener' ? '#38bdf8' : undefined }}><Zap size={18} color="#38bdf8" /> Options Screener ⚡</button>
           <button className={activeTab === 'wyckoff' ? 'tab-active' : ''} onClick={() => setActiveTab('wyckoff')} style={{ color: activeTab === 'wyckoff' ? '#10b981' : undefined }}><Landmark size={18} color="#10b981" /> Wyckoff Screener 🏛️</button>
           <button className={activeTab === 'elliott_wave' ? 'tab-active' : ''} onClick={() => setActiveTab('elliott_wave')} style={{ color: activeTab === 'elliott_wave' ? '#38bdf8' : undefined }}><Waves size={18} color="#38bdf8" /> Elliott Wave 🌊</button>
+          <button className={activeTab === 'ict' ? 'tab-active' : ''} onClick={() => setActiveTab('ict')} style={{ color: activeTab === 'ict' ? '#38bdf8' : undefined }}><Crosshair size={18} color="#38bdf8" /> ICT Smart Money 🏛️</button>
           <button className={activeTab === 'gann' ? 'tab-active' : ''} onClick={() => setActiveTab('gann')} style={{ color: activeTab === 'gann' ? '#fbbf24' : undefined }}><Compass size={18} color="#fbbf24" /> Gann Wheel 📐</button>
+          <button className={activeTab === 'market_profile' ? 'tab-active' : ''} onClick={() => setActiveTab('market_profile')} style={{ color: activeTab === 'market_profile' ? '#38bdf8' : undefined }}><Layers size={18} color="#38bdf8" /> Market Profile 📊</button>
+          <button className={activeTab === 'footprint' ? 'tab-active' : ''} onClick={() => setActiveTab('footprint')} style={{ color: activeTab === 'footprint' ? '#34d399' : undefined }}><BarChart2 size={18} color="#34d399" /> Footprint Order-Flow 👣</button>
           <button className={activeTab === 'stage_canslim' ? 'tab-active' : ''} onClick={() => setActiveTab('stage_canslim')} style={{ color: activeTab === 'stage_canslim' ? '#10b981' : undefined }}><Flame size={18} color="#10b981" /> Stage + CANSLIM 🚀</button>
+          <button className={activeTab === 'candlestick' ? 'tab-active' : ''} onClick={() => setActiveTab('candlestick')} style={{ color: activeTab === 'candlestick' ? '#f59e0b' : undefined }}><Flame size={18} color="#f59e0b" /> Candlestick Patterns 🕯️</button>
           <button className={activeTab === 'earnings' ? 'tab-active' : ''} onClick={() => setActiveTab('earnings')}><User size={18} /> AI Earnings</button>
           <button className={activeTab === 'zacks' ? 'tab-active' : ''} onClick={() => setActiveTab('zacks')}><BookOpen size={18} /> Zacks Fundamentals</button>
           <button className={activeTab === 'deepfundamentals' ? 'tab-active' : ''} onClick={() => setActiveTab('deepfundamentals')}><PieChartIcon size={18} /> Deep Fundamentals</button>
@@ -1383,7 +1433,7 @@ function App() {
                   <AlertCircle size={15} /> LIVE MARKET ALERTS ({globalLiveAlerts.length}):
                 </span>
                 <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>
-                  Latest: <strong style={{ color: '#fff' }}>{globalLiveAlerts[0]?.ticker}</strong> {globalLiveAlerts[0]?.msg || (globalLiveAlerts[0]?.pct_above ? `+${globalLiveAlerts[0].pct_above.toFixed(1)}%` : '')}
+                  Latest: <strong style={{ color: '#fff' }}>{globalLiveAlerts[0]?.ticker}</strong> {globalLiveAlerts[0]?.msg || (globalLiveAlerts[0]?.pct_above !== undefined ? `${globalLiveAlerts[0].pct_above >= 0 ? '+' : ''}${globalLiveAlerts[0].pct_above.toFixed(1)}%` : '')}
                 </span>
               </div>
               <button
@@ -1416,9 +1466,11 @@ function App() {
                             <strong style={{ color: '#fff', fontSize: '0.9rem' }}>{alert.ticker}</strong>
                             {alert.pct_above !== undefined ? (
                               <>
-                                <span style={{ color: '#ef4444', fontWeight: 'bold', fontSize: '0.85rem' }}>+{alert.pct_above.toFixed(2)}%</span>
+                                <span style={{ color: alert.pct_above >= 0 ? '#10b981' : '#fbbf24', fontWeight: 'bold', fontSize: '0.85rem' }}>
+                                  {alert.pct_above >= 0 ? '+' : ''}{Number(alert.pct_above).toFixed(2)}%
+                                </span>
                                 <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-                                    Brk: ${alert.trigger_price.toFixed(2)} ➔ <strong style={{color: '#fff'}}>${alert.price.toFixed(2)}</strong>
+                                    {alert.pct_above >= 0 ? 'Brk:' : 'Near:'} ${Number(alert.trigger_price || 0).toFixed(2)} ➔ <strong style={{color: '#fff'}}>${Number(alert.price || 0).toFixed(2)}</strong>
                                 </span>
                               </>
                             ) : (
@@ -1577,14 +1629,16 @@ function App() {
               }
             } else if (tab === 'volsurface') {
               if (targetTicker) {
-                setGexSearchInput(targetTicker);
-                fetchGexData(targetTicker);
+                const symClean = String(targetTicker).trim().toUpperCase();
+                setGexSearch(symClean);
+                setSearchedGex({ ticker: symClean, ts: Date.now() });
               }
               setActiveTab('volsurface');
             } else if (tab === 'gexprofiler') {
               if (targetTicker) {
-                setGexSearchInput(targetTicker);
-                fetchGexData(targetTicker);
+                const symClean = String(targetTicker).trim().toUpperCase();
+                setGexSearch(symClean);
+                setSearchedGex({ ticker: symClean, ts: Date.now() });
               }
               setActiveTab('gexprofiler');
             } else if (tab === 'ask_ai') {
@@ -1614,12 +1668,145 @@ function App() {
         <ElliottWaveScreener />
       )}
 
+      {activeTab === 'ict' && (
+        <ICTScreener
+          onInspectDeepChart={(sym) => {
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectGex={(sym) => {
+            const symClean = String(sym || '').trim().toUpperCase();
+            if (symClean) {
+              setGexSearch(symClean);
+              setSearchedGex({ ticker: symClean, ts: Date.now() });
+            }
+            setActiveTab('gexprofiler');
+          }}
+          onOpenFundamentals={(sym) => {
+            setDeepFundSearch(sym);
+            fetchDeepFundamentals(sym);
+            setActiveTab('deepfundamentals');
+          }}
+        />
+      )}
+
       {activeTab === 'gann' && (
-        <GannScreener />
+        <GannScreener
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+          onInspectDeepChart={(sym) => {
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+        />
+      )}
+
+      {activeTab === 'market_profile' && (
+        <MarketProfileScreener
+          initialTicker={mpHandoffTicker}
+          onClearInitialTicker={() => setMpHandoffTicker(null)}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+          onInspectDeepChart={(sym, opts = {}) => {
+            setDeepChartHandoff({
+              ticker: sym,
+              preset: opts.preset || '1D_1Y',
+              anchorDate: opts.anchorDate || '',
+              anchorLabel: opts.anchorLabel || 'AMT Volume Profile',
+              amtLevels: opts.amtLevels || null,
+              enableVolumeProfile: Boolean(opts.amtLevels),
+              ts: Date.now(),
+            });
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+        />
+      )}
+
+      {activeTab === 'footprint' && (
+        <FootprintScreener
+          initialTicker={fpHandoffTicker}
+          onClearInitialTicker={() => setFpHandoffTicker(null)}
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectDeepChart={(sym, opts = {}) => {
+            setDeepChartHandoff({
+              ticker: sym,
+              preset: opts.preset || '15M_5D',
+              anchorDate: opts.anchorDate || '',
+              anchorLabel: opts.anchorLabel || 'Footprint Order-Flow',
+              ts: Date.now(),
+            });
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+        />
       )}
 
       {activeTab === 'stage_canslim' && (
-        <StageCanslimScreener />
+        <StageCanslimScreener
+          onInspectDeepChart={(sym, opts = {}) => {
+            setDeepChartHandoff({
+              ticker: sym,
+              preset: opts.preset || '1Y_DAILY',
+              anchorDate: opts.anchorDate || '',
+              anchorLabel: opts.anchorLabel || 'Stage + CANSLIM',
+              ts: Date.now(),
+            });
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+        />
+      )}
+
+      {activeTab === 'candlestick' && (
+        <CandlestickScreener
+          onInspectDeepChart={(sym, opts = {}) => {
+            setDeepChartHandoff({
+              ticker: sym,
+              preset: opts.preset || '1Y_DAILY',
+              anchorDate: opts.anchorDate || '',
+              anchorLabel: opts.anchorLabel || 'Candlestick Pattern',
+              ts: Date.now(),
+            });
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+        />
       )}
 
       {activeTab === 'zacks' && (
@@ -1760,6 +1947,16 @@ function App() {
         />
       )}
 
+      {/* Institutional Premarket Brief Tab */}
+      {activeTab === 'premarket_brief' && (
+        <PremarketBriefDashboard
+          onTickerClick={(sym) => {
+            fetchTickerData(sym);
+            setActiveTab('chart');
+          }}
+        />
+      )}
+
       {/* Weekly Playbook Tab */}
       {activeTab === 'playbook' && (
         weeklyPlaybook ? (
@@ -1808,6 +2005,18 @@ function App() {
           fetchTickerData={fetchTickerData}
           multiTimeframeFocusList={multiTimeframeFocusList}
           emergingLeadersList={emergingLeadersList}
+          onRefreshData={(freshJson) => setData(freshJson)}
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+          onInspectStageCanslim={() => {
+            setActiveTab('stage_canslim');
+          }}
         />
       )}
 
@@ -1819,13 +2028,13 @@ function App() {
       {/* Sector Components Modal */}
       {modalData && (
         <div className="modal-overlay" onClick={() => setModalData(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '560px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '680px', maxHeight: '85vh', overflowY: 'auto' }}>
             <button className="modal-close" onClick={() => setModalData(null)}><X size={24} /></button>
             <h2 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#38bdf8' }}>
               <Activity /> {modalData.name} ({modalData.ticker})
             </h2>
             <p style={{ fontSize: '0.82rem', color: '#94a3b8', marginTop: '-6px', marginBottom: '14px' }}>
-              Click any component stock below to launch its Deep Institutional Chart & Stage Analysis.
+              Institutional Component Rankings · Stage, Ext (IDEAL/NORMAL/EXTENDED), ATR Trade Plans, Confluence &amp; Deep-Links
             </p>
             <div className="top-stocks-grid" style={{ gridTemplateColumns: '1fr', gap: '0.65rem' }}>
               {modalData.top_stocks && modalData.top_stocks.length > 0 ? (
@@ -1833,28 +2042,68 @@ function App() {
                   <div
                     key={stock.ticker}
                     className="stock-pill"
-                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.85rem 1rem', cursor: 'pointer' }}
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.78rem 0.95rem', cursor: 'pointer', gap: '10px', flexWrap: 'wrap' }}
                     onClick={() => fetchTickerData(stock.ticker)}
                   >
-                    <div>
-                      <strong style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#f8fafc', fontSize: '0.95rem' }}>
-                        {stock.ticker} <BarChart2 size={15} color="#38bdf8" />
+                    <div style={{ flex: '1 1 260px' }}>
+                      <strong style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: '#f8fafc', fontSize: '0.95rem', flexWrap: 'wrap' }}>
+                        {stock.ticker} <BarChart2 size={14} color="#38bdf8" />
+                        {stock.ext_flag && (
+                          <span style={{
+                            fontSize: '0.65rem', padding: '1px 6px', borderRadius: '4px', fontWeight: 800,
+                            background: stock.ext_flag === 'IDEAL' ? 'rgba(16,185,129,0.18)' : stock.ext_flag === 'EXTENDED' ? 'rgba(245,158,11,0.18)' : 'rgba(148,163,184,0.18)',
+                            color: stock.ext_flag === 'IDEAL' ? '#34d399' : stock.ext_flag === 'EXTENDED' ? '#fbbf24' : '#cbd5e1'
+                          }}>
+                            {stock.ext_flag}
+                          </span>
+                        )}
+                        {stock.atr_ext_20 != null && (
+                          <span style={{ fontSize: '0.65rem', color: stock.ext_guard === 'EXTENDED' ? '#fbbf24' : '#94a3b8', fontFamily: 'monospace' }}>
+                            {stock.atr_ext_20}xATR
+                          </span>
+                        )}
+                        {stock.earnings_risk_flag && (
+                          <span style={{ fontSize: '0.64rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(245,158,11,0.2)', color: '#fbbf24', fontWeight: 800 }}>
+                            ⚠️ EARN {stock.days_to_earnings}d
+                          </span>
+                        )}
                       </strong>
                       {stock.stage && (
-                        <span style={{ fontSize: '0.73rem', color: stock.stage.includes('2') ? '#10b981' : '#94a3b8' }}>
+                        <div style={{ fontSize: '0.73rem', color: stock.stage.includes('2') ? '#10b981' : '#94a3b8', marginTop: '2px' }}>
                           {stock.stage} {stock.momentum_text ? `• ${stock.momentum_text}` : ''}
-                        </span>
+                        </div>
+                      )}
+                      {stock.trade_plan?.entry && (
+                        <div style={{ fontSize: '0.68rem', color: '#cbd5e1', fontFamily: 'monospace', marginTop: '3px' }}>
+                          Plan: E${stock.trade_plan.entry} / S${stock.trade_plan.stop} / T1${stock.trade_plan.target_1} ({stock.trade_plan.rr_ratio}R)
+                        </div>
+                      )}
+                      {Array.isArray(stock.confluence_badges) && stock.confluence_badges.length > 0 && (
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                          {stock.confluence_badges.slice(0, 4).map((b, bi) => (
+                            <span key={bi} style={{
+                              fontSize: '0.62rem', padding: '1px 5px', borderRadius: '4px', fontWeight: 700,
+                              border: '1px solid rgba(56,189,248,0.3)', color: b.tone === 'bull' ? '#6ee7b7' : '#cbd5e1',
+                              background: 'rgba(15,23,42,0.75)'
+                            }}>{b.tag}</span>
+                          ))}
+                        </div>
                       )}
                     </div>
-                    <div style={{ textAlign: 'right', fontFamily: 'monospace' }}>
-                      <div style={{ color: stock.perf > 0 ? '#10b981' : '#ef4444', fontWeight: 800, fontSize: '0.9rem' }}>
+                    <div style={{ textAlign: 'right', fontFamily: 'monospace', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                      <div style={{ color: stock.perf > 0 ? '#10b981' : '#ef4444', fontWeight: 800, fontSize: '0.88rem' }}>
                         1D: {stock.perf > 0 ? '+' : ''}{Number(stock.perf || 0).toFixed(2)}%
                       </div>
                       {stock.rs_spy_1mo !== undefined && (
                         <div style={{ fontSize: '0.72rem', color: stock.rs_spy_1mo >= 0 ? '#38bdf8' : '#94a3b8' }}>
-                          1M RS vs SPY: {stock.rs_spy_1mo >= 0 ? '+' : ''}{Number(stock.rs_spy_1mo || 0).toFixed(1)}%
+                          1M RS: {stock.rs_spy_1mo >= 0 ? '+' : ''}{Number(stock.rs_spy_1mo || 0).toFixed(1)}%
                         </div>
                       )}
+                      <div style={{ display: 'flex', gap: '4px' }} onClick={(e) => e.stopPropagation()}>
+                        <button type="button" onClick={() => { setModalData(null); fetchTickerData(stock.ticker); }} style={{ cursor: 'pointer', fontSize: '0.65rem', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>Chart</button>
+                        <button type="button" onClick={() => { setModalData(null); setMpHandoffTicker(stock.ticker); setActiveTab('market_profile'); }} style={{ cursor: 'pointer', fontSize: '0.65rem', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>MP</button>
+                        <button type="button" onClick={() => { setModalData(null); setFpHandoffTicker(stock.ticker); setActiveTab('footprint'); }} style={{ cursor: 'pointer', fontSize: '0.65rem', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>FP</button>
+                      </div>
                     </div>
                   </div>
                 ))
@@ -1888,6 +2137,23 @@ function App() {
             setDeepFundamentalsTicker(ticker);
             setActiveTab('deepfundamentals');
           }}
+          onInspectFootprint={(sym) => {
+            setFpHandoffTicker(sym);
+            setActiveTab('footprint');
+          }}
+          onInspectMarketProfile={(sym) => {
+            setMpHandoffTicker(sym);
+            setActiveTab('market_profile');
+          }}
+          onInspectGex={(sym) => {
+            const symClean = String(sym || '').trim().toUpperCase();
+            if (symClean) {
+              setGexSearch(symClean);
+              setSearchedGex({ ticker: symClean, ts: Date.now() });
+            }
+            setActiveTab('gexprofiler');
+          }}
+          streamStatus={intradayStreamStatus}
           onRefresh={() => fetchIntradayAlerts(true)}
         />
       )}

@@ -1013,21 +1013,28 @@ export default function MarketHealthMacroStudio({
             { type: 'line', xref: 'x', yref: 'y5', x0: dates[0], x1: dates[dates.length - 1], y0: -300, y1: -300, line: { color: 'rgba(0, 230, 118, 0.4)', width: 1, dash: 'dot' } },
           );
         } else if (lowerRibbon === 'breadth') {
-          ribbonTitle = 'BREADTH % >50/200 SMA + ZWEIG 10D EMA';
+          const lastBar = histSlice[histSlice.length - 1] || {};
+          const last50 = Number(lastBar.pct_above_50 ?? 50).toFixed(1);
+          const last200 = Number(lastBar.pct_above_200 ?? 50).toFixed(1);
+          const lastZbt = Number(lastBar.zbt ?? 50).toFixed(1);
+          ribbonTitle = `BREADTH: <span style="color:#38bdf8">━ >50 SMA (${last50}%)</span> · <span style="color:#94a3b8">╌ >200 SMA (${last200}%)</span> · <span style="color:#fbbf24">━ Zweig 10D (${lastZbt}%)</span> <span style="color:#64748b">· 50% / 61.5% ZBT</span>`;
           y5Config = { ...y5Config, range: [0, 100], ticksuffix: '%' };
           traces.push(
             {
               type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_50 ?? 50)),
               xaxis: 'x', yaxis: 'y5', name: '% > 50 SMA', fill: 'tozeroy',
               fillcolor: 'rgba(56, 189, 248, 0.14)', line: { color: '#38bdf8', width: 2 },
+              hovertemplate: '%{x}<br><b>% > 50 SMA</b>: %{y:.1f}%<extra></extra>',
             },
             {
               type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_200 ?? 50)),
               xaxis: 'x', yaxis: 'y5', name: '% > 200 SMA', line: { color: '#94a3b8', width: 1.3, dash: 'dash' },
+              hovertemplate: '%{x}<br><b>% > 200 SMA</b>: %{y:.1f}%<extra></extra>',
             },
             {
               type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.zbt ?? 50)),
               xaxis: 'x', yaxis: 'y5', name: 'Zweig 10D EMA', line: { color: '#fbbf24', width: 1.6 },
+              hovertemplate: '%{x}<br><b>Zweig 10D EMA</b>: %{y:.1f}%<extra></extra>',
             },
           );
           shapes.push(
@@ -1197,6 +1204,30 @@ export default function MarketHealthMacroStudio({
           return histSlice.map((d) => Number((((Number(d[key] ?? base)) / Math.max(base, 1e-6)) * 100).toFixed(2)));
         };
 
+        const rspArr = mkIdx('rsp_spy_ratio', 0.28);
+        const qqqArr = mkIdx('qqq_spy_ratio', 0.9);
+        const smhArr = mkIdx('smh_spy_ratio', 0.35);
+        const xlkArr = mkIdx('xlk_xlu_ratio', 4.0);
+        const xlyArr = mkIdx('xly_xlp_ratio', 2.0);
+
+        const lastBar = histSlice[histSlice.length - 1] || {};
+        const lastMcoNum = Number(lastBar.mco ?? 0);
+        const lastMco = `${lastMcoNum >= 0 ? '+' : ''}${lastMcoNum.toFixed(1)}`;
+        const lastSum = Number(lastBar.summation_index ?? 0).toFixed(0);
+        const last20 = Number(lastBar.pct_above_20 ?? 50).toFixed(1);
+        const last50 = Number(lastBar.pct_above_50 ?? 50).toFixed(1);
+        const last200 = Number(lastBar.pct_above_200 ?? 50).toFixed(1);
+        const lastZbt = Number(lastBar.zbt ?? 50).toFixed(1);
+        const lastNH = Math.round(Number(lastBar.new_highs ?? 0));
+        const lastNL = Math.round(Math.abs(Number(lastBar.new_lows ?? 0)));
+        const lastNHNLNum = Number(lastBar.nhnl_10 ?? 0);
+        const lastNHNL = `${lastNHNLNum >= 0 ? '+' : ''}${lastNHNLNum.toFixed(1)}`;
+        const lastRsp = Number(rspArr[rspArr.length - 1] ?? 100).toFixed(1);
+        const lastQqq = Number(qqqArr[qqqArr.length - 1] ?? 100).toFixed(1);
+        const lastSmh = Number(smhArr[smhArr.length - 1] ?? 100).toFixed(1);
+        const lastXlk = Number(xlkArr[xlkArr.length - 1] ?? 100).toFixed(1);
+        const lastXly = Number(xlyArr[xlyArr.length - 1] ?? 100).toFixed(1);
+
         const buyB = [];
         const sellB = [];
         let lastBuyB = -99;
@@ -1213,44 +1244,120 @@ export default function MarketHealthMacroStudio({
 
         traces = [
           // 1. MCO + Summation (x, y)
-          { type: 'bar', x: dates, y: mcoArr, xaxis: 'x', yaxis: 'y', name: 'MCO', marker: { color: mcoArr.map((v) => (v >= 0 ? '#00E676' : '#ff3366')) } },
-          { type: 'scatter', mode: 'lines', x: dates, y: sumArr, xaxis: 'x', yaxis: 'y5', name: 'Summation', line: { color: '#38bdf8', width: 1.6, dash: 'dot' } },
-          { type: 'scatter', mode: 'markers', x: buyB.map((d) => d.date), y: buyB.map((d) => d.mco), xaxis: 'x', yaxis: 'y', name: '▲ MCO Buy', marker: { symbol: 'triangle-up', size: 9, color: '#00E676', line: { color: '#052e16', width: 1 } } },
-          { type: 'scatter', mode: 'markers', x: sellB.map((d) => d.date), y: sellB.map((d) => d.mco), xaxis: 'x', yaxis: 'y', name: '▼ MCO Sell', marker: { symbol: 'triangle-down', size: 9, color: '#ff3366', line: { color: '#450a0a', width: 1 } } },
+          {
+            type: 'bar', x: dates, y: mcoArr, xaxis: 'x', yaxis: 'y', name: 'MCO',
+            marker: { color: mcoArr.map((v) => (v >= 0 ? '#00E676' : '#ff3366')) },
+            hovertemplate: '%{x}<br><b>McClellan Osc (MCO)</b>: %{y:+.1f}<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: sumArr, xaxis: 'x', yaxis: 'y5', name: 'Summation',
+            line: { color: '#38bdf8', width: 1.6, dash: 'dot' },
+            hovertemplate: '%{x}<br><b>McClellan Summation</b>: %{y:,.0f}<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'markers', x: buyB.map((d) => d.date), y: buyB.map((d) => d.mco), xaxis: 'x', yaxis: 'y', name: '▲ MCO Buy',
+            marker: { symbol: 'triangle-up', size: 9, color: '#00E676', line: { color: '#052e16', width: 1 } },
+            hovertemplate: '%{x}<br><b>▲ MCO BUY Hook</b>: %{y:+.1f}<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'markers', x: sellB.map((d) => d.date), y: sellB.map((d) => d.mco), xaxis: 'x', yaxis: 'y', name: '▼ MCO Sell',
+            marker: { symbol: 'triangle-down', size: 9, color: '#ff3366', line: { color: '#450a0a', width: 1 } },
+            hovertemplate: '%{x}<br><b>▼ MCO SELL Climax</b>: %{y:+.1f}<extra></extra>',
+          },
 
           // 2. % > SMAs + Zweig Thrust (x2, y2)
-          { type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_20 ?? 50)), xaxis: 'x2', yaxis: 'y2', name: '>20 SMA', line: { color: '#38bdf8', width: 1.3 } },
-          { type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_50 ?? 50)), xaxis: 'x2', yaxis: 'y2', name: '>50 SMA', line: { color: '#00F0FF', width: 2.3 } },
-          { type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_200 ?? 50)), xaxis: 'x2', yaxis: 'y2', name: '>200 SMA', line: { color: '#94a3b8', width: 1.4, dash: 'dash' } },
-          { type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.zbt ?? 50)), xaxis: 'x2', yaxis: 'y2', name: 'Zweig 10D', line: { color: '#fbbf24', width: 1.8 } },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_20 ?? 50)), xaxis: 'x2', yaxis: 'y2', name: '>20 SMA',
+            line: { color: '#38bdf8', width: 1.3 },
+            hovertemplate: '%{x}<br><b>% > 20 SMA (Short-Term)</b>: %{y:.1f}%<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_50 ?? 50)), xaxis: 'x2', yaxis: 'y2', name: '>50 SMA',
+            line: { color: '#00F0FF', width: 2.3 },
+            hovertemplate: '%{x}<br><b>% > 50 SMA (Intermediate)</b>: %{y:.1f}%<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.pct_above_200 ?? 50)), xaxis: 'x2', yaxis: 'y2', name: '>200 SMA',
+            line: { color: '#94a3b8', width: 1.4, dash: 'dash' },
+            hovertemplate: '%{x}<br><b>% > 200 SMA (Long-Term)</b>: %{y:.1f}%<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.zbt ?? 50)), xaxis: 'x2', yaxis: 'y2', name: 'Zweig 10D',
+            line: { color: '#fbbf24', width: 1.8 },
+            hovertemplate: '%{x}<br><b>Zweig 10D Thrust EMA</b>: %{y:.1f}%<extra></extra>',
+          },
 
           // 3. New Highs vs New Lows + 10D MA (x3, y3)
-          { type: 'bar', x: dates, y: histSlice.map((d) => Number(d.new_highs ?? 0)), xaxis: 'x3', yaxis: 'y3', name: 'New Highs', marker: { color: 'rgba(0, 230, 118, 0.78)' } },
-          { type: 'bar', x: dates, y: histSlice.map((d) => -Math.abs(Number(d.new_lows ?? 0))), xaxis: 'x3', yaxis: 'y3', name: 'New Lows (-)', marker: { color: 'rgba(255, 51, 102, 0.78)' } },
-          { type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.nhnl_10 ?? 0)), xaxis: 'x3', yaxis: 'y3', name: '10D Diff MA', line: { color: '#00F0FF', width: 2 } },
+          {
+            type: 'bar', x: dates, y: histSlice.map((d) => Number(d.new_highs ?? 0)), xaxis: 'x3', yaxis: 'y3', name: 'New Highs',
+            marker: { color: 'rgba(0, 230, 118, 0.78)' },
+            hovertemplate: '%{x}<br><b>20D New Highs</b>: %{y:.0f}<extra></extra>',
+          },
+          {
+            type: 'bar', x: dates, y: histSlice.map((d) => -Math.abs(Number(d.new_lows ?? 0))), xaxis: 'x3', yaxis: 'y3', name: 'New Lows (-)',
+            marker: { color: 'rgba(255, 51, 102, 0.78)' },
+            hovertemplate: '%{x}<br><b>20D New Lows</b>: %{y:.0f}<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: histSlice.map((d) => Number(d.nhnl_10 ?? 0)), xaxis: 'x3', yaxis: 'y3', name: '10D Diff MA',
+            line: { color: '#00F0FF', width: 2 },
+            hovertemplate: '%{x}<br><b>10D Net NH-NL Diff MA</b>: %{y:+.1f}<extra></extra>',
+          },
 
           // 4. Indexed Style Participation Ratios Base=100 (x4, y4)
-          { type: 'scatter', mode: 'lines', x: dates, y: mkIdx('rsp_spy_ratio', 0.28), xaxis: 'x4', yaxis: 'y4', name: 'RSP/SPY (Equal)', line: { color: '#00E676', width: 2.1 } },
-          { type: 'scatter', mode: 'lines', x: dates, y: mkIdx('qqq_spy_ratio', 0.9), xaxis: 'x4', yaxis: 'y4', name: 'QQQ/SPY (Tech)', line: { color: '#c084fc', width: 1.8 } },
-          { type: 'scatter', mode: 'lines', x: dates, y: mkIdx('smh_spy_ratio', 0.35), xaxis: 'x4', yaxis: 'y4', name: 'SMH/SPY (Semis)', line: { color: '#fbbf24', width: 1.6 } },
-          { type: 'scatter', mode: 'lines', x: dates, y: mkIdx('xlk_xlu_ratio', 4.0), xaxis: 'x4', yaxis: 'y4', name: 'XLK/XLU (Risk)', line: { color: '#38bdf8', width: 1.5, dash: 'dot' } },
-          { type: 'scatter', mode: 'lines', x: dates, y: mkIdx('xly_xlp_ratio', 2.0), xaxis: 'x4', yaxis: 'y4', name: 'XLY/XLP (Cons)', line: { color: '#fb7185', width: 1.4, dash: 'dash' } },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: rspArr, xaxis: 'x4', yaxis: 'y4', name: 'RSP/SPY (Equal)',
+            line: { color: '#00E676', width: 2.1 },
+            hovertemplate: '%{x}<br><b>RSP/SPY (Equal-Weight Breadth)</b>: %{y:.2f} (Base=100)<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: qqqArr, xaxis: 'x4', yaxis: 'y4', name: 'QQQ/SPY (Tech)',
+            line: { color: '#c084fc', width: 1.8 },
+            hovertemplate: '%{x}<br><b>QQQ/SPY (Nasdaq Tech Lead)</b>: %{y:.2f} (Base=100)<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: smhArr, xaxis: 'x4', yaxis: 'y4', name: 'SMH/SPY (Semis)',
+            line: { color: '#fbbf24', width: 1.6 },
+            hovertemplate: '%{x}<br><b>SMH/SPY (Semiconductors)</b>: %{y:.2f} (Base=100)<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: xlkArr, xaxis: 'x4', yaxis: 'y4', name: 'XLK/XLU (Risk)',
+            line: { color: '#38bdf8', width: 1.5, dash: 'dot' },
+            hovertemplate: '%{x}<br><b>XLK/XLU (Tech vs Utilities Risk-On)</b>: %{y:.2f} (Base=100)<extra></extra>',
+          },
+          {
+            type: 'scatter', mode: 'lines', x: dates, y: xlyArr, xaxis: 'x4', yaxis: 'y4', name: 'XLY/XLP (Cons)',
+            line: { color: '#fb7185', width: 1.4, dash: 'dash' },
+            hovertemplate: '%{x}<br><b>XLY/XLP (Discretionary vs Staples)</b>: %{y:.2f} (Base=100)<extra></extra>',
+          },
         ];
 
         layout = {
           paper_bgcolor: '#060910',
           plot_bgcolor: '#090d16',
-          height: 550,
-          margin: { l: 48, r: 22, t: 26, b: 26 },
+          height: 625,
+          margin: { l: 48, r: 54, t: 54, b: 28 },
           barmode: 'relative',
           showlegend: false,
           hovermode: 'closest',
           dragmode: 'pan',
           annotations: [
-            { xref: 'paper', yref: 'paper', x: 0.0, y: 1.025, xanchor: 'left', yanchor: 'bottom', text: '<b>McCLELLAN OSCILLATOR & SUMMATION INDEX</b>', showarrow: false, font: { size: 9, color: '#e2e8f0', family: 'JetBrains Mono, monospace' } },
-            { xref: 'paper', yref: 'paper', x: 0.54, y: 1.025, xanchor: 'left', yanchor: 'bottom', text: '<b>SMA PARTICIPATION (% >20/50/200) + ZWEIG THRUST</b>', showarrow: false, font: { size: 9, color: '#00F0FF', family: 'JetBrains Mono, monospace' } },
-            { xref: 'paper', yref: 'paper', x: 0.0, y: 0.435, xanchor: 'left', yanchor: 'bottom', text: '<b>20D NEW HIGHS vs NEW LOWS + 10D NET MA</b>', showarrow: false, font: { size: 9, color: '#00E676', family: 'JetBrains Mono, monospace' } },
-            { xref: 'paper', yref: 'paper', x: 0.54, y: 0.435, xanchor: 'left', yanchor: 'bottom', text: '<b>RELATIVE BREADTH RATIOS (BASE = 100 START)</b>', showarrow: false, font: { size: 9, color: '#fbbf24', family: 'JetBrains Mono, monospace' } },
+            // Panel 1 Header + Per-Signal Key
+            { xref: 'paper', yref: 'paper', x: 0.0, y: 1.032, xanchor: 'left', yanchor: 'bottom', text: '<b>1. McCLELLAN OSCILLATOR &amp; SUMMATION INDEX</b>', showarrow: false, font: { size: 9, color: '#e2e8f0', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'paper', x: 0.0, y: 0.968, xanchor: 'left', yanchor: 'bottom', text: `<span style="color:#00E676">■ MCO +</span> <span style="color:#ff3366">■ MCO −</span> <span style="color:#cbd5e1">(${lastMco})</span> · <span style="color:#38bdf8">┈ Summation (${lastSum})</span> · <span style="color:#00E676">▲ Buy</span> <span style="color:#ff3366">▼ Sell</span>`, showarrow: false, font: { size: 8.2, color: '#94a3b8', family: 'JetBrains Mono, monospace' } },
+            // Panel 2 Header + Per-Signal Key + Threshold Tags
+            { xref: 'paper', yref: 'paper', x: 0.54, y: 1.032, xanchor: 'left', yanchor: 'bottom', text: '<b>2. SMA PARTICIPATION (% &gt;20/50/200) + ZWEIG THRUST</b>', showarrow: false, font: { size: 9, color: '#00F0FF', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'paper', x: 0.54, y: 0.968, xanchor: 'left', yanchor: 'bottom', text: `<span style="color:#38bdf8">━ &gt;20 SMA (${last20}%)</span> · <span style="color:#00F0FF">━ &gt;50 SMA (${last50}%)</span> · <span style="color:#94a3b8">╌ &gt;200 SMA (${last200}%)</span> · <span style="color:#fbbf24">━ Zweig 10D (${lastZbt}%)</span>`, showarrow: false, font: { size: 8.2, color: '#94a3b8', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'y2', x: 0.998, y: 61.5, xanchor: 'left', yanchor: 'middle', text: ' 61.5% ZBT', showarrow: false, font: { size: 7.5, color: '#00E676', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'y2', x: 0.998, y: 50, xanchor: 'left', yanchor: 'middle', text: ' 50%', showarrow: false, font: { size: 7.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'y2', x: 0.998, y: 40, xanchor: 'left', yanchor: 'middle', text: ' 40% OS', showarrow: false, font: { size: 7.5, color: '#ff3366', family: 'JetBrains Mono, monospace' } },
+            // Panel 3 Header + Per-Signal Key
+            { xref: 'paper', yref: 'paper', x: 0.0, y: 0.452, xanchor: 'left', yanchor: 'bottom', text: '<b>3. 20D NEW HIGHS vs NEW LOWS + 10D NET MA</b>', showarrow: false, font: { size: 9, color: '#00E676', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'paper', x: 0.0, y: 0.388, xanchor: 'left', yanchor: 'bottom', text: `<span style="color:#00E676">■ Highs (${lastNH})</span> · <span style="color:#ff3366">■ Lows (${lastNL})</span> · <span style="color:#00F0FF">━ 10D Net MA (${lastNHNL})</span>`, showarrow: false, font: { size: 8.2, color: '#94a3b8', family: 'JetBrains Mono, monospace' } },
+            // Panel 4 Header + Per-Signal Key (2 wrapped lines) + Baseline Tag
+            { xref: 'paper', yref: 'paper', x: 0.54, y: 0.474, xanchor: 'left', yanchor: 'bottom', text: '<b>4. RELATIVE BREADTH RATIOS (BASE = 100 START)</b>', showarrow: false, font: { size: 9, color: '#fbbf24', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'paper', x: 0.54, y: 0.384, xanchor: 'left', yanchor: 'bottom', align: 'left', text: `<span style="color:#00E676">━ RSP/SPY Equal (${lastRsp})</span> · <span style="color:#c084fc">━ QQQ/SPY Tech (${lastQqq})</span> · <span style="color:#fbbf24">━ SMH/SPY Semis (${lastSmh})</span><br><span style="color:#38bdf8">┈ XLK/XLU Risk-On (${lastXlk})</span> · <span style="color:#fb7185">╌ XLY/XLP Consumer (${lastXly})</span>`, showarrow: false, font: { size: 8.2, color: '#94a3b8', family: 'JetBrains Mono, monospace' } },
+            { xref: 'paper', yref: 'y4', x: 0.998, y: 100, xanchor: 'left', yanchor: 'middle', text: ' Base 100', showarrow: false, font: { size: 7.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' } },
           ],
           shapes: [
             { type: 'line', xref: 'x2', yref: 'y2', x0: dates[0], x1: dates[dates.length - 1], y0: 50, y1: 50, line: { color: 'rgba(148,163,184,0.45)', width: 1, dash: 'dash' } },
@@ -1259,14 +1366,14 @@ export default function MarketHealthMacroStudio({
             { type: 'line', xref: 'x4', yref: 'y4', x0: dates[0], x1: dates[dates.length - 1], y0: 100, y1: 100, line: { color: 'rgba(255,255,255,0.22)', width: 1, dash: 'dot' } },
           ],
           xaxis: { domain: [0.00, 0.455], anchor: 'y', matches: 'x3', showticklabels: false, gridcolor: 'rgba(255,255,255,0.04)' },
-          yaxis: { domain: [0.55, 1.00], anchor: 'x', range: [bMin - bPad, bMax + bPad], tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
+          yaxis: { domain: [0.585, 0.955], anchor: 'x', range: [bMin - bPad, bMax + bPad], tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
           yaxis5: { overlaying: 'y', side: 'right', anchor: 'x', showgrid: false, showticklabels: false },
           xaxis2: { domain: [0.54, 0.995], anchor: 'y2', matches: 'x3', showticklabels: false, gridcolor: 'rgba(255,255,255,0.04)' },
-          yaxis2: { domain: [0.55, 1.00], anchor: 'x2', range: [0, 100], ticksuffix: '%', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
+          yaxis2: { domain: [0.585, 0.955], anchor: 'x2', range: [0, 100], ticksuffix: '%', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
           xaxis3: { domain: [0.00, 0.455], anchor: 'y3', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.04)', nticks: 6 },
-          yaxis3: { domain: [0.00, 0.415], anchor: 'x3', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
+          yaxis3: { domain: [0.00, 0.375], anchor: 'x3', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
           xaxis4: { domain: [0.54, 0.995], anchor: 'y4', matches: 'x3', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.04)', nticks: 6 },
-          yaxis4: { domain: [0.00, 0.415], anchor: 'x4', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
+          yaxis4: { domain: [0.00, 0.375], anchor: 'x4', tickfont: { size: 8.5, color: '#94a3b8' }, gridcolor: 'rgba(255,255,255,0.05)' },
         };
       } else if (viewMode === 'vol_credit') {
         // =========================================================================
@@ -2259,15 +2366,43 @@ export default function MarketHealthMacroStudio({
               </>
             )}
             {viewMode === 'breadth' && (
-              <>
-                <span><strong style={{ color: '#00E676' }}>EMERALD/CRIMSON</strong> MCO · New Highs/Lows</span>
-                <span><strong style={{ color: '#00F0FF' }}>CYAN</strong> &gt;50 SMA · 10D NH-NL MA</span>
-                <span><strong style={{ color: '#38bdf8' }}>BLUE</strong> &gt;20 SMA · RSP/SPY</span>
-                <span><strong style={{ color: '#94a3b8' }}>SLATE</strong> &gt;200 SMA</span>
-                <span><strong style={{ color: '#fbbf24' }}>GOLD</strong> Zweig 10D · SMH/SPY · XLK/XLU</span>
-                <span><strong style={{ color: '#c084fc' }}>VIOLET</strong> QQQ/SPY · XLY/XLP</span>
-                <span><strong style={{ color: '#00E676' }}>▲ BUY</strong> / <strong style={{ color: '#ff3366' }}>▼ SELL</strong> MCO Pivots</span>
-              </>
+              <div className="mhm-breadth-legend-grid" data-testid="breadth-signal-legend">
+                <div className="mhm-breadth-legend-card">
+                  <div className="mhm-breadth-legend-title">1. McCLELLAN &amp; SUMMATION</div>
+                  <div className="mhm-breadth-legend-items">
+                    <span><i className="mhm-swatch bar" style={{ background: '#00E676' }} /> / <i className="mhm-swatch bar" style={{ background: '#ff3366' }} /> MCO (+ / − Thrust)</span>
+                    <span><i className="mhm-swatch dotted" style={{ borderColor: '#38bdf8' }} /> Summation (Trend)</span>
+                    <span><strong style={{ color: '#00E676' }}>▲ BUY</strong> / <strong style={{ color: '#ff3366' }}>▼ SELL</strong> Pivots</span>
+                  </div>
+                </div>
+                <div className="mhm-breadth-legend-card">
+                  <div className="mhm-breadth-legend-title">2. SMA PARTICIPATION + ZWEIG</div>
+                  <div className="mhm-breadth-legend-items">
+                    <span><i className="mhm-swatch solid" style={{ background: '#38bdf8' }} /> &gt;20 SMA (Fast)</span>
+                    <span><i className="mhm-swatch solid" style={{ background: '#00F0FF' }} /> &gt;50 SMA (Core)</span>
+                    <span><i className="mhm-swatch dashed" style={{ borderColor: '#94a3b8' }} /> &gt;200 SMA (Regime)</span>
+                    <span><i className="mhm-swatch solid" style={{ background: '#fbbf24' }} /> Zweig 10D (&ge;61.5% ZBT)</span>
+                  </div>
+                </div>
+                <div className="mhm-breadth-legend-card">
+                  <div className="mhm-breadth-legend-title">3. 20D HIGHS vs LOWS</div>
+                  <div className="mhm-breadth-legend-items">
+                    <span><i className="mhm-swatch bar" style={{ background: '#00E676' }} /> 20D New Highs (+)</span>
+                    <span><i className="mhm-swatch bar" style={{ background: '#ff3366' }} /> 20D New Lows (−)</span>
+                    <span><i className="mhm-swatch solid" style={{ background: '#00F0FF' }} /> 10D Net NH−NL MA</span>
+                  </div>
+                </div>
+                <div className="mhm-breadth-legend-card">
+                  <div className="mhm-breadth-legend-title">4. RELATIVE BREADTH (BASE=100)</div>
+                  <div className="mhm-breadth-legend-items">
+                    <span><i className="mhm-swatch solid" style={{ background: '#00E676' }} /> RSP/SPY (Equal-Wt)</span>
+                    <span><i className="mhm-swatch solid" style={{ background: '#c084fc' }} /> QQQ/SPY (Nasdaq Tech)</span>
+                    <span><i className="mhm-swatch solid" style={{ background: '#fbbf24' }} /> SMH/SPY (Semis)</span>
+                    <span><i className="mhm-swatch dotted" style={{ borderColor: '#38bdf8' }} /> XLK/XLU (Risk-On)</span>
+                    <span><i className="mhm-swatch dashed" style={{ borderColor: '#fb7185' }} /> XLY/XLP (Cons Cyclical)</span>
+                  </div>
+                </div>
+              </div>
             )}
             {viewMode === 'vol_credit' && (
               <>

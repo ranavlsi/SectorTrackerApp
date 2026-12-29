@@ -2,9 +2,10 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Landmark, TrendingUp, TrendingDown, ShieldAlert, CheckCircle2,
   Zap, Search, RefreshCw, SlidersHorizontal, Layers,
-  X, Sparkles, Target, Compass,
+  X, Sparkles, Target, Compass, Info,
   ZoomIn, ZoomOut, RotateCcw, LayoutGrid, List, Copy, Check, Activity
 } from 'lucide-react';
+import TerminalInfoGuide, { WYCKOFF_GUIDE_TABS } from './TerminalInfoGuide';
 import './WyckoffScreener.css';
 
 export default function WyckoffScreener({ onInspectDeepChart } = {}) {
@@ -27,6 +28,7 @@ export default function WyckoffScreener({ onInspectDeepChart } = {}) {
   // Modal State for interactive deep chart inspection
   const [activeStock, setActiveStock] = useState(null);
   const [copiedTicket, setCopiedTicket] = useState(false);
+  const [showInfoGuide, setShowInfoGuide] = useState(false);
 
   const formatCap = (capB) => {
     if (capB == null || isNaN(capB)) return '—';
@@ -283,6 +285,25 @@ Entry: $${ps.entry?.toFixed(2)} | Stop: $${ps.stop_loss?.toFixed(2)} | T1: $${ps
               <RefreshCw size={15} className={refreshing ? 'spin-animation' : ''} />
               {refreshing ? 'Scanning Lakehouse...' : 'Rescan Market'}
             </button>
+
+            <button
+              type="button"
+              data-testid="wyckoff-info-btn"
+              className="wyckoff-refresh-btn"
+              style={
+                showInfoGuide
+                  ? {
+                      borderColor: '#38bdf8',
+                      color: '#38bdf8',
+                      background: 'rgba(56, 189, 248, 0.16)',
+                    }
+                  : undefined
+              }
+              onClick={() => setShowInfoGuide((v) => !v)}
+            >
+              <Info size={15} />
+              Info Guide
+            </button>
           </div>
         </div>
 
@@ -348,6 +369,15 @@ Entry: $${ps.entry?.toFixed(2)} | Stop: $${ps.stop_loss?.toFixed(2)} | T1: $${ps
           </div>
         )}
       </div>
+
+      {showInfoGuide && (
+        <TerminalInfoGuide
+          title="Institutional Wyckoff Command Terminal — Guide & Playbook"
+          accentColor="#38bdf8"
+          tabs={WYCKOFF_GUIDE_TABS}
+          onClose={() => setShowInfoGuide(false)}
+        />
+      )}
 
       {/* 2. DUAL SPOTLIGHT ARENA: #1 ACCUMULATION ALPHA VS #1 DISTRIBUTION WARNING */}
       {!loading && (topAccumulation || topDistribution) && (

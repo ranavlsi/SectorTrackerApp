@@ -34,9 +34,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR = os.path.dirname(BASE_DIR)
 PUBLIC_DIR = os.path.join(os.path.dirname(BACKEND_DIR), "public")
 MARKET_HEALTH_PATH = os.path.join(PUBLIC_DIR, "market_health.json")
+MARKET_PROFILE_PATH = os.path.join(BACKEND_DIR, "data", "market_profile_screener.json")
 
 _PBPE_CACHE: Dict[str, Tuple[Dict[str, Any], float]] = {}
 _MACRO_CACHE: Tuple[Optional[Dict[str, Any]], float] = (None, 0.0)
+_AMT_CACHE: Tuple[Dict[str, Dict[str, Any]], float] = ({}, 0.0)
 _CACHE_LOCK = threading.Lock()
 
 
@@ -95,6 +97,32 @@ def _load_macro_context() -> Dict[str, Any]:
 
     _MACRO_CACHE = (ctx, now_ts)
     return ctx
+
+
+def _load_cached_amt_context(ticker: str) -> Optional[Dict[str, Any]]:
+    """Fast mtime-cached lookup into market_profile_screener.json for live 30m TPO context."""
+    global _AMT_CACHE
+    sym = str(ticker or "").upper().strip()
+    if not sym or not os.path.exists(MARKET_PROFILE_PATH):
+        return None
+    try:
+        mtime = os.path.getmtime(MARKET_PROFILE_PATH)
+        with _CACHE_LOCK:
+            mp_map, cached_mtime = _AMT_CACHE
+        if not mp_map or mtime > cached_mtime:
+            with open(MARKET_PROFILE_PATH, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            new_map: Dict[str, Dict[str, Any]] = {}
+            for row in raw.get("stocks") or []:
+                t_key = str(row.get("ticker") or "").upper().strip()
+                if t_key:
+                    new_map[t_key] = row
+            with _CACHE_LOCK:
+                _AMT_CACHE = (new_map, mtime)
+            mp_map = new_map
+        return mp_map.get(sym)
+    except Exception:
+        return None
 
 
 def _score_from_components(
@@ -226,13 +254,21 @@ def _score_from_components(
 
     touches = int(pillar_a.get("touch_count") or 0)
     poc_shift = str(pillar_b.get("poc_shift") or "FLAT")
+    poc_early_val = float(pillar_b.get("poc_early") or 0.0)
+    poc_recent_val = float(pillar_b.get("poc_price") or 0.0)
+    poc_shift_pct = float(pillar_b.get("poc_shift_pct") or 0.0)
+    va_mig_state = str(pillar_b.get("va_migration_state") or "VA_BALANCED_COIL")
+    va_consec_steps = int(pillar_b.get("va_consec_steps") or 0)
+    va_early = pillar_b.get("va_early") or {"val": 0.0, "poc": 0.0, "vah": 0.0}
+    va_recent = pillar_b.get("va_recent") or {"val": 0.0, "poc": 0.0, "vah": 0.0}
     vsa_sig = str(pillar_b.get("vsa_signal") or "NEUTRAL")
     dyn = active_pivots or {}
 
+    va_lbl = va_mig_state.lower().replace("_", " ")
     summary = (
         f"{touches} pivot touches ({pivot_source}), {rej_trend.lower()} rejection vol, "
-        f"POC {poc_shift.lower().replace('_', ' ')}, CVD {cvd_div.lower().replace('_', ' ')}, "
-        f"GEX {gex_regime.lower().replace('_', ' ')}."
+        f"{va_lbl}, POC ${poc_early_val:.2f}->${poc_recent_val:.2f} ({poc_shift_pct:+.1f}%), "
+        f"CVD {cvd_div.lower().replace('_', ' ')}, GEX {gex_regime.lower().replace('_', ' ')}."
     )
 
     return _sanitize(
@@ -280,6 +316,18 @@ def _score_from_components(
                 "vsa_signal": vsa_sig,
                 "poc_shift": poc_shift,
                 "poc_price": pillar_b.get("poc_price", 0.0),
+                "poc_early": poc_early_val,
+                "poc_shift_pct": poc_shift_pct,
+                "va_migration_state": va_mig_state,
+                "va_consec_steps": va_consec_steps,
+                "va_early": va_early,
+                "va_recent": va_recent,
+                "price_vs_va": pillar_b.get("price_vs_va", "UPPER_VA_ABOVE_POC"),
+                "profile_shape": pillar_b.get("profile_shape", "D_SHAPE"),
+                "poc_delta_pct": pillar_b.get("poc_delta_pct", 0.0),
+                "net_delta_pct": pillar_b.get("net_delta_pct", 0.0),
+                "overhead_hvn_wall": pillar_b.get("overhead_hvn_wall"),
+                "nearest_nvpoc": pillar_b.get("nearest_nvpoc"),
                 "nearest_hvn": pillar_b.get("nearest_hvn", 0.0),
                 "nearest_lvn": pillar_b.get("nearest_lvn", 0.0),
                 "poc_pos_in_range": pillar_b.get("poc_pos_in_range", 0.0),
@@ -298,6 +346,24 @@ def _score_from_components(
                 "rvol_mode": pillar_b.get("rvol_mode", "completed_bar"),
                 "bar_close_pct": bar_close_pct,
             },
+            "amt_context": {
+                "va_migration_state": va_mig_state,
+                "va_window_label": pillar_b.get("va_window_label", "PREV 5D -> 5D"),
+                "va_consec_steps": va_consec_steps,
+                "va_early": va_early,
+                "va_recent": va_recent,
+                "poc_early": poc_early_val,
+                "poc_price": poc_recent_val,
+                "poc_shift_pct": poc_shift_pct,
+                "price_vs_va": pillar_b.get("price_vs_va", "UPPER_VA_ABOVE_POC"),
+                "profile_shape": pillar_b.get("profile_shape", "D_SHAPE"),
+                "poc_delta_pct": pillar_b.get("poc_delta_pct", 0.0),
+                "net_delta_pct": pillar_b.get("net_delta_pct", 0.0),
+                "overhead_hvn_wall": pillar_b.get("overhead_hvn_wall"),
+                "nearest_nvpoc": pillar_b.get("nearest_nvpoc"),
+                "tpo_conflict": False,
+                "tpo_conflict_reason": None,
+            },
             "chart_overlay": {
                 "pivot_price": round(pivot_price, 2),
                 "pivot_source": pivot_source,
@@ -306,6 +372,10 @@ def _score_from_components(
                 "t1_target": t1_target,
                 "t2_target": t2_target,
                 "poc_price": pillar_b.get("poc_price", 0.0),
+                "poc_early": poc_early_val,
+                "vah_price": va_recent.get("vah", 0.0),
+                "val_price": va_recent.get("val", 0.0),
+                "nearest_nvpoc": pillar_b.get("nearest_nvpoc"),
                 "call_wall": pillar_c.get("call_wall"),
                 "trendline_coords": dyn.get("trendline_coords", []),
                 "touch_points": pillar_a.get("touch_points", []),
@@ -495,6 +565,62 @@ def evaluate_pivot_breakout(
         mtf = _compute_mtf_confluence(res, sym, tf_used, ptype, pmode)
         if mtf:
             res["mtf_confluence"] = _sanitize(mtf)
+
+    # Enrich live PBPE response with cached Market Profile / 30m TPO context
+    if not res.get("error"):
+        amt_rec = _load_cached_amt_context(sym)
+        if amt_rec:
+            amt_ctx = dict(res.get("amt_context") or {})
+            tpo_sum = amt_rec.get("tpo_summary") or {}
+            vetoes = list(amt_rec.get("vetoes") or [])
+            tpo_conflict = bool("INTRADAY_TPO_CONFLICT" in vetoes)
+            tpo_conflict_reason = amt_rec.get("tpo_conflict_reason")
+            intra_mig = tpo_sum.get("intraday_poc_migration")
+            eighty_rule = tpo_sum.get("eighty_pct_rule")
+
+            amt_ctx.update({
+                "amt_score": amt_rec.get("amt_score"),
+                "amt_playbook": amt_rec.get("playbook_label"),
+                "mp_va_migration_state": amt_rec.get("va_migration_state"),
+                "session_va_vs_prev": amt_rec.get("session_va_vs_prev"),
+                "va_timeframe_conflict": bool(amt_rec.get("va_timeframe_conflict", False)),
+                "tpo_day_type": tpo_sum.get("day_type"),
+                "tpo_open_type": tpo_sum.get("open_type"),
+                "tpo_intraday_poc_migration": intra_mig,
+                "tpo_eighty_pct_rule": eighty_rule,
+                "tpo_conflict": tpo_conflict,
+                "tpo_conflict_reason": tpo_conflict_reason,
+            })
+            res["amt_context"] = _sanitize(amt_ctx)
+
+            amt_tpo_adj = 0.0
+            if ptype == "RESISTANCE":
+                if tpo_conflict:
+                    amt_tpo_adj = -10.0
+                elif intra_mig == "MIGRATING_UP" or eighty_rule == "ACTIVE_LONG":
+                    amt_tpo_adj = 4.0
+
+            if amt_tpo_adj != 0.0:
+                new_prob = round(float(np.clip(float(res.get("total_probability") or 0.0) + amt_tpo_adj, 0.0, 100.0)), 1)
+                res["total_probability"] = new_prob
+                res["scores"]["amt_tpo_adj"] = amt_tpo_adj
+                if new_prob >= 75.0:
+                    res["confidence_tier"] = "HIGH"
+                elif new_prob >= 55.0:
+                    res["confidence_tier"] = "MEDIUM"
+                else:
+                    res["confidence_tier"] = "LOW"
+                if tpo_conflict:
+                    res["execution_guidance"]["rth_telegram_eligible"] = False
+                    res["execution_guidance"]["summary"] = (
+                        f"{res['execution_guidance']['summary']} [WARNING: {tpo_conflict_reason or 'Intraday TPO Conflict'} (-10% PBPE)]."
+                    )
+                elif amt_tpo_adj > 0:
+                    res["execution_guidance"]["summary"] = (
+                        f"{res['execution_guidance']['summary']} [TPO Tailwind: {intra_mig or eighty_rule} (+4% PBPE)]."
+                    )
+            else:
+                res["scores"]["amt_tpo_adj"] = 0.0
 
     if not res.get("error"):
         with _CACHE_LOCK:

@@ -5,8 +5,9 @@ import {
   ArrowDownRight, Sparkles, Target, Activity, Calendar, BarChart2, Award, 
   Crosshair, Clock, AlertTriangle, Compass, Check, AlertCircle, Percent, Copy, ExternalLink,
   ZoomIn, ZoomOut, RotateCcw, Maximize2, Play, Pause, Navigation, Eye, EyeOff,
-  SkipBack, SkipForward, ArrowLeft, Sliders
+  SkipBack, SkipForward, ArrowLeft, Sliders, Download, ChevronDown, ChevronUp
 } from 'lucide-react';
+import TerminalInfoGuide, { STAGE_CANSLIM_GUIDE_TABS } from './TerminalInfoGuide';
 import './StageCanslimScreener.css';
 
 // 12 Sub-Stages Definitions for the Visual Lifecycle Curve
@@ -33,13 +34,22 @@ const POPULAR_DRILLDOWN_ETFS = [
   'KRE', 'ITA', 'BOTZ', 'IGV', 'GDX', 'XME', 'ITB'
 ];
 
-export default function StageCanslimScreener() {
+export default function StageCanslimScreener({
+  onInspectDeepChart,
+  onInspectMarketProfile,
+  onInspectFootprint
+} = {}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [selectedFilter, setSelectedFilter] = useState('ALL');
   const [searchTicker, setSearchTicker] = useState('');
+  const [scope, setScope] = useState('liquid'); // 'liquid' | 'core38'
+  const [liveOverlay, setLiveOverlay] = useState(true);
+  const [showInfoGuide, setShowInfoGuide] = useState(false);
+  const [showActionDesk, setShowActionDesk] = useState(true);
+  const [exportedFeedback, setExportedFeedback] = useState(false);
 
   // Modal State
   const [activeStock, setActiveStock] = useState(null);
@@ -199,13 +209,13 @@ export default function StageCanslimScreener() {
   }, [isPlayingAnimation, quadrantLookback]);
 
 
-  // Fetch summary on load
-  const loadData = async (force = false) => {
+  // Fetch summary on load / scope / live toggle
+  const loadData = async (force = false, targetScope = scope, targetLive = liveOverlay) => {
     if (force) setRefreshing(true);
     else setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/stage_canslim/screener?force=${force ? 'true' : 'false'}`);
+      const res = await fetch(`/api/stage_canslim/screener?scope=${targetScope}&live=${targetLive ? 'true' : 'false'}&force=${force ? 'true' : 'false'}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load Stage+CANSLIM screener`);
       const json = await res.json();
       setData(json);
@@ -219,8 +229,8 @@ export default function StageCanslimScreener() {
   };
 
   useEffect(() => {
-    loadData(false);
-  }, []);
+    loadData(false, scope, liveOverlay);
+  }, [scope, liveOverlay]);
 
   // Open modal for detailed single stock analysis
   const openStockModal = async (ticker) => {
@@ -280,6 +290,21 @@ export default function StageCanslimScreener() {
     if (selectedFilter === 'VCP_COILS') {
       return list.filter(s => s.vcp_info?.is_vcp);
     }
+    if (selectedFilter === 'FORMING_VCP') {
+      return list.filter(s => s.vcp_info?.is_forming || s.vcp_info?.is_vcp);
+    }
+    if (selectedFilter === 'MULTI_ENGINE') {
+      return list.filter(s => s.confluence?.is_multi_engine_a_plus);
+    }
+    if (selectedFilter === 'FRESH_IGNITION') {
+      return list.filter(s => s.stage_info?.stage_transition?.is_fresh_ignition || s.stage_info?.sub_stage === '2A');
+    }
+    if (selectedFilter === 'LIVE_BREAKOUT') {
+      return list.filter(s => ['LIVE_BREAKOUT', 'APPROACHING_PIVOT'].includes(s.live_rth?.live_pivot_state));
+    }
+    if (selectedFilter === 'SAFE_EARNINGS') {
+      return list.filter(s => !s.accel_data?.earnings_risk_flag && s.stage_info?.sub_stage?.startsWith('2'));
+    }
     if (selectedFilter === 'POCKET_PIVOTS') {
       return list.filter(s => s.pp_info?.has_recent_pocket_pivot);
     }
@@ -324,6 +349,47 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
     setTimeout(() => setCopiedTicket(false), 2500);
   };
 
+  const handleExportWatchlist = () => {
+    const tickers = filteredStocks.map(s => s.ticker).filter(Boolean);
+    if (!tickers.length) return;
+    const tvList = tickers.join(',');
+    try {
+      navigator.clipboard.writeText(tvList);
+    } catch (_) {}
+    const headers = ['Ticker', 'Price', 'Conviction', 'Stage', 'RS_Rating', 'CANSLIM_Grade', 'CANSLIM_Score', 'Pivot', 'Status', 'Sector_ETF', 'Aligned_Engines', 'Q0_EPS', 'Q0_Sales', 'ATR_State'];
+    const csvRows = [
+      headers.join(','),
+      ...filteredStocks.map(s => [
+        s.ticker,
+        s.live_rth?.active ? s.live_rth.live_price : s.current_price,
+        s.trade_council?.master_conviction_score ?? '',
+        s.stage_info?.sub_stage ?? '',
+        s.rs_rating ?? '',
+        s.canslim_info?.canslim_grade ?? '',
+        s.canslim_info?.total_canslim_score ?? '',
+        s.playbook?.pivot_buy_point ?? '',
+        `"${(s.playbook?.status_tag || '').replace(/"/g, '""')}"`,
+        s.sector_info?.sector_etf ?? '',
+        s.confluence?.aligned_engines ?? 0,
+        `"${s.accel_data?.q0_eps_growth || 'N/A'}"`,
+        `"${s.canslim_info?.pillars?.C?.details?.sales_growth_yoy || 'N/A'}"`,
+        s.atr_extension?.extension_state ?? ''
+      ].join(','))
+    ];
+    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `stage_canslim_${scope}_${selectedFilter.toLowerCase()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportedFeedback(true);
+    setTimeout(() => setExportedFeedback(false), 2500);
+  };
+
+  const marketRegime = data?.market_regime || null;
+  const actionDesk = data?.action_desk || null;
+
   return (
     <div className="stage-canslim-container">
       {/* Hero Header */}
@@ -332,13 +398,42 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
           <div className="sc-title-area">
             <h1>
               <Flame size={32} className="sc-flame-icon" /> 
-              Stan Weinstein Stage Analysis & CANSLIM Super-Terminal v2.0 🚀
+              Stan Weinstein Stage Analysis & CANSLIM Super-Terminal v3.5 🚀
             </h1>
             <p className="sc-subtitle">
-              Granular 12-Sub-Stage Quantitative Classifier (1A to 4C) • VCP Multi-Wave Contractions • Institutional Pocket Pivots • Mansfield RS vs SPY • O'Neil 3-Tier Scale-In Execution Ticket
+              Granular 12-Sub-Stage Classifier (1A–4C) • True Fundamental Acceleration & IBD RS (1–99) • O&apos;Neil Distribution Day Market Regime • Cross-Engine Institutional Confluence • ATR Risk-Reset Guard
             </p>
           </div>
           <div className="sc-hero-actions">
+            {/* Universe Scope Toggle */}
+            <div className="sc-scope-switch" title="Switch between ~230+ Top Liquid Leaders and Core 38 Preset">
+              <button
+                type="button"
+                className={`sc-scope-btn ${scope === 'liquid' ? 'active' : ''}`}
+                onClick={() => setScope('liquid')}
+              >
+                Liquid Leaders
+              </button>
+              <button
+                type="button"
+                className={`sc-scope-btn ${scope === 'core38' ? 'active' : ''}`}
+                onClick={() => setScope('core38')}
+              >
+                Core 38
+              </button>
+            </div>
+
+            {/* Live RTH Pivot Overlay Toggle */}
+            <button
+              type="button"
+              className={`sc-live-toggle-btn ${liveOverlay ? 'active' : ''}`}
+              onClick={() => setLiveOverlay(v => !v)}
+              title="Overlay live RTH snapshot prices & elapsed-time projected RVOL onto breakout pivots"
+            >
+              <span className={`sc-live-dot ${liveOverlay && data?.live_overlay_active ? 'on' : ''}`} />
+              <span>{liveOverlay ? 'Live RTH: ON' : 'EOD Only'}</span>
+            </button>
+
             <button 
               className="sc-quadrant-trigger-btn"
               onClick={() => {
@@ -351,9 +446,30 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
               <span>Sector Stage 4-Quadrant Arc</span>
               <span className="sc-quadrant-pill-badge">RRG Arc</span>
             </button>
+
+            <button
+              type="button"
+              className="sc-export-btn"
+              onClick={handleExportWatchlist}
+              title="Download filtered rows as CSV and copy TradingView ticker list"
+            >
+              <Download size={15} />
+              <span>{exportedFeedback ? 'Copied & Saved!' : `Export (${filteredStocks.length})`}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sc-info-btn ${showInfoGuide ? 'active' : ''}`}
+              onClick={() => setShowInfoGuide(v => !v)}
+              title="Stage + CANSLIM Methodology & Confluence Guide"
+            >
+              <Info size={16} />
+              <span>Guide</span>
+            </button>
+
             <button 
               className="sc-refresh-btn" 
-              onClick={() => loadData(true)} 
+              onClick={() => loadData(true, scope, liveOverlay)} 
               disabled={refreshing}
             >
               <RefreshCw size={16} className={refreshing ? 'sc-spin' : ''} />
@@ -361,6 +477,49 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
             </button>
           </div>
         </div>
+
+        {/* Info Guide Drawer */}
+        {showInfoGuide && (
+          <div style={{ marginTop: '0.85rem', marginBottom: '0.5rem' }}>
+            <TerminalInfoGuide
+              title="Stage + CANSLIM v3.5 Institutional Guide"
+              accentColor="#10b981"
+              tabs={STAGE_CANSLIM_GUIDE_TABS}
+              onClose={() => setShowInfoGuide(false)}
+            />
+          </div>
+        )}
+
+        {/* O'Neil Market Direction M & Distribution Day Strip */}
+        {marketRegime && (
+          <div className="sc-regime-strip" style={{ borderColor: `${marketRegime.regime_color || '#f59e0b'}55` }}>
+            <div className="sc-regime-left">
+              <span className="sc-regime-pill" style={{ backgroundColor: `${marketRegime.regime_color || '#f59e0b'}22`, color: marketRegime.regime_color || '#f59e0b', borderColor: `${marketRegime.regime_color || '#f59e0b'}66` }}>
+                M: {marketRegime.regime_label} ({marketRegime.m_score}/5)
+              </span>
+              <span className="sc-regime-detail">
+                SPY: <strong>{marketRegime.spy_stage}</strong> · {marketRegime.spy_dist_days_25d}d Dist (25d) · {marketRegime.spy_above_50sma ? 'Above 50SMA' : 'Below 50SMA'}
+              </span>
+              <span className="sc-regime-detail">
+                QQQ: <strong>{marketRegime.qqq_stage}</strong> · {marketRegime.qqq_dist_days_25d}d Dist (25d) · {marketRegime.qqq_above_50sma ? 'Above 50SMA' : 'Below 50SMA'}
+              </span>
+            </div>
+            <div className="sc-regime-right">
+              <span>Universe: <strong>{data?.total_screened || 0}</strong> ({scope === 'core38' ? 'Core 38' : 'Liquid Leaders'})</span>
+              {data?.live_overlay_active && data?.live_timestamp && (
+                <span className="sc-live-ts">Live Snapshot: {String(data.live_timestamp).slice(0, 16)}</span>
+              )}
+              <button
+                type="button"
+                className="sc-desk-toggle-btn"
+                onClick={() => setShowActionDesk(v => !v)}
+              >
+                {showActionDesk ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                <span>{showActionDesk ? 'Hide Action Desk' : 'Show Action Desk'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Market Stage Breadth Bar */}
         <div className="sc-breadth-matrix">
@@ -406,6 +565,59 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
         </div>
       </div>
 
+      {/* Collapsible Executive Action Desk */}
+      {showActionDesk && actionDesk && !loading && (
+        <div className="sc-action-desk-grid">
+          <div className="sc-desk-card breakouts">
+            <div className="sc-desk-title">🔥 Fresh 2A / Live Breakouts</div>
+            <div className="sc-desk-chips">
+              {(actionDesk.fresh_breakouts || []).length > 0 ? actionDesk.fresh_breakouts.map(item => (
+                <button key={item.ticker} className="sc-desk-chip" onClick={() => openStockModal(item.ticker)}>
+                  <strong>{item.ticker}</strong>
+                  <span>{item.sub_stage} · RS {item.rs_rating}</span>
+                </button>
+              )) : <span className="sc-desk-empty">None in clean buy zone right now</span>}
+            </div>
+          </div>
+
+          <div className="sc-desk-card coils">
+            <div className="sc-desk-title">🎯 Imminent Coils (1C / VCP / U&amp;R)</div>
+            <div className="sc-desk-chips">
+              {(actionDesk.imminent_coils || []).length > 0 ? actionDesk.imminent_coils.map(item => (
+                <button key={item.ticker} className="sc-desk-chip" onClick={() => openStockModal(item.ticker)}>
+                  <strong>{item.ticker}</strong>
+                  <span>${item.pivot} · {item.sub_stage}</span>
+                </button>
+              )) : <span className="sc-desk-empty">No tight coils within 8% of pivot</span>}
+            </div>
+          </div>
+
+          <div className="sc-desk-card confluence">
+            <div className="sc-desk-title">⚡ Multi-Engine A+ Confluence (3+ Engines)</div>
+            <div className="sc-desk-chips">
+              {(actionDesk.multi_engine_leaders || []).length > 0 ? actionDesk.multi_engine_leaders.map(item => (
+                <button key={item.ticker} className="sc-desk-chip" onClick={() => openStockModal(item.ticker)}>
+                  <strong>{item.ticker}</strong>
+                  <span>{item.aligned_engines} Eng · {item.conviction?.toFixed(0)}</span>
+                </button>
+              )) : <span className="sc-desk-empty">No 3+ engine leaders in Stage 2</span>}
+            </div>
+          </div>
+
+          <div className="sc-desk-card warnings">
+            <div className="sc-desk-title">⚠️ Climax / Extended / Topping Guard</div>
+            <div className="sc-desk-chips">
+              {(actionDesk.exit_warnings || []).length > 0 ? actionDesk.exit_warnings.map(item => (
+                <button key={item.ticker} className="sc-desk-chip warn" onClick={() => openStockModal(item.ticker)}>
+                  <strong>{item.ticker}</strong>
+                  <span>{item.atr_state === 'OVEREXTENDED' ? '>3.5 ATR' : item.sub_stage}</span>
+                </button>
+              )) : <span className="sc-desk-empty">No climax exhaustion flags</span>}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Controls Bar & Ticker Search */}
       <div className="sc-controls-bar">
         <div className="sc-filter-pills">
@@ -450,6 +662,36 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
             onClick={() => setSelectedFilter('EPS_ACCEL')}
           >
             ⚡ Dual EPS Accel ({alphas.eps_acceleration || 0})
+          </button>
+          <button 
+            className={`sc-pill ${selectedFilter === 'MULTI_ENGINE' ? 'active' : ''}`}
+            onClick={() => setSelectedFilter('MULTI_ENGINE')}
+          >
+            🔥 Multi-Engine A+ ({alphas.multi_engine_a_plus || 0})
+          </button>
+          <button 
+            className={`sc-pill ${selectedFilter === 'FRESH_IGNITION' ? 'active' : ''}`}
+            onClick={() => setSelectedFilter('FRESH_IGNITION')}
+          >
+            🚀 Fresh 2A Ignition ({alphas.fresh_ignition || 0})
+          </button>
+          <button 
+            className={`sc-pill ${selectedFilter === 'FORMING_VCP' ? 'active' : ''}`}
+            onClick={() => setSelectedFilter('FORMING_VCP')}
+          >
+            🌀 VCP + Forming ({(alphas.vcp_coils || 0) + (alphas.forming_vcp || 0)})
+          </button>
+          <button 
+            className={`sc-pill ${selectedFilter === 'LIVE_BREAKOUT' ? 'active' : ''}`}
+            onClick={() => setSelectedFilter('LIVE_BREAKOUT')}
+          >
+            ⚡ Live RTH Pivots ({alphas.live_breakouts || 0})
+          </button>
+          <button 
+            className={`sc-pill ${selectedFilter === 'SAFE_EARNINGS' ? 'active' : ''}`}
+            onClick={() => setSelectedFilter('SAFE_EARNINGS')}
+          >
+            🛡️ Stage 2 (No Earn ≤7d)
           </button>
           <button 
             className={`sc-pill ${selectedFilter === 'VCP_COILS' ? 'active' : ''}`}
@@ -551,6 +793,12 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                 const sector = stock.sector_info || {};
                 const tripleTf = stock.triple_tf || {};
                 const ur = stock.ur_info || {};
+                const conf = stock.confluence || {};
+                const atrExt = stock.atr_extension || {};
+                const liveRth = stock.live_rth || {};
+                const accel = stock.accel_data || {};
+                const stageTrans = stage.stage_transition || {};
+                const callWallWarn = conf.options_gex?.overhead_wall_warning;
 
                 return (
                   <tr 
@@ -560,8 +808,26 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                   >
                     <td>
                       <div className="sc-ticker-cell">
-                        <span className="sc-ticker-symbol">{stock.ticker}</span>
-                        <span className="sc-ticker-price">${stock.current_price?.toFixed(2)}</span>
+                        <div className="sc-ticker-top-row">
+                          <span className="sc-ticker-symbol">{stock.ticker}</span>
+                          {stock.rs_rating != null && (
+                            <span className={`sc-rs-rank-chip ${stock.rs_rating >= 80 ? 'elite' : ''}`} title="Cross-Sectional IBD-Style RS Rating (1-99)">
+                              RS {stock.rs_rating}
+                            </span>
+                          )}
+                        </div>
+                        <span className="sc-ticker-price">
+                          ${(liveRth.active ? liveRth.live_price : stock.current_price)?.toFixed(2)}
+                        </span>
+                        {liveRth.active && liveRth.live_pivot_state === 'LIVE_BREAKOUT' && (
+                          <span className="sc-live-bo-badge">🔥 LIVE BO ({liveRth.projected_rvol}x RV)</span>
+                        )}
+                        {liveRth.active && liveRth.live_pivot_state === 'APPROACHING_PIVOT' && (
+                          <span className="sc-live-near-badge">⚡ NEAR PIVOT ({liveRth.live_dist_to_pivot_pct}%)</span>
+                        )}
+                        {accel.earnings_risk_flag && (
+                          <span className="sc-earn-warn-badge">⚠️ EARN {accel.days_to_earnings}d</span>
+                        )}
                       </div>
                     </td>
 
@@ -576,6 +842,13 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                         <span className="sc-conviction-badge" style={{ backgroundColor: `${council.tier_color || '#10b981'}22`, color: council.tier_color || '#10b981', borderColor: council.tier_color || '#10b981' }}>
                           {council.tier || 'CONVICTION B'}
                         </span>
+                        {(conf.badges || []).length > 0 && (
+                          <div className="sc-conf-strip">
+                            {conf.badges.slice(0, 4).map((b, bi) => (
+                              <span key={bi} className={`sc-conf-mini ${b.tone || 'neutral'}`}>{b.label}</span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </td>
 
@@ -585,7 +858,14 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                           <span className="sc-stage-id">{stage.sub_stage || '2A'}</span>
                           <span className="sc-stage-desc">{stage.sub_stage_name || 'Stage 2A: Breakout Ignition'}</span>
                         </div>
-                        <span className="sc-regime-duration">Duration: {stage.regime_duration_weeks || 1}w</span>
+                        <div className="sc-stage-meta-line">
+                          <span className="sc-regime-duration">Duration: {stage.regime_duration_weeks || 1}w</span>
+                          {stageTrans.changed && (
+                            <span className={`sc-transition-chip ${stageTrans.is_fresh_ignition ? 'bull' : (stageTrans.is_topping_warning || stageTrans.is_breakdown ? 'warn' : 'info')}`}>
+                              {stageTrans.transition_label}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </td>
 
@@ -631,9 +911,13 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                           <span className="sc-vcp-badge active">
                             ⚡ {vcp.contractions_count}T VCP ({vcp.contraction_depths?.slice(0, 3).join('%→')}%)
                           </span>
+                        ) : vcp.is_forming ? (
+                          <span className="sc-vcp-badge forming">
+                            🌀 Forming {vcp.contractions_count}T ({vcp.contraction_depths?.slice(0, 2).join('%→')}%)
+                          </span>
                         ) : (
                           <span className="sc-vcp-badge neutral">
-                            {vcp.contractions_count > 0 ? `${vcp.contractions_count} Waves` : 'Forming Base'}
+                            {vcp.contractions_count > 0 ? `${vcp.contractions_count} Waves` : 'Base Building'}
                           </span>
                         )}
                         <span className="sc-vdu-text">
@@ -663,6 +947,9 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                           {canslim.canslim_grade}
                         </span>
                         <span className="sc-score-bar-text">{canslim.total_canslim_score}/100</span>
+                        <span className="sc-fund-micro">
+                          EPS {accel.q0_eps_growth || 'N/A'} · Sales {canslim.pillars?.C?.details?.sales_growth_yoy || 'N/A'}
+                        </span>
                       </div>
                     </td>
 
@@ -679,19 +966,40 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                         <span className={`sc-pivot-tag ${playbook.in_buy_zone ? 'in-zone' : 'out-zone'}`}>
                           {playbook.status_tag}
                         </span>
+                        {atrExt.extension_state === 'OVEREXTENDED' && (
+                          <span className="sc-atr-ext-chip warn">⚠️ +{atrExt.atr_above_ema21} ATR Ext</span>
+                        )}
+                        {callWallWarn && (
+                          <span className="sc-atr-ext-chip wall">🧱 CW +{conf.options_gex.pct_to_call_wall}%</span>
+                        )}
                       </div>
                     </td>
 
                     <td>
-                      <button 
-                        className="sc-analyze-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openStockModal(stock.ticker);
-                        }}
-                      >
-                        Terminal <ChevronRight size={14} />
-                      </button>
+                      <div className="sc-actions-col">
+                        <button 
+                          className="sc-analyze-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openStockModal(stock.ticker);
+                          }}
+                        >
+                          Terminal <ChevronRight size={14} />
+                        </button>
+                        {(onInspectDeepChart || onInspectMarketProfile || onInspectFootprint) && (
+                          <div className="sc-deeplink-row" onClick={(e) => e.stopPropagation()}>
+                            {onInspectDeepChart && (
+                              <button type="button" className="sc-dl-btn" title="Open in Deep Chart" onClick={() => onInspectDeepChart(stock.ticker)}>Chart</button>
+                            )}
+                            {onInspectMarketProfile && (
+                              <button type="button" className="sc-dl-btn" title="Open in Market Profile" onClick={() => onInspectMarketProfile(stock.ticker)}>MP</button>
+                            )}
+                            {onInspectFootprint && (
+                              <button type="button" className="sc-dl-btn" title="Open in Footprint Order-Flow" onClick={() => onInspectFootprint(stock.ticker)}>FP</button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -759,6 +1067,21 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                   </div>
 
                   <div className="sc-mheader-right">
+                    {onInspectDeepChart && (
+                      <button type="button" className="sc-modal-dl-btn" onClick={() => { setActiveStock(null); onInspectDeepChart(activeStock.ticker); }}>
+                        📈 Deep Chart
+                      </button>
+                    )}
+                    {onInspectMarketProfile && (
+                      <button type="button" className="sc-modal-dl-btn" onClick={() => { setActiveStock(null); onInspectMarketProfile(activeStock.ticker); }}>
+                        📊 Market Profile
+                      </button>
+                    )}
+                    {onInspectFootprint && (
+                      <button type="button" className="sc-modal-dl-btn" onClick={() => { setActiveStock(null); onInspectFootprint(activeStock.ticker); }}>
+                        👣 Footprint
+                      </button>
+                    )}
                     <button className="sc-close-btn" onClick={() => setActiveStock(null)}>
                       <X size={20} />
                     </button>
@@ -881,8 +1204,8 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                           {/* Minervini 5-Pillar Checklist Bar */}
                           {activeStock.vcp_info.audit && (
                             <div className="sc-vcp-checklist-bar">
-                              <span className={`sc-vcp-check-pill ${activeStock.vcp_info.audit.nested_inside_t1 ? 'pass' : 'fail'}`}>
-                                {activeStock.vcp_info.audit.nested_inside_t1 ? '✓ Inside T1 Master Envelope' : '✗ T1 Floor Breach'}
+                              <span className={`sc-vcp-check-pill ${(activeStock.vcp_info.audit.nested_inside_t1 && activeStock.vcp_info.audit.nested_inside_prev !== false) ? 'pass' : 'fail'}`}>
+                                {(activeStock.vcp_info.audit.nested_inside_t1 && activeStock.vcp_info.audit.nested_inside_prev !== false) ? '✓ Strictly Nested Highs & Lows' : '✗ High/Low Envelope Breach'}
                               </span>
                               <span className={`sc-vcp-check-pill ${activeStock.vcp_info.audit.ascending_floors ? 'pass' : 'fail'}`}>
                                 {activeStock.vcp_info.audit.ascending_floors ? '✓ Ascending Higher Lows' : '✗ Lower Low Breach'}
@@ -903,7 +1226,9 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
 
                           <div className="sc-vcp-cards-row">
                             {activeStock.vcp_info.waves_detail.map((w, idx) => {
-                              const isBreach = !w.is_nested || w.is_lower_low;
+                              const isHighBreach = w.is_inside_prev_high === false;
+                              const isLowBreach = w.is_inside_prev_low === false || w.is_lower_low;
+                              const isBreach = !w.is_nested || isHighBreach || isLowBreach;
                               return (
                                 <div 
                                   key={idx} 
@@ -926,12 +1251,14 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                                   <div className="sc-vcp-chip-detail">
                                     <span className="sc-vcp-chip-price">${w.peak_price?.toFixed(2)} ➔ ${w.trough_price?.toFixed(2)}</span>
                                     <span className="sc-vcp-chip-dates">{w.peak_date?.slice(5)} to {w.trough_date?.slice(5)} ({w.days || 7}d)</span>
-                                    {!w.is_nested ? (
-                                      <span style={{ color: '#ef4444', fontSize: '0.62rem', fontWeight: 'bold' }}>⚠️ T1 Floor Breach</span>
-                                    ) : w.is_lower_low ? (
-                                      <span style={{ color: '#f87171', fontSize: '0.62rem', fontWeight: 'bold' }}>⚠️ Lower Low Breach</span>
+                                    {isHighBreach ? (
+                                      <span style={{ color: '#ef4444', fontSize: '0.62rem', fontWeight: 'bold' }}>⚠️ High Breach (Exceeded Prior Peak)</span>
+                                    ) : isLowBreach ? (
+                                      <span style={{ color: '#ef4444', fontSize: '0.62rem', fontWeight: 'bold' }}>⚠️ Floor / Lower-Low Breach</span>
+                                    ) : !w.is_nested ? (
+                                      <span style={{ color: '#ef4444', fontSize: '0.62rem', fontWeight: 'bold' }}>⚠️ Envelope Breach</span>
                                     ) : (
-                                      <span style={{ color: '#10b981', fontSize: '0.62rem', fontWeight: 'bold' }}>✓ Nested Higher Low</span>
+                                      <span style={{ color: '#10b981', fontSize: '0.62rem', fontWeight: 'bold' }}>✓ Strictly Nested</span>
                                     )}
                                   </div>
                                 </div>
@@ -1147,6 +1474,39 @@ Risk Allocation: ${pb.position_sizing?.allocated_capital} (1% max risk basis)`;
                   {/* TAB 3: CANSLIM SCORECARD & O'NEIL SCALE-IN ORDER TICKET */}
                   {modalTab === 'PLAYBOOK' && (
                     <div className="sc-playbook-pane">
+                      {/* Cross-Engine Institutional Confluence + ATR Extension & Earnings Guard */}
+                      <div className="sc-institutional-guards-row">
+                        <div className="sc-guard-card">
+                          <div className="sc-guard-title">⚡ Cross-Engine Institutional Confluence ({activeStock.confluence?.aligned_engines || 0}/{activeStock.confluence?.total_engines_present || 0})</div>
+                          <div className="sc-guard-badges">
+                            {(activeStock.confluence?.badges || []).length > 0 ? activeStock.confluence.badges.map((b, i) => (
+                              <span key={i} className={`sc-conf-mini ${b.tone || 'neutral'}`}>{b.label}</span>
+                            )) : <span className="sc-desk-empty">No cross-engine telemetry cached for {activeStock.ticker}</span>}
+                          </div>
+                          {activeStock.confluence?.options_gex?.call_wall && (
+                            <div className="sc-guard-sub">
+                              Call Wall: <strong>${activeStock.confluence.options_gex.call_wall}</strong> ({activeStock.confluence.options_gex.pct_to_call_wall > 0 ? `+${activeStock.confluence.options_gex.pct_to_call_wall}%` : `${activeStock.confluence.options_gex.pct_to_call_wall}%`})
+                              {activeStock.confluence.options_gex.put_wall && <> · Put Wall: <strong>${activeStock.confluence.options_gex.put_wall}</strong></>}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="sc-guard-card">
+                          <div className="sc-guard-title">🛡️ ATR Extension &amp; Earnings Catalyst Guard</div>
+                          <div className="sc-guard-metrics">
+                            <span className={`sc-atr-ext-chip ${activeStock.atr_extension?.extension_state === 'OVEREXTENDED' ? 'warn' : 'ok'}`}>
+                              {activeStock.atr_extension?.extension_state || 'OPTIMAL'} ({activeStock.atr_extension?.atr_above_ema21 ?? 0} ATR vs 21EMA)
+                            </span>
+                            {activeStock.accel_data?.next_earnings_date && (
+                              <span className={`sc-atr-ext-chip ${activeStock.accel_data?.earnings_risk_flag ? 'warn' : 'ok'}`}>
+                                Earnings: {activeStock.accel_data.next_earnings_date} ({activeStock.accel_data.days_to_earnings}d)
+                              </span>
+                            )}
+                          </div>
+                          <div className="sc-guard-sub">{activeStock.atr_extension?.risk_reset_guidance}</div>
+                        </div>
+                      </div>
+
                       {/* CANSLIM 7 Pillars Grid */}
                       <div className="sc-canslim-grid-header">
                         <h3>William J. O'Neil CANSLIM 7-Pillar Scorecard</h3>
@@ -1851,11 +2211,35 @@ function StageChartCanvas({ chartData, playbook, vcp_info, showVcpWaves = true, 
     return (isNaN(res) || !isFinite(res)) ? padding.left : Number(res.toFixed(2));
   };
 
-  // Helper to map date string to nearest bar index in visibleBars
+  // Helper to map daily date string to containing weekly bar (or nearest bar) in visibleBars
   const findNearestBarIndex = (dateStr) => {
     if (!dateStr || !visibleBars || visibleBars.length === 0) return -1;
     const targetTime = new Date(dateStr).getTime();
     if (isNaN(targetTime) || !isFinite(targetTime)) return -1;
+
+    // Detect weekly cadence (>= 4.5 days median step between adjacent bars)
+    let isWeeklyCadence = false;
+    if (visibleBars.length >= 3) {
+      const t0 = new Date(visibleBars[0]?.date).getTime();
+      const t1 = new Date(visibleBars[1]?.date).getTime();
+      if (isFinite(t0) && isFinite(t1) && (t1 - t0) >= 4.5 * 86400000) {
+        isWeeklyCadence = true;
+      }
+    }
+
+    if (isWeeklyCadence) {
+      for (let i = 0; i < visibleBars.length; i++) {
+        const bDate = visibleBars[i]?.date;
+        if (!bDate) continue;
+        const barTime = new Date(bDate).getTime();
+        if (!isFinite(barTime)) continue;
+        const forwardDiff = barTime - targetTime;
+        if (forwardDiff >= 0 && forwardDiff <= 6 * 86400000) {
+          return i;
+        }
+      }
+    }
+
     let closestIdx = -1;
     let minDiff = Infinity;
     for (let i = 0; i < visibleBars.length; i++) {
@@ -2082,11 +2466,12 @@ function StageChartCanvas({ chartData, playbook, vcp_info, showVcpWaves = true, 
                     opacity="0.85"
                   />
                   <text
-                    x={xStart + 8}
+                    x={Math.max(xStart + 70, xEnd - 8)}
                     y={t1CeilY - 4}
                     fill="#c084fc"
                     fontSize="9.5"
                     fontWeight="bold"
+                    textAnchor="end"
                   >
                     P1 Base Ceiling: ${vcp_info.t1_envelope.ceiling} ({vcp_info.t1_envelope.depth_pct}% Master Depth)
                   </text>
@@ -2167,14 +2552,27 @@ function StageChartCanvas({ chartData, playbook, vcp_info, showVcpWaves = true, 
               );
             })}
 
-            {/* Individual Contraction Waves (Peak -> Trough) with Vertically Staggered Non-Overlapping Badges */}
+            {/* Individual Contraction Waves (Peak -> Trough) with Envelope-Contained Non-Overlapping Badges */}
             {vcpWaves.map((w, i) => {
               const isFloorValid = vcp_info?.has_ascending_floor;
               const isHovered = hoveredWaveIdx === i;
-              const isBreach = !w.is_nested || w.is_lower_low;
-              // Anti-congestion: Stagger badges vertically so adjacent waves never collide!
-              const badgeX = w.xPeak;
-              const badgeY = (i % 2 === 0) ? w.yPeak - 14 : w.yPeak - 30;
+              const isHighBreach = w.is_inside_prev_high === false;
+              const isLowBreach = w.is_inside_prev_low === false || w.is_lower_low;
+              const isBreach = !w.is_nested || isHighBreach || isLowBreach;
+              const t1CeilY = vcp_info?.t1_envelope ? getY(vcp_info.t1_envelope.ceiling) : padding.top;
+              // Keep T1 above P1 peak and nested T2+ strictly inside the envelope corridor below P1 Ceiling
+              let badgeX = w.xPeak;
+              let badgeY = Math.max(padding.top + 10, w.yPeak - 14);
+              if (i > 0) {
+                if (isHighBreach) {
+                  badgeX = w.xPeak;
+                  badgeY = Math.max(padding.top + 10, w.yPeak - 14);
+                } else {
+                  badgeX = (w.xPeak + w.xTrough) / 2;
+                  const midY = (w.yPeak + w.yTrough) / 2;
+                  badgeY = Math.max(t1CeilY + 12, Math.min(w.yTrough - 10, midY));
+                }
+              }
 
               return (
                 <g 
@@ -2267,13 +2665,17 @@ function StageChartCanvas({ chartData, playbook, vcp_info, showVcpWaves = true, 
                           Halving Ratio: {Math.round(w.dampening_ratio * 100)}% of prior wave
                         </text>
                       )}
-                      {!w.is_nested ? (
+                      {isHighBreach ? (
                         <text x="8" y="58" fill="#ef4444" fontSize="8.5" fontWeight="bold">
-                          ⚠️ T1 Floor Breach (${w.trough_price} &lt; ${vcp_info?.t1_envelope?.floor})
+                          ⚠️ High Breach (${w.peak_price} exceeded prior wave)
                         </text>
-                      ) : w.is_lower_low ? (
-                        <text x="8" y="58" fill="#f87171" fontSize="8.5" fontWeight="bold">
-                          ⚠️ Under-cut Prior Low (Lower Low)
+                      ) : isLowBreach ? (
+                        <text x="8" y="58" fill="#ef4444" fontSize="8.5" fontWeight="bold">
+                          ⚠️ Floor / Lower-Low Breach (${w.trough_price} &lt; ${vcp_info?.t1_envelope?.floor})
+                        </text>
+                      ) : !w.is_nested ? (
+                        <text x="8" y="58" fill="#ef4444" fontSize="8.5" fontWeight="bold">
+                          ⚠️ Intra-Wave Envelope Breach
                         </text>
                       ) : null}
                     </g>

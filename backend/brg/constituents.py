@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from .config import DEFAULT_CONFIG, load_yaml
+from .confluence import apply_live_intraday_overlay, compute_atr_extension_and_plan, load_cross_engine_map
 from .data_loader import MCAP_PATH, PARQUET_PATH
 from .membership import CUSTOM_THEMES, GICS_SECTOR_ETF, assign_constituent_groups
 from .metrics import compute_member_metrics, resample_panel_weekly
@@ -148,9 +149,14 @@ def compute_group_constituent_quadrant(group_query, timeframe="daily", tail_len=
     close = raw.pivot(index="Date", columns="Ticker", values="Close").sort_index()
     vol = raw.pivot(index="Date", columns="Ticker", values="Volume").reindex_like(close).fillna(0.0)
 
+    live_meta = {"active": False, "updated_count": 0}
     if tf == "weekly":
         close = resample_panel_weekly(close, "last")
         vol = resample_panel_weekly(vol, "sum") / 5.0
+    else:
+        close, _, live_meta = apply_live_intraday_overlay(close, None)
+
+    cross_map = load_cross_engine_map()
 
     # Filter eligible stocks at latest bar: Close > $3, 20D avg $ vol > $1M, >= 120 bars
     adv20 = (close * vol).rolling(20, min_periods=5).mean()
@@ -280,6 +286,10 @@ def compute_group_constituent_quadrant(group_query, timeframe="daily", tail_len=
         v20, v50, v200 = float(ma20[sym].iloc[-1]), float(ma50[sym].iloc[-1]), float(ma200[sym].iloc[-1])
         aligned = bool(np.isfinite(v200) and p_now > v20 > v50 > v200)
         info = tmeta.get(sym, {})
+        ext_plan = compute_atr_extension_and_plan(close[sym], ma20_val=v20, ma50_val=v50)
+        cm = cross_map.get(sym, {})
+        pct_50_val = _clean_float(d50[sym].iloc[-1], 0.0, 1)
+        ext_flag = "EXTENDED" if pct_50_val > 20.0 else ("IDEAL" if 0.0 <= pct_50_val <= 12.0 else "NORMAL")
 
         stocks_out.append({
             "ticker": sym,
@@ -287,18 +297,26 @@ def compute_group_constituent_quadrant(group_query, timeframe="daily", tail_len=
             "quadrant": quad,
             "x": round(xv, 2),
             "y": round(yv, 2),
+            "proj_x": round(float(np.clip(xv + vx * 3.0, 88.0, 112.0)), 2),
+            "proj_y": round(float(np.clip(yv + vy * 3.0, 88.0, 112.0)), 2),
             "heading": round(heading, 1),
             "distance": round(dist, 2),
             "velocity": round(vel, 2),
             "days_in_quad": d_in_q,
             "price": _clean_float(p_now, 0.0, 2),
             "pct_20": _clean_float(d20[sym].iloc[-1], 0.0, 1),
-            "pct_50": _clean_float(d50[sym].iloc[-1], 0.0, 1),
+            "pct_50": pct_50_val,
             "pct_200": _clean_float(d200[sym].iloc[-1], 0.0, 1),
+            "ext_flag": ext_flag,
             "slope_50": _clean_float(s50[sym].iloc[-1], 0.0, 2),
             "slope_200": _clean_float(s200[sym].iloc[-1], 0.0, 2),
             "ret_30d": _clean_float(ret_30_s.get(sym, 0.0), 0.0, 1),
             "ma_aligned": aligned,
+            "atr_ext_20": ext_plan["atr_ext_20"],
+            "ext_guard": ext_plan["ext_guard"],
+            "trade_plan": ext_plan["trade_plan"],
+            "confluence_badges": cm.get("badges", []),
+            "confluence_count": int(cm.get("confluence_count", 0)),
             "market_cap_b": _clean_float(info.get("market_cap", 0.0) / 1e9, 0.0, 2),
             "tail": tail_pts,
         })
@@ -312,6 +330,7 @@ def compute_group_constituent_quadrant(group_query, timeframe="daily", tail_len=
         "kind": resolved["kind"],
         "timeframe": tf,
         "trade_date": str(dates[-1].date()),
+        "live_intraday": live_meta,
         "total_stocks": len(stocks_out),
         "quadrant_counts": q_counts,
         "stocks": stocks_out,

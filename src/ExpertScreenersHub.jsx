@@ -16,6 +16,7 @@ const PILLARS = [
       'clean_uptrend_9_13',
       'best_acting_stocks',
       'emerging_leaders',
+      'ipo_leaders',
       'realsimple_framework',
       'relative_strength',
       'rs_divergence',
@@ -84,6 +85,7 @@ const PILLARS = [
     label: '⚡ Earnings & Catalysts',
     color: '#ec4899',
     keys: [
+      'gap_finder',
       'post_earning_reaction',
       'post_earning_consolidation',
       'earnings_surge',
@@ -110,6 +112,14 @@ const EXTRA_SCANNER_META = {
   deepvue_vcp: {
     title: 'DeepVue Tightly Coiled VCP Setups',
     desc: 'Mark Minervini Volatility Contraction Pattern (VCP) setups detected within DeepVue leaders.'
+  },
+  ipo_leaders: {
+    title: '🌟 IPO Leaders (Post-IPO Bases & Breakouts)',
+    desc: '4-Pillar Institutional IPO Engine scanning recent non-ETF operating-equity IPOs holding IPO Anchored VWAP within 28% of Post-IPO ATH.'
+  },
+  gap_finder: {
+    title: '🧲 Gap Finder (≥7% Unfilled / Filled Today-Yest)',
+    desc: 'Strict ≥7% Gap Radar: Scans liquid non-ETF equities for true open-air daily gaps (≥7% up or down) that are either Completely Unfilled (0% touched virgin gap, within ≤8% of edge), Filled Today, or Filled Yesterday.'
   }
 };
 
@@ -222,6 +232,9 @@ export default function ExpertScreenersHub({
   const [minConfluenceFilter, setMinConfluenceFilter] = useState(2);
   const [showMethodInfo, setShowMethodInfo] = useState(false);
   const [copiedTicker, setCopiedTicker] = useState(null);
+  const [gapStatusFilter, setGapStatusFilter] = useState('ALL'); // ALL | UNFILLED_UP | UNFILLED_DOWN | FILLED_TODAY | FILLED_YESTERDAY
+  const [gapDirFilter, setGapDirFilter] = useState('ALL'); // ALL | GAP_UP | GAP_DOWN
+  const [gapMinPctFilter, setGapMinPctFilter] = useState(7); // 7 | 10 | 15
 
   const telemetryMap = useMemo(() => screenerData?._ticker_telemetry || {}, [screenerData]);
 
@@ -519,8 +532,34 @@ export default function ExpertScreenersHub({
   }, [globalSearch, filteredScannerMap]);
 
   // Active workspace list
+  const gapRawItems = useMemo(() => filteredScannerMap.gap_finder || [], [filteredScannerMap]);
+  const gapCounts = useMemo(() => ({
+    all: gapRawItems.length,
+    unfilledUp: gapRawItems.filter((x) => x.gap_status === 'UNFILLED_GAP' && x.gap_direction === 'GAP_UP').length,
+    unfilledDown: gapRawItems.filter((x) => x.gap_status === 'UNFILLED_GAP' && x.gap_direction === 'GAP_DOWN').length,
+    filledToday: gapRawItems.filter((x) => x.gap_status === 'FILLED_TODAY').length,
+    filledYesterday: gapRawItems.filter((x) => x.gap_status === 'FILLED_YESTERDAY').length,
+    up: gapRawItems.filter((x) => x.gap_direction === 'GAP_UP').length,
+    down: gapRawItems.filter((x) => x.gap_direction === 'GAP_DOWN').length,
+  }), [gapRawItems]);
+
   const activeItems = useMemo(() => {
-    const base = [...(filteredScannerMap[selectedScanner] || [])];
+    let base = [...(filteredScannerMap[selectedScanner] || [])];
+    if (selectedScanner === 'gap_finder') {
+      if (gapStatusFilter === 'UNFILLED_UP') {
+        base = base.filter((x) => x.gap_status === 'UNFILLED_GAP' && x.gap_direction === 'GAP_UP');
+      } else if (gapStatusFilter === 'UNFILLED_DOWN') {
+        base = base.filter((x) => x.gap_status === 'UNFILLED_GAP' && x.gap_direction === 'GAP_DOWN');
+      } else if (gapStatusFilter !== 'ALL') {
+        base = base.filter((x) => x.gap_status === gapStatusFilter);
+      }
+      if (gapDirFilter !== 'ALL') {
+        base = base.filter((x) => x.gap_direction === gapDirFilter);
+      }
+      if (gapMinPctFilter > 7) {
+        base = base.filter((x) => Math.abs(Number(x.gap_pct || x.abs_gap_pct || 0)) >= gapMinPctFilter);
+      }
+    }
     base.sort((a, b) => {
       if (sortBy === 'confluence') return (b.confluence_count - a.confluence_count) || (b.score - a.score);
       if (sortBy === 'score') return (b.score || 0) - (a.score || 0);
@@ -531,7 +570,7 @@ export default function ExpertScreenersHub({
       return (b.confluence_count - a.confluence_count) || (b.score - a.score);
     });
     return base;
-  }, [filteredScannerMap, selectedScanner, sortBy]);
+  }, [filteredScannerMap, selectedScanner, sortBy, gapStatusFilter, gapDirFilter, gapMinPctFilter]);
 
   // Summary metrics
   const hubKpis = useMemo(() => {
@@ -647,6 +686,157 @@ export default function ExpertScreenersHub({
 
               {/* Sparkline */}
               <MiniSetupSparkline sparkline={item.sparkline} ticker={item.ticker} />
+
+              {/* IPO Leader Telemetry Ribbon (when viewing or overlapping IPO Leaders) */}
+              {(item.ipo_age_label || item.ipo_date) && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }} data-testid="ipo-leader-badges">
+                  {item.setup_type && (
+                    <span
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: '5px',
+                        fontSize: '0.62rem',
+                        fontWeight: 800,
+                        fontFamily: 'monospace',
+                        color: item.setup_color || '#00F0FF',
+                        background: `${item.setup_color || '#00F0FF'}1c`,
+                        border: `1px solid ${(item.setup_color || '#00F0FF')}55`
+                      }}
+                    >
+                      {item.setup_type}
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      padding: '2px 6px',
+                      borderRadius: '5px',
+                      fontSize: '0.62rem',
+                      fontWeight: 700,
+                      fontFamily: 'monospace',
+                      color: '#cbd5e1',
+                      background: 'rgba(15, 23, 42, 0.85)',
+                      border: '1px solid rgba(148, 163, 184, 0.3)'
+                    }}
+                  >
+                    IPO {item.ipo_date} ({item.ipo_age_label})
+                  </span>
+                  {item.pct_from_ipo_ath !== undefined && (
+                    <span
+                      style={{
+                        padding: '2px 6px',
+                        borderRadius: '5px',
+                        fontSize: '0.62rem',
+                        fontWeight: 700,
+                        fontFamily: 'monospace',
+                        color: Number(item.pct_from_ipo_ath) >= -5 ? '#00E676' : '#7dd3fc',
+                        background: 'rgba(2, 6, 23, 0.72)',
+                        border: '1px solid rgba(56, 189, 248, 0.3)'
+                      }}
+                    >
+                      ATH {Number(item.pct_from_ipo_ath) >= 0 ? '+' : ''}{item.pct_from_ipo_ath}%
+                    </span>
+                  )}
+                  {item.vs_ipo_avwap_pct !== undefined && (
+                    <span
+                      style={{
+                        padding: '2px 6px',
+                        borderRadius: '5px',
+                        fontSize: '0.62rem',
+                        fontWeight: 700,
+                        fontFamily: 'monospace',
+                        color: '#c084fc',
+                        background: 'rgba(168, 85, 247, 0.14)',
+                        border: '1px solid rgba(168, 85, 247, 0.4)'
+                      }}
+                    >
+                      AVWAP {Number(item.vs_ipo_avwap_pct) >= 0 ? '+' : ''}{item.vs_ipo_avwap_pct}%
+                    </span>
+                  )}
+                  {Boolean(item.is_rs_new_high) && (
+                    <span
+                      style={{
+                        padding: '2px 6px',
+                        borderRadius: '5px',
+                        fontSize: '0.62rem',
+                        fontWeight: 800,
+                        fontFamily: 'monospace',
+                        color: '#00E676',
+                        background: 'rgba(0, 230, 118, 0.14)',
+                        border: '1px solid rgba(0, 230, 118, 0.45)'
+                      }}
+                    >
+                      RS NEW HIGH
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Gap Finder Telemetry Ribbon + Fill Progress Bar */}
+              {item.gap_status && (() => {
+                const stCol = item.gap_status_color || (item.gap_status === 'FILLED_TODAY' ? '#10b981' : item.gap_status === 'FILLED_YESTERDAY' ? '#34d399' : '#38bdf8');
+                const isGapUp = item.gap_direction === 'GAP_UP';
+                const loZ = Math.min(Number(item.gap_origin || 0), Number(item.gap_edge || 0));
+                const hiZ = Math.max(Number(item.gap_origin || 0), Number(item.gap_edge || 0));
+                const fillPct = Math.max(0, Math.min(100, Number(item.pct_filled || 0)));
+                const isUnfilled = item.gap_status === 'UNFILLED_GAP';
+                return (
+                  <div
+                    data-testid="gap-finder-badges"
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '5px',
+                      padding: '7px 9px',
+                      borderRadius: '8px',
+                      background: 'rgba(2, 6, 23, 0.72)',
+                      border: `1px solid ${stCol}48`
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                      <span
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: '5px',
+                          fontSize: '0.62rem',
+                          fontWeight: 800,
+                          fontFamily: 'monospace',
+                          color: stCol,
+                          background: `${stCol}20`,
+                          border: `1px solid ${stCol}55`
+                        }}
+                      >
+                        {item.gap_status_label || item.gap_status}
+                      </span>
+                      <span
+                        style={{
+                          padding: '2px 6px',
+                          borderRadius: '5px',
+                          fontSize: '0.62rem',
+                          fontWeight: 800,
+                          fontFamily: 'monospace',
+                          color: isGapUp ? '#34d399' : '#fb7185',
+                          background: isGapUp ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)',
+                          border: `1px solid ${isGapUp ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)'}`
+                        }}
+                      >
+                        {isGapUp ? '⬆️' : '⬇️'} {Number(item.gap_pct) >= 0 ? '+' : ''}{Number(item.gap_pct).toFixed(1)}% GAP
+                      </span>
+                      <span style={{ fontSize: '0.6rem', fontFamily: 'monospace', color: '#94a3b8' }}>
+                        {item.gap_date} · {item.gap_age_days}d
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.61rem', fontFamily: 'monospace', color: '#cbd5e1' }}>
+                      <span>Zone ${loZ.toFixed(2)}–${hiZ.toFixed(2)} · Fill <strong style={{ color: '#fbbf24' }}>${Number(item.gap_origin || 0).toFixed(2)}</strong></span>
+                      <span style={{ color: stCol, fontWeight: 800 }}>
+                        {isUnfilled ? `0% touched · ${Number(item.dist_to_gap_edge_pct || 0).toFixed(1)}% away` : `${fillPct.toFixed(0)}% filled`}
+                      </span>
+                    </div>
+                    <div style={{ width: '100%', height: '5px', borderRadius: '999px', background: 'rgba(51,65,85,0.55)', overflow: 'hidden' }}>
+                      <div style={{ width: `${fillPct}%`, height: '100%', borderRadius: '999px', background: stCol, transition: 'width 0.25s ease' }} />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Signal Summary */}
               {item.metric && (
@@ -1427,9 +1617,165 @@ export default function ExpertScreenersHub({
                       {selectedMeta.desc}
                     </div>
                   )}
+
+                  {selectedScanner === 'gap_finder' && (
+                    <div
+                      data-testid="gap-finder-filters"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        marginTop: '12px',
+                        paddingTop: '10px',
+                        borderTop: '1px solid rgba(51,65,85,0.5)'
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                        {[
+                          ['ALL', `All (${gapCounts.all})`, '#e2e8f0'],
+                          ['UNFILLED_UP', `⬆️ Unfilled Gap Up (${gapCounts.unfilledUp})`, '#34d399'],
+                          ['UNFILLED_DOWN', `⬇️ Unfilled Gap Down (${gapCounts.unfilledDown})`, '#fb7185'],
+                          ['FILLED_TODAY', `⚡ Filled Today (${gapCounts.filledToday})`, '#10b981'],
+                          ['FILLED_YESTERDAY', `✅ Filled Yesterday (${gapCounts.filledYesterday})`, '#34d399'],
+                        ].map(([k, lbl, col]) => {
+                          const on = gapStatusFilter === k;
+                          return (
+                            <button
+                              key={k}
+                              type="button"
+                              data-testid={`gap-filter-status-${k}`}
+                              onClick={() => setGapStatusFilter(k)}
+                              style={{
+                                padding: '4px 9px',
+                                borderRadius: '7px',
+                                fontSize: '0.7rem',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                border: `1px solid ${on ? col : 'rgba(71,85,105,0.5)'}`,
+                                background: on ? `${col}24` : 'rgba(2,6,23,0.6)',
+                                color: on ? col : '#94a3b8'
+                              }}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                        {[
+                          ['ALL', 'Both', '#cbd5e1'],
+                          ['GAP_UP', `⬆️ Gap Up (${gapCounts.up})`, '#34d399'],
+                          ['GAP_DOWN', `⬇️ Gap Down (${gapCounts.down})`, '#fb7185'],
+                        ].map(([k, lbl, col]) => {
+                          const on = gapDirFilter === k;
+                          return (
+                            <button
+                              key={k}
+                              type="button"
+                              data-testid={`gap-filter-dir-${k}`}
+                              onClick={() => setGapDirFilter(k)}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: '7px',
+                                fontSize: '0.68rem',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                border: `1px solid ${on ? col : 'rgba(71,85,105,0.45)'}`,
+                                background: on ? `${col}20` : 'rgba(2,6,23,0.6)',
+                                color: on ? col : '#94a3b8'
+                              }}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+
+                        {[7, 10, 15].map((pct) => {
+                          const on = gapMinPctFilter === pct;
+                          return (
+                            <button
+                              key={pct}
+                              type="button"
+                              data-testid={`gap-filter-min-${pct}`}
+                              onClick={() => setGapMinPctFilter(pct)}
+                              style={{
+                                padding: '4px 7px',
+                                borderRadius: '7px',
+                                fontSize: '0.68rem',
+                                fontWeight: 800,
+                                fontFamily: 'monospace',
+                                cursor: 'pointer',
+                                border: `1px solid ${on ? '#fbbf24' : 'rgba(71,85,105,0.45)'}`,
+                                background: on ? 'rgba(251,191,36,0.2)' : 'rgba(2,6,23,0.6)',
+                                color: on ? '#fde68a' : '#94a3b8'
+                              }}
+                            >
+                              ≥{pct}%
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {viewMode === 'table' ? renderMatrixTable(activeItems) : renderSetupCardsGrid(activeItems)}
+                {viewMode === 'table'
+                  ? renderMatrixTable(activeItems)
+                  : selectedScanner === 'gap_finder' && gapStatusFilter === 'ALL' && activeItems.length > 0
+                  ? (() => {
+                      const unfilledUpItems = activeItems.filter((x) => x.gap_status === 'UNFILLED_GAP' && x.gap_direction === 'GAP_UP');
+                      const unfilledDownItems = activeItems.filter((x) => x.gap_status === 'UNFILLED_GAP' && x.gap_direction === 'GAP_DOWN');
+                      const filledRecentItems = activeItems.filter((x) => x.gap_status === 'FILLED_TODAY' || x.gap_status === 'FILLED_YESTERDAY');
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                          {unfilledUpItems.length > 0 && (
+                            <div data-testid="gap-section-unfilled-up" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '8px 12px', borderRadius: '9px', background: 'rgba(16, 185, 129, 0.12)', borderLeft: '4px solid #34d399', border: '1px solid rgba(52, 211, 153, 0.35)' }}>
+                                <span style={{ fontSize: '0.82rem', fontWeight: 900, color: '#34d399', letterSpacing: '0.02em' }}>
+                                  ⬆️ COMPLETELY UNFILLED — GAP UP ({unfilledUpItems.length})
+                                </span>
+                                <span style={{ fontSize: '0.68rem', color: '#a7f3d0', fontFamily: 'monospace' }}>
+                                  0% touched air-pocket below price · Support / pullback magnet
+                                </span>
+                              </div>
+                              {renderSetupCardsGrid(unfilledUpItems)}
+                            </div>
+                          )}
+
+                          {unfilledDownItems.length > 0 && (
+                            <div data-testid="gap-section-unfilled-down" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '8px 12px', borderRadius: '9px', background: 'rgba(244, 63, 94, 0.12)', borderLeft: '4px solid #fb7185', border: '1px solid rgba(251, 113, 133, 0.35)' }}>
+                                <span style={{ fontSize: '0.82rem', fontWeight: 900, color: '#fb7185', letterSpacing: '0.02em' }}>
+                                  ⬇️ COMPLETELY UNFILLED — GAP DOWN ({unfilledDownItems.length})
+                                </span>
+                                <span style={{ fontSize: '0.68rem', color: '#fecdd3', fontFamily: 'monospace' }}>
+                                  0% touched overhead air-pocket above price · Upside gap-fill vacuum
+                                </span>
+                              </div>
+                              {renderSetupCardsGrid(unfilledDownItems)}
+                            </div>
+                          )}
+
+                          {filledRecentItems.length > 0 && (
+                            <div data-testid="gap-section-filled-recent" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '8px 12px', borderRadius: '9px', background: 'rgba(56, 189, 248, 0.10)', borderLeft: '4px solid #38bdf8', border: '1px solid rgba(56, 189, 248, 0.35)' }}>
+                                <span style={{ fontSize: '0.82rem', fontWeight: 900, color: '#7dd3fc', letterSpacing: '0.02em' }}>
+                                  ⚡ FILLED TODAY / ✅ FILLED YESTERDAY ({filledRecentItems.length})
+                                </span>
+                                <span style={{ fontSize: '0.68rem', color: '#bae6fd', fontFamily: 'monospace' }}>
+                                  100% filled inside the last 2 sessions
+                                </span>
+                              </div>
+                              {renderSetupCardsGrid(filledRecentItems)}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  : renderSetupCardsGrid(activeItems)}
               </>
             )}
           </div>

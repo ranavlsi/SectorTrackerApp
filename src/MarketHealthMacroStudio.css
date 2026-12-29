@@ -290,6 +290,88 @@
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+/* Structured 4-Card Signal Key for Breadth Lab */
+.mhm-breadth-legend-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 4px 2px 2px;
+}
+
+@media (max-width: 1120px) {
+  .mhm-breadth-legend-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .mhm-breadth-legend-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mhm-breadth-legend-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(51, 65, 85, 0.5);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mhm-breadth-legend-title {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #e2e8f0;
+}
+
+.mhm-breadth-legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-size: 9px;
+  color: #cbd5e1;
+}
+
+.mhm-breadth-legend-items > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.mhm-swatch {
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.mhm-swatch.solid {
+  width: 12px;
+  height: 2.5px;
+  border-radius: 2px;
+}
+
+.mhm-swatch.dashed {
+  width: 12px;
+  height: 0;
+  border-top: 2px dashed;
+}
+
+.mhm-swatch.dotted {
+  width: 12px;
+  height: 0;
+  border-top: 2px dotted;
+}
+
+.mhm-swatch.bar {
+  width: 7px;
+  height: 9px;
+  border-radius: 1.5px;
+}
+
 /* 4x1 Institutional Action Deck */
 .mhm-action-grid {
   display: grid;

@@ -5,9 +5,11 @@ import {
 } from 'recharts';
 import {
   TrendingUp, TrendingDown, AlertCircle, Activity, ActivitySquare,
-  Compass, Zap, List, Layers, ShieldAlert, ShieldCheck, Search, BarChart2
+  Compass, Zap, List, Layers, ShieldAlert, ShieldCheck, Search, BarChart2,
+  Play, Pause, RefreshCw, Info, Download, Maximize2, Minimize2, Crosshair
 } from 'lucide-react';
 import SectorFlowTopBottomPredictor from './SectorFlowTopBottomPredictor';
+import TerminalInfoGuide, { RRG_DASHBOARD_GUIDE_TABS } from './TerminalInfoGuide';
 
 const COLORS = [
   "#38bdf8", "#00f2fe", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899",
@@ -250,6 +252,21 @@ const renderRrgArrowNode = (props, color, isHovered = false, showTrailDots = tru
   if (typeof cx !== 'number' || typeof cy !== 'number' || Number.isNaN(cx) || Number.isNaN(cy)) {
     return null;
   }
+  if (payload?.isProj) {
+    const r = isHovered ? 5 : 4;
+    return (
+      <circle
+        cx={cx}
+        cy={cy}
+        r={r}
+        fill="none"
+        stroke={color}
+        strokeWidth={1.6}
+        strokeDasharray="2,2"
+        opacity={0.9}
+      />
+    );
+  }
   const isLast = Boolean(payload?.isLast);
   const isStart = Boolean(payload?.isStart);
 
@@ -403,10 +420,26 @@ export default function RrgMoneyFlowDashboard({
   setModalData,
   fetchTickerData,
   multiTimeframeFocusList = [],
-  emergingLeadersList = []
+  emergingLeadersList = [],
+  onRefreshData,
+  onInspectMarketProfile,
+  onInspectFootprint,
+  onInspectStageCanslim
 }) {
   const [lookback, setLookback] = useState(3); // 1, 3, 5, 10 sessions
   const [tailLength, setTailLength] = useState(5); // 3, 5, 8, 15 trail points on chart
+  const [benchmark, setBenchmark] = useState('SPY'); // 'SPY' | 'RSP' | 'QQQ' | 'IWM'
+  const [replayOffset, setReplayOffset] = useState(0); // 0 = latest session
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playSpeedMs, setPlaySpeedMs] = useState(450);
+  const [showProjection, setShowProjection] = useState(true);
+  const [soloMode, setSoloMode] = useState(false);
+  const [fullChart, setFullChart] = useState(false);
+  const [showInfoGuide, setShowInfoGuide] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [picksPbpeMap, setPicksPbpeMap] = useState({});
+  const [picksPbpeLoading, setPicksPbpeLoading] = useState(false);
+  const [onlyPicksPbpeHigh, setOnlyPicksPbpeHigh] = useState(false);
   const [quickFilter, setQuickFilter] = useState('ALL');
   const [hiddenLines, setHiddenLines] = useState({});
   const [hoveredSector, setHoveredSector] = useState(null);
@@ -498,7 +531,79 @@ export default function RrgMoneyFlowDashboard({
     return () => { mounted = false; };
   }, []);
 
-  const rrgData = useMemo(() => (data?.rrg?.[timeframe] || []), [data, timeframe]);
+  // Active RRG array supports Multi-Benchmark switching (SPY | RSP | QQQ | IWM)
+  const rrgData = useMemo(() => {
+    const baseList = data?.rrg?.[timeframe] || [];
+    if (benchmark === 'SPY' || timeframe === 'intraday' || !data?.benchmarks?.[benchmark]?.[timeframe]) {
+      return baseList;
+    }
+    const bmMap = new Map((data.benchmarks[benchmark][timeframe] || []).map(x => [x.ticker, x]));
+    return baseList.map(sec => {
+      const alt = bmMap.get(sec.ticker);
+      return alt ? { ...sec, trail: alt.trail, projection: alt.projection || sec.projection } : sec;
+    });
+  }, [data, timeframe, benchmark]);
+
+  const maxReplaySteps = useMemo(() => {
+    const lens = rrgData.map(s => (s.trail || []).length).filter(n => n > 2);
+    return lens.length ? Math.max(0, Math.min(...lens) - 2) : 0;
+  }, [rrgData]);
+
+  useEffect(() => {
+    if (!isPlaying) return undefined;
+    const id = setInterval(() => {
+      setReplayOffset(prev => (prev <= 0 ? maxReplaySteps : prev - 1));
+    }, playSpeedMs);
+    return () => clearInterval(id);
+  }, [isPlaying, playSpeedMs, maxReplaySteps]);
+
+  useEffect(() => {
+    if (!fullChart) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setFullChart(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullChart]);
+
+  const handleLiveSync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await fetch('/api/rrg_dashboard/refresh', { method: 'POST' });
+      if (res.ok) {
+        const fresh = await res.json();
+        if (fresh?.rrg && onRefreshData) {
+          onRefreshData(fresh);
+        }
+      }
+    } catch (_) {
+      /* non-fatal */
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const scoreStockPicksPbpe = async (tickersList) => {
+    const clean = Array.from(new Set((tickersList || []).filter(Boolean))).slice(0, 60);
+    if (!clean.length) return;
+    setPicksPbpeLoading(true);
+    try {
+      const res = await fetch('/api/pbpe/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tickers: clean, tf: '1D', live_gex: false }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.results) setPicksPbpeMap(prev => ({ ...prev, ...json.results }));
+      }
+    } catch (_) {
+      /* non-fatal */
+    } finally {
+      setPicksPbpeLoading(false);
+    }
+  };
 
   // Compute rich multi-session telemetry + Options Flow Confluence/Divergence for every sector
   const telemetryList = useMemo(() => {
@@ -508,14 +613,18 @@ export default function RrgMoneyFlowDashboard({
     const intraMap = new Map((data?.rrg?.intraday || []).map(s => [s.ticker, s]));
 
     const sortedByRatio = [...rrgData].sort((a, b) => {
-      const ax = a.trail?.[a.trail.length - 1]?.x || 0;
-      const bx = b.trail?.[b.trail.length - 1]?.x || 0;
+      const aTr = a.trail || [];
+      const bTr = b.trail || [];
+      const ax = aTr[Math.max(0, aTr.length - 1 - replayOffset)]?.x || 0;
+      const bx = bTr[Math.max(0, bTr.length - 1 - replayOffset)]?.x || 0;
       return bx - ax;
     });
     const rankMap = new Map(sortedByRatio.map((s, idx) => [s.name, idx + 1]));
 
     return rrgData.map((sec, idx) => {
-      const trail = sec.trail || [];
+      const rawTrail = sec.trail || [];
+      const endCut = Math.max(1, rawTrail.length - replayOffset);
+      const trail = rawTrail.slice(0, endCut);
       const len = trail.length;
       const cur = len > 0 ? trail[len - 1] : { x: 100, y: 100, date: '' };
       const prevIdx = Math.max(0, len - 1 - lookback);
@@ -586,8 +695,28 @@ export default function RrgMoneyFlowDashboard({
       const mtfEm = sec.mtf_emerging || (dailyMap.get(sec.ticker)?.mtf_emerging) || null;
       const fallbackEm = (mQuad === 'Lagging' || mQuad === 'Improving') && (wQuad === 'Improving' || wQuad === 'Leading') && dQuad === 'Leading';
 
+      // Price-RRG × Internal Breadth (RRG_SMA) × Options Triple-Check
+      const bSync = sec.breadth_sync || (dailyMap.get(sec.ticker)?.breadth_sync) || null;
+      const bQuad = bSync?.breadth_quad || null;
+      const priceBull = curQuad === 'Leading' || curQuad === 'Improving';
+      const breadthBull = bQuad === 'Leading' || bQuad === 'Improving' || bSync?.div_state === 'STEALTH_ACCUM';
+      const optBull = (opt?.call_vol_pct ?? 50) >= 54 || (opt?.net_delta_flow ?? 0) > 0;
+      let tripleCheck = { label: '—', short: '—', color: '#64748b', bg: 'rgba(100,116,139,0.12)', type: 'NEUTRAL' };
+      if (priceBull && breadthBull && optBull) {
+        tripleCheck = { label: '🟢 Triple Confirmed', short: '🟢 3× CONF', color: '#10b981', bg: 'rgba(16,185,129,0.16)', type: 'TRIPLE_CONFIRMED' };
+      } else if (!priceBull && (breadthBull || bSync?.div_state === 'STEALTH_ACCUM') && optBull) {
+        tripleCheck = { label: '🔥 Stealth Accum (BR+Opt Ahead)', short: '🔥 STEALTH', color: '#38bdf8', bg: 'rgba(56,189,248,0.16)', type: 'STEALTH_ACCUM' };
+      } else if (priceBull && (bQuad === 'Weakening' || bQuad === 'Lagging' || bSync?.div_state === 'HOLLOW_RALLY') && !optBull) {
+        tripleCheck = { label: '⚠️ Hollow Rally Trap', short: '⚠️ HOLLOW', color: '#f59e0b', bg: 'rgba(245,158,11,0.16)', type: 'HOLLOW_TRAP' };
+      } else if (bQuad) {
+        tripleCheck = { label: `BR: ${bQuad}`, short: `BR:${bQuad.slice(0, 4)}`, color: '#94a3b8', bg: 'rgba(148,163,184,0.12)', type: 'MIXED' };
+      }
+
+      const proj = sec.projection || {};
+
       return {
         ...sec,
+        trail,
         color,
         basket,
         rank: rankMap.get(sec.name) || 99,
@@ -622,6 +751,12 @@ export default function RrgMoneyFlowDashboard({
         emergingScore: Number(mtfEm?.emerging_score ?? (fallbackEm ? 60 : 0)),
         emergingReasons: mtfEm?.emerging_reasons || [],
         emergingDisqualifiers: mtfEm?.emerging_disqualifiers || [],
+        breadthSync: bSync,
+        tripleCheck,
+        projX: proj.proj_x ?? cur.x,
+        projY: proj.proj_y ?? cur.y,
+        crossingTarget: proj.crossing_target || bSync?.crossing_target || null,
+        crossingEtaDays: proj.crossing_eta_days || bSync?.crossing_eta_days || null,
         vector,
         opt,
         callVolPct: opt?.call_vol_pct ?? 50,
@@ -634,7 +769,7 @@ export default function RrgMoneyFlowDashboard({
         topStocksStr: topStocksList.slice(0, 3).map(s => s.ticker).join(', ')
       };
     });
-  }, [rrgData, data, lookback, optionsMap]);
+  }, [rrgData, data, lookback, optionsMap, replayOffset]);
 
   // Under-the-Hood Multi-Session Synthesis + Options Divergence Categorization
   const underHoodSummary = useMemo(() => {
@@ -718,6 +853,32 @@ export default function RrgMoneyFlowDashboard({
       rotationColor = '#f59e0b';
     }
 
+    // Top 3 Relative Long / Short Pair-Trades (Long Confirmed/Leading vs Short Bearish/Weakening)
+    const longPool = [...confirmedBullish, ...topInflows.filter(s => s.curQuad === 'Leading' || s.curQuad === 'Improving')];
+    const shortPool = [...bearishDivergences, ...confirmedBearish, ...topOutflows.filter(s => s.curQuad === 'Lagging' || s.curQuad === 'Weakening')];
+    const seenL = new Set();
+    const seenS = new Set();
+    const longs = longPool.filter(s => !seenL.has(s.ticker) && seenL.add(s.ticker));
+    const shorts = shortPool.filter(s => !seenS.has(s.ticker) && seenS.add(s.ticker));
+    const pairTrades = [];
+    for (let i = 0; i < Math.min(3, longs.length, shorts.length); i++) {
+      const lg = longs[i];
+      const sh = shorts[i];
+      if (lg && sh && lg.ticker !== sh.ticker) {
+        pairTrades.push({
+          longTicker: lg.ticker,
+          longName: lg.name,
+          longQuad: lg.curQuad,
+          shortTicker: sh.ticker,
+          shortName: sh.name,
+          shortQuad: sh.curQuad,
+          dxSpread: round1(lg.flowScore - sh.flowScore),
+          optSpread: (lg.netDeltaFlow || 0) - (sh.netDeltaFlow || 0),
+          thesis: `L ${lg.ticker} (${lg.curQuad} · ${lg.tripleCheck?.short || ''}) vs S ${sh.ticker} (${sh.curQuad} · ${sh.confluence?.shortBadge || ''})`
+        });
+      }
+    }
+
     return {
       topInflows,
       topOutflows,
@@ -728,6 +889,7 @@ export default function RrgMoneyFlowDashboard({
       confirmedBearish,
       quadCounts,
       baskets,
+      pairTrades,
       offensiveFlow,
       defensiveFlow,
       netRiskSpread,
@@ -735,6 +897,8 @@ export default function RrgMoneyFlowDashboard({
       rotationColor
     };
   }, [telemetryList]);
+
+  function round1(v) { return Math.round((Number(v || 0)) * 10) / 10; }
 
   // 4-Stage Rotation Lifecycle buckets
   const lifecycleBuckets = useMemo(() => {
@@ -868,6 +1032,13 @@ export default function RrgMoneyFlowDashboard({
           rsSector1mo: st.rs_sector_1mo !== undefined ? Number(st.rs_sector_1mo) : null,
           rangePos20d: st.range_pos_20d !== undefined ? Number(st.range_pos_20d) : null,
           udVol20d: st.ud_vol_20d !== undefined ? Number(st.ud_vol_20d) : null,
+          ext_flag: st.ext_flag || null,
+          atr_ext_20: st.atr_ext_20 ?? null,
+          ext_guard: st.ext_guard || null,
+          trade_plan: st.trade_plan || null,
+          confluence_badges: st.confluence_badges || [],
+          days_to_earnings: st.days_to_earnings ?? null,
+          earnings_risk_flag: Boolean(st.earnings_risk_flag),
           isFlagged: Boolean(flaggedTickers[st.ticker])
         };
 
@@ -1072,9 +1243,13 @@ export default function RrgMoneyFlowDashboard({
 
   // Filter visible sectors on RRG canvas
   const isSectorVisibleOnChart = (sec) => {
+    if (soloMode && selectedInspectorName) {
+      return sec.name === selectedInspectorName;
+    }
     if (hiddenLines[sec.name]) return false;
     if (quickFilter === 'ALL' || quickFilter === 'GRID') return true;
     if (quickFilter === 'TOP5') return sec.rank <= 5;
+    if (quickFilter === 'STEALTH_SYNC') return ['STEALTH_ACCUM', 'TRIPLE_CONFIRMED'].includes(sec.tripleCheck?.type);
     if (quickFilter === 'INFLOW_SURGE') {
       return underHoodSummary?.topInflows?.some(x => x.name === sec.name);
     }
@@ -1086,6 +1261,50 @@ export default function RrgMoneyFlowDashboard({
     if (quickFilter === 'DEFENSIVE') return sec.basket === 'Defensive & Yield';
     if (quickFilter === 'HARD_ASSETS') return sec.basket === 'Hard Assets & Energy';
     return true;
+  };
+
+  // Auto-score top Stock Picks with PBPE once telemetry loads
+  const stockPicksTickers = useMemo(() => {
+    const syms = new Set();
+    telemetryList.forEach(sec => (sec.topStocksList || []).slice(0, 4).forEach(st => st?.ticker && syms.add(st.ticker)));
+    return Array.from(syms);
+  }, [telemetryList]);
+
+  useEffect(() => {
+    if (stockPicksTickers.length > 0 && Object.keys(picksPbpeMap).length === 0) {
+      scoreStockPicksPbpe(stockPicksTickers);
+    }
+  }, [stockPicksTickers]);
+
+  const handleExportLedgerCsv = () => {
+    const headers = ['Rank', 'Sector', 'Ticker', 'Benchmark', 'Quadrant', 'TripleCheck', 'CrossingETA', 'Ratio', 'Mom', 'DeltaRatio', 'DeltaMom', 'CallPct', 'NetDelta', 'NetGEX', 'TopStocks'];
+    const rows = [
+      headers.join(','),
+      ...sortedTableRows.map(s => [
+        s.rank,
+        `"${s.name}"`,
+        s.ticker,
+        benchmark,
+        s.curQuad,
+        `"${s.tripleCheck?.short || ''}"`,
+        s.crossingTarget ? `${s.crossingTarget}~${s.crossingEtaDays}d` : '',
+        s.x?.toFixed(2),
+        s.y?.toFixed(2),
+        s.dx?.toFixed(2),
+        s.dy?.toFixed(2),
+        s.callVolPct?.toFixed(1),
+        Math.round(s.netDeltaFlow || 0),
+        s.netGex?.toFixed(2),
+        `"${s.topStocksStr}"`
+      ].join(','))
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rrg_dashboard_${timeframe}_${benchmark.toLowerCase()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   // Sorted & searched table rows
@@ -1187,17 +1406,70 @@ export default function RrgMoneyFlowDashboard({
                   OPTIONS GEX/Δ SYNC: {optionsSyncDate}
                 </span>
               )}
+              {data?.live_intraday?.active && (
+                <span style={{
+                  background: 'rgba(56, 189, 248, 0.14)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  color: '#7dd3fc',
+                  padding: '3px 9px',
+                  borderRadius: '6px',
+                  fontSize: '0.7rem',
+                  fontWeight: 800,
+                  fontFamily: 'monospace'
+                }}>
+                  🟢 LIVE RTH ({data.live_intraday.updated_count} sym)
+                </span>
+              )}
             </div>
             <h1 style={{ margin: '6px 0 2px 0', fontSize: '1.45rem', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Compass size={22} color="#38bdf8" /> Institutional RRG Rotation & Options Flow Divergence Center
             </h1>
             <p style={{ margin: 0, fontSize: '0.84rem', color: '#94a3b8' }}>
-              Cross-verifies multi-session RRG equity rotation (ΔX, ΔY) against live Options Dealer Net Delta ($Δ), Call/Put Volume, 5D Call OI, and Net GEX across all 27 ETFs.
+              Cross-verifies multi-session RRG equity rotation (ΔX, ΔY vs {benchmark}) against Equal-Weight Breadth (RRG_SMA) and live Options Dealer Net Delta ($Δ), Call/Put Volume &amp; GEX across 27 ETFs.
             </p>
           </div>
 
-          {/* Timeframe + Lookback + Trail Tail Controls */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          {/* Timeframe + Benchmark + Lookback + Trail Tail + Actions Controls */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+            {/* Multi-Benchmark Switcher (SPY | RSP | QQQ | IWM) */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '3px',
+              background: 'rgba(9, 13, 22, 0.85)',
+              padding: '4px 7px',
+              borderRadius: '8px',
+              border: '1px solid rgba(168, 85, 247, 0.35)'
+            }} title="Switch JdK Relative Strength Benchmark (RSP strips mega-cap concentration)">
+              <span style={{ fontSize: '0.68rem', color: '#c084fc', fontWeight: 800, marginRight: '3px' }}>BM:</span>
+              {[
+                { id: 'SPY', lbl: 'SPY' },
+                { id: 'RSP', lbl: 'RSP (EW)' },
+                { id: 'QQQ', lbl: 'QQQ' },
+                { id: 'IWM', lbl: 'IWM' }
+              ].map(bm => (
+                <button
+                  key={bm.id}
+                  type="button"
+                  onClick={() => { setBenchmark(bm.id); setReplayOffset(0); }}
+                  disabled={timeframe === 'intraday' && bm.id !== 'SPY'}
+                  style={{
+                    background: benchmark === bm.id ? 'rgba(168, 85, 247, 0.25)' : 'transparent',
+                    color: benchmark === bm.id ? '#e9d5ff' : '#94a3b8',
+                    border: benchmark === bm.id ? '1px solid rgba(168, 85, 247, 0.55)' : '1px solid transparent',
+                    padding: '4px 7px',
+                    borderRadius: '5px',
+                    fontSize: '0.72rem',
+                    fontWeight: 800,
+                    cursor: timeframe === 'intraday' && bm.id !== 'SPY' ? 'not-allowed' : 'pointer',
+                    opacity: timeframe === 'intraday' && bm.id !== 'SPY' ? 0.45 : 1,
+                    fontFamily: 'monospace'
+                  }}
+                >
+                  {bm.lbl}
+                </button>
+              ))}
+            </div>
             <div style={{
               display: 'flex',
               background: 'rgba(9, 13, 22, 0.85)',
@@ -1295,8 +1567,65 @@ export default function RrgMoneyFlowDashboard({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInfoGuide(v => !v)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '5px',
+                background: showInfoGuide ? 'rgba(56, 189, 248, 0.22)' : 'rgba(9, 13, 22, 0.85)',
+                border: `1px solid ${showInfoGuide ? '#38bdf8' : 'rgba(148,163,184,0.28)'}`,
+                color: showInfoGuide ? '#38bdf8' : '#e2e8f0',
+                padding: '6px 10px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer'
+              }}
+            >
+              <Info size={14} /> Guide
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportLedgerCsv}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '5px',
+                background: 'rgba(9, 13, 22, 0.85)',
+                border: '1px solid rgba(148,163,184,0.28)',
+                color: '#e2e8f0',
+                padding: '6px 10px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer'
+              }}
+              title="Download Quantitative Sector Ledger CSV"
+            >
+              <Download size={14} /> CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLiveSync}
+              disabled={syncing}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '5px',
+                background: 'rgba(16, 185, 129, 0.18)',
+                border: '1px solid rgba(16, 185, 129, 0.5)',
+                color: '#34d399',
+                padding: '6px 11px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer'
+              }}
+              title="Run live DuckDB + RTH quote sync on sector_flow.json"
+            >
+              <RefreshCw size={14} className={syncing ? 'sc-spin' : ''} /> {syncing ? 'Syncing...' : 'Live Sync'}
+            </button>
           </div>
         </div>
+
+        {/* Info Guide Drawer */}
+        {showInfoGuide && (
+          <div style={{ marginBottom: '14px' }}>
+            <TerminalInfoGuide
+              title="RRG Dashboard Institutional Guide"
+              accentColor="#38bdf8"
+              tabs={RRG_DASHBOARD_GUIDE_TABS}
+              onClose={() => setShowInfoGuide(false)}
+            />
+          </div>
+        )}
 
         {/* Executive "Under the Hood" Narrative Synthesis */}
         {underHoodSummary && (
@@ -1396,8 +1725,10 @@ export default function RrgMoneyFlowDashboard({
                   style={{
                     cursor: 'pointer',
                     background: 'rgba(15, 23, 42, 0.72)',
-                    border: `1px solid ${isPos ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.25)'}`,
                     borderTop: `3px solid ${b.color}`,
+                    borderRight: `1px solid ${isPos ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.25)'}`,
+                    borderBottom: `1px solid ${isPos ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.25)'}`,
+                    borderLeft: `1px solid ${isPos ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.25)'}`,
                     borderRadius: '8px',
                     padding: '11px 14px'
                   }}
@@ -1425,13 +1756,59 @@ export default function RrgMoneyFlowDashboard({
                     <span>Avg Call: <strong style={{ color: b.avgCallPct >= 52 ? '#10b981' : '#f59e0b' }}>{b.avgCallPct.toFixed(0)}%</strong></span>
                   </div>
 
-                  <div style={{ fontSize: '0.71rem', color: '#64748b', display: 'flex', justifyContent: 'space-between', fontFamily: 'monospace' }}>
+                    <div style={{ fontSize: '0.71rem', color: '#64748b', display: 'flex', justifyContent: 'space-between', fontFamily: 'monospace' }}>
                     <span>Opt Net Δ: <strong style={{ color: b.totalNetDelta >= 0 ? '#10b981' : '#f87171' }}>{formatDollarFlow(b.totalNetDelta)}</strong></span>
                     <span>Top: <strong style={{ color: '#38bdf8' }}>{b.bestMember?.ticker}</strong></span>
                   </div>
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Automated Relative Long/Short Pair-Trade Strip */}
+        {underHoodSummary?.pairTrades?.length > 0 && (
+          <div style={{
+            marginTop: '12px',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+            gap: '10px'
+          }}>
+            {underHoodSummary.pairTrades.map((pt, pi) => (
+              <div
+                key={`pair-${pi}`}
+                onClick={() => setSelectedInspectorName(pt.longName)}
+                style={{
+                  cursor: 'pointer',
+                  background: 'rgba(9, 13, 22, 0.78)',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                  borderRadius: '8px',
+                  padding: '8px 12px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '0.66rem', color: '#38bdf8', fontWeight: 800, letterSpacing: '0.05em' }}>
+                    ⚖️ RELATIVE PAIR TRADE #{pi + 1}
+                  </div>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 800, marginTop: '2px' }}>
+                    <span style={{ color: '#10b981' }}>LONG {pt.longTicker}</span>
+                    <span style={{ color: '#64748b', margin: '0 5px' }}>/</span>
+                    <span style={{ color: '#f87171' }}>SHORT {pt.shortTicker}</span>
+                  </div>
+                  <div style={{ fontSize: '0.67rem', color: '#94a3b8' }}>{pt.thesis}</div>
+                </div>
+                <div style={{ textAlign: 'right', fontFamily: 'monospace', fontSize: '0.72rem' }}>
+                  <div style={{ color: '#38bdf8', fontWeight: 800 }}>ΔSpread +{pt.dxSpread}</div>
+                  <div style={{ color: pt.optSpread >= 0 ? '#10b981' : '#f87171', fontSize: '0.67rem' }}>
+                    OptΔ {formatDollarFlow(pt.optSpread)}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -1881,18 +2258,33 @@ export default function RrgMoneyFlowDashboard({
       {/* =====================================================================
           4. INTERACTIVE RRG CANVAS + LIVE UNDER-THE-HOOD SECTOR INSPECTOR
       ===================================================================== */}
-      <div style={{ display: 'grid', gridTemplateColumns: quickFilter === 'GRID' ? '1fr' : '1.85fr 1.05fr', gap: '18px', alignItems: 'stretch' }}>
+      {fullChart && (
+        <div
+          onClick={() => setFullChart(false)}
+          style={{
+            position: 'fixed', inset: 0, background: 'rgba(2, 6, 16, 0.84)',
+            backdropFilter: 'blur(6px)', zIndex: 999
+          }}
+        />
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: (quickFilter === 'GRID' || fullChart) ? '1fr' : '1.85fr 1.05fr', gap: '18px', alignItems: 'stretch' }}>
 
         {/* Left: RRG Chart Card */}
-        <div className="glass-card" style={{ padding: '18px 20px', position: 'relative' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
+        <div
+          className="glass-card"
+          style={fullChart ? {
+            position: 'fixed', inset: '20px', zIndex: 1000, padding: '18px 22px',
+            overflowY: 'auto', background: 'rgba(9, 13, 22, 0.98)', border: '1px solid rgba(56, 189, 248, 0.5)'
+          } : { padding: '18px 20px', position: 'relative' }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: '1.15rem', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Activity color="#38bdf8" size={20} /> Relative Rotation Graph — {timeframeLabel}
+                  <Activity color="#38bdf8" size={20} /> Relative Rotation Graph vs {benchmark} — {timeframeLabel}
                 </h2>
                 <span style={{ fontSize: '0.76rem', color: '#94a3b8' }}>
-                  Showing last <strong>{tailLength}</strong> trail points per sector • Hover or click any sector for Options GEX/Δ & Trail Ledger
+                  Showing last <strong>{tailLength}</strong> trail points per sector • Hover or click any sector for Options GEX/Δ, Breadth Sync &amp; Component Modal
                 </span>
               </div>
 
@@ -1912,7 +2304,7 @@ export default function RrgMoneyFlowDashboard({
                 ].map(tf => (
                   <button
                     key={tf.id}
-                    onClick={() => { setTimeframe(tf.id); setHiddenLines({}); }}
+                    onClick={() => { setTimeframe(tf.id); setHiddenLines({}); setReplayOffset(0); }}
                     style={{
                       background: timeframe === tf.id ? 'linear-gradient(135deg, #0284c7, #2563eb)' : 'transparent',
                       color: timeframe === tf.id ? '#fff' : '#94a3b8',
@@ -1934,9 +2326,10 @@ export default function RrgMoneyFlowDashboard({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
               {[
                 { id: 'ALL', label: 'All (27)' },
+                { id: 'STEALTH_SYNC', label: '🔥 Breadth/Opt Sync' },
                 { id: 'OPT_DIVERGENCE', label: '⚠️ Options Divergences' },
                 { id: 'OPT_CONFIRMED', label: '✅ Options Confirmed' },
-                { id: 'INFLOW_SURGE', label: '🔥 Inflow Surges' },
+                { id: 'INFLOW_SURGE', label: '🚀 Inflow Surges' },
                 { id: 'CROSSOVERS', label: '⚡ Crossovers' },
                 { id: 'TOP5', label: 'Top 5 Trend' },
                 { id: 'GROWTH', label: 'Tech/Growth' },
@@ -1964,6 +2357,115 @@ export default function RrgMoneyFlowDashboard({
               ))}
             </div>
           </div>
+
+          {/* Interactive Replay Scrubber, +3B Projected Vectors, Solo-Focus & Full-Chart Bar */}
+          {quickFilter !== 'GRID' && (
+            <div style={{
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+              gap: '8px', marginBottom: '10px', padding: '6px 10px',
+              background: 'rgba(15, 23, 42, 0.65)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.07)'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setIsPlaying(p => !p)}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '4px',
+                    background: isPlaying ? 'rgba(245, 158, 11, 0.2)' : 'rgba(56, 189, 248, 0.16)',
+                    border: `1px solid ${isPlaying ? '#f59e0b' : 'rgba(56, 189, 248, 0.45)'}`,
+                    color: isPlaying ? '#fbbf24' : '#38bdf8',
+                    padding: '3px 8px', borderRadius: '5px', fontSize: '0.71rem', fontWeight: 800, cursor: 'pointer'
+                  }}
+                >
+                  {isPlaying ? <Pause size={12} /> : <Play size={12} />} {isPlaying ? 'Pause' : 'Play Replay'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlaySpeedMs(ms => ms === 450 ? 220 : 450)}
+                  style={{
+                    background: 'rgba(15,23,42,0.85)', border: '1px solid rgba(148,163,184,0.28)',
+                    color: '#cbd5e1', padding: '3px 7px', borderRadius: '5px', fontSize: '0.7rem', fontWeight: 800, cursor: 'pointer'
+                  }}
+                >
+                  {playSpeedMs < 350 ? '2x' : '1x'}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={maxReplaySteps}
+                  value={maxReplaySteps - replayOffset}
+                  onChange={(e) => {
+                    setIsPlaying(false);
+                    setReplayOffset(Math.max(0, maxReplaySteps - Number(e.target.value)));
+                  }}
+                  style={{ width: '135px', accentColor: '#38bdf8', cursor: 'pointer' }}
+                  title="Scrub historical rotation sessions"
+                />
+                <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: '#94a3b8' }}>
+                  {replayOffset === 0 ? `Latest (${telemetryList[0]?.latestDate || ''})` : `-${replayOffset} sess (${telemetryList[0]?.latestDate || ''})`}
+                </span>
+                {replayOffset > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => { setIsPlaying(false); setReplayOffset(0); }}
+                    style={{
+                      background: 'rgba(16,185,129,0.16)', border: '1px solid rgba(16,185,129,0.4)',
+                      color: '#34d399', padding: '2px 7px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 800, cursor: 'pointer'
+                    }}
+                  >
+                    Live
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowProjection(v => !v)}
+                  style={{
+                    background: showProjection ? 'rgba(16, 185, 129, 0.18)' : 'rgba(15, 23, 42, 0.85)',
+                    border: `1px solid ${showProjection ? '#10b981' : 'rgba(148,163,184,0.25)'}`,
+                    color: showProjection ? '#34d399' : '#94a3b8',
+                    padding: '3px 8px', borderRadius: '5px', fontSize: '0.71rem', fontWeight: 800, cursor: 'pointer'
+                  }}
+                  title="Show 3-bar dashed projected RRG vector waypoint"
+                >
+                  🧭 +3B Forecast {showProjection ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!selectedInspectorName && telemetryList[0]) {
+                      setSelectedInspectorName(telemetryList[0].name);
+                    }
+                    setSoloMode(v => !v);
+                  }}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '4px',
+                    background: soloMode ? 'rgba(168, 85, 247, 0.22)' : 'rgba(15, 23, 42, 0.85)',
+                    border: `1px solid ${soloMode ? '#a855f7' : 'rgba(148,163,184,0.25)'}`,
+                    color: soloMode ? '#e9d5ff' : '#94a3b8',
+                    padding: '3px 8px', borderRadius: '5px', fontSize: '0.71rem', fontWeight: 800, cursor: 'pointer'
+                  }}
+                >
+                  <Crosshair size={12} /> Solo {soloMode ? `(${inspectedSector?.ticker || ''})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFullChart(v => !v)}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '4px',
+                    background: fullChart ? 'rgba(56, 189, 248, 0.22)' : 'rgba(15, 23, 42, 0.85)',
+                    border: `1px solid ${fullChart ? '#38bdf8' : 'rgba(148,163,184,0.25)'}`,
+                    color: fullChart ? '#38bdf8' : '#cbd5e1',
+                    padding: '3px 8px', borderRadius: '5px', fontSize: '0.71rem', fontWeight: 800, cursor: 'pointer'
+                  }}
+                >
+                  {fullChart ? <Minimize2 size={12} /> : <Maximize2 size={12} />} {fullChart ? 'Exit Full' : 'Full Chart'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {quickFilter !== 'GRID' ? (
             <div style={{ position: 'relative' }}>
@@ -2050,6 +2552,20 @@ export default function RrgMoneyFlowDashboard({
                           labelName: isLast ? `${sector.ticker}${divMarker}` : ''
                         };
                       });
+
+                      if (showProjection && replayOffset === 0 && sector.projX != null && sector.projY != null && mappedTrail.length > 0) {
+                        mappedTrail.push({
+                          date: '+3B Forecast',
+                          x: sector.projX,
+                          y: sector.projY,
+                          isProj: true,
+                          isLast: false,
+                          sectorName: sector.name,
+                          sectorTelemetry: sector,
+                          stepLabel: sector.crossingTarget ? `→ ${sector.crossingTarget} (~${sector.crossingEtaDays}d)` : '+3B Forecast',
+                          labelName: ''
+                        });
+                      }
 
                       return (
                         <Scatter
@@ -2214,6 +2730,36 @@ export default function RrgMoneyFlowDashboard({
               }}>
                 {inspectedSector.curQuad.toUpperCase()}
               </span>
+            </div>
+
+            {/* Price-RRG × Breadth-RRG × Options Triple-Check + Crossing ETA */}
+            <div style={{
+              background: 'rgba(15, 23, 42, 0.78)',
+              border: '1px solid rgba(56, 189, 248, 0.22)',
+              borderRadius: '8px',
+              padding: '8px 11px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                <span style={{
+                  fontSize: '0.7rem', fontWeight: 800, padding: '2px 7px', borderRadius: '5px',
+                  background: inspectedSector.tripleCheck?.bg, color: inspectedSector.tripleCheck?.color
+                }}>
+                  {inspectedSector.tripleCheck?.label}
+                </span>
+                {inspectedSector.crossingTarget && (
+                  <span style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: inspectedSector.crossingTarget === 'Leading' ? '#10b981' : '#fbbf24', fontWeight: 800 }}>
+                    ETA: → {inspectedSector.crossingTarget} (~{inspectedSector.crossingEtaDays}d)
+                  </span>
+                )}
+              </div>
+              {inspectedSector.breadthSync && (
+                <div style={{ fontSize: '0.7rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                  Breadth (BRG): <strong style={{ color: '#e2e8f0' }}>{inspectedSector.breadthSync.breadth_quad}</strong> ({inspectedSector.breadthSync.breadth_x}/{inspectedSector.breadthSync.breadth_y}) · &gt;50d <strong>{inspectedSector.breadthSync.pct_50}%</strong> · {inspectedSector.breadthSync.mtf_badge || ''}
+                </div>
+              )}
             </div>
 
             {/* RRG × Options Confluence Verdict Banner */}
@@ -2383,6 +2929,15 @@ export default function RrgMoneyFlowDashboard({
                   >
                     <div>
                       <strong style={{ color: '#38bdf8', fontSize: '0.82rem', fontFamily: 'monospace' }}>{st.ticker}</strong>
+                      {st.ext_flag && (
+                        <span style={{
+                          fontSize: '0.61rem', fontWeight: 800, marginLeft: '5px', padding: '1px 5px', borderRadius: '4px',
+                          background: st.ext_flag === 'IDEAL' ? 'rgba(16,185,129,0.18)' : st.ext_flag === 'EXTENDED' ? 'rgba(245,158,11,0.18)' : 'rgba(148,163,184,0.16)',
+                          color: st.ext_flag === 'IDEAL' ? '#34d399' : st.ext_flag === 'EXTENDED' ? '#fbbf24' : '#cbd5e1'
+                        }}>
+                          {st.ext_flag}
+                        </span>
+                      )}
                       <span style={{ fontSize: '0.68rem', color: st.stage?.includes('2') ? '#10b981' : '#94a3b8', marginLeft: '6px' }}>
                         {st.stage}
                       </span>
@@ -2728,8 +3283,33 @@ export default function RrgMoneyFlowDashboard({
             </p>
           </div>
 
-          {/* Search & Category Filter Tabs */}
+          {/* Search, PBPE Filter & Category Filter Tabs */}
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              onClick={() => setOnlyPicksPbpeHigh(v => !v)}
+              style={{
+                cursor: 'pointer', padding: '5px 10px', borderRadius: '7px', fontSize: '0.72rem', fontWeight: 800,
+                background: onlyPicksPbpeHigh ? 'rgba(16, 185, 129, 0.22)' : 'rgba(9, 13, 22, 0.9)',
+                border: `1px solid ${onlyPicksPbpeHigh ? '#10b981' : 'rgba(255,255,255,0.14)'}`,
+                color: onlyPicksPbpeHigh ? '#34d399' : '#cbd5e1'
+              }}
+              title="Filter actionable stock picks with PBPE breakout probability ≥ 65%"
+            >
+              {onlyPicksPbpeHigh ? '🎯 PBPE ≥ 65% ON' : '🎯 Filter PBPE ≥ 65%'}
+            </button>
+            <button
+              type="button"
+              onClick={() => scoreStockPicksPbpe(stockPicksTickers)}
+              disabled={picksPbpeLoading}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer',
+                padding: '5px 9px', borderRadius: '7px', fontSize: '0.71rem', fontWeight: 700,
+                background: 'rgba(9, 13, 22, 0.9)', border: '1px solid rgba(56,189,248,0.3)', color: '#7dd3fc'
+              }}
+            >
+              <RefreshCw size={11} className={picksPbpeLoading ? 'sc-spin' : ''} /> {picksPbpeLoading ? 'Scoring...' : 'Re-Score PBPE'}
+            </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'rgba(9, 13, 22, 0.9)', padding: '5px 10px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.12)' }}>
               <Search size={14} color="#94a3b8" />
               <input
@@ -2833,7 +3413,13 @@ export default function RrgMoneyFlowDashboard({
             }}>
               {visibleSections.map(section => {
                 const displayLimit = isSingleExpanded ? 16 : 8;
-                const stocks = section.items.slice(0, displayLimit);
+                const filteredByPbpe = onlyPicksPbpeHigh
+                  ? section.items.filter(st => {
+                      const p = picksPbpeMap[st.ticker];
+                      return p && Number(p.total_probability || 0) >= 65;
+                    })
+                  : section.items;
+                const stocks = filteredByPbpe.slice(0, displayLimit);
 
                 return (
                   <div
@@ -3071,6 +3657,78 @@ export default function RrgMoneyFlowDashboard({
                                   {st.momentum_text}
                                 </span>
                               </div>
+
+                              {/* Row 4: Institutional PBPE · Ext · ATR Trade Plan · Confluence · Deep-Links */}
+                              {(() => {
+                                const pInfo = picksPbpeMap[st.ticker];
+                                const pProb = pInfo ? Math.round(Number(pInfo.total_probability || 0)) : null;
+                                const pReg = pInfo?.regime_classification || '';
+                                const pTag = pReg === 'ABSORPTION_SQUEEZE' ? 'SQZ' : pReg === 'DISTRIBUTION_TRAP' ? 'TRAP' : 'NEU';
+                                const pCol = pReg === 'ABSORPTION_SQUEEZE' ? '#10b981' : pReg === 'DISTRIBUTION_TRAP' ? '#f43f5e' : '#fbbf24';
+                                return (
+                                  <div style={{
+                                    display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center',
+                                    gap: '5px', marginTop: '6px', paddingTop: '5px', borderTop: '1px solid rgba(255,255,255,0.06)',
+                                    fontSize: '0.64rem', fontFamily: 'monospace'
+                                  }}>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px' }}>
+                                      {pProb !== null && (
+                                        <span style={{
+                                          padding: '1px 5px', borderRadius: '4px', fontWeight: 800,
+                                          background: `${pCol}1e`, color: pCol, border: `1px solid ${pCol}44`
+                                        }}>
+                                          PBPE {pProb}% {pTag}
+                                        </span>
+                                      )}
+                                      {st.ext_flag && (
+                                        <span style={{
+                                          padding: '1px 5px', borderRadius: '4px', fontWeight: 800,
+                                          background: st.ext_flag === 'IDEAL' ? 'rgba(16,185,129,0.16)' : st.ext_flag === 'EXTENDED' ? 'rgba(245,158,11,0.16)' : 'rgba(148,163,184,0.14)',
+                                          color: st.ext_flag === 'IDEAL' ? '#34d399' : st.ext_flag === 'EXTENDED' ? '#fbbf24' : '#cbd5e1'
+                                        }}>
+                                          {st.ext_flag}
+                                        </span>
+                                      )}
+                                      {st.atr_ext_20 != null && (
+                                        <span style={{ color: st.ext_guard === 'EXTENDED' ? '#fbbf24' : '#94a3b8' }}>
+                                          {st.atr_ext_20}ATR
+                                        </span>
+                                      )}
+                                      {st.earnings_risk_flag && (
+                                        <span style={{ padding: '1px 4px', borderRadius: '4px', background: 'rgba(245,158,11,0.2)', color: '#fbbf24', fontWeight: 800 }}>
+                                          ⚠️ EARN {st.days_to_earnings}d
+                                        </span>
+                                      )}
+                                      {st.trade_plan?.entry && (
+                                        <span style={{ color: '#cbd5e1' }} title={st.trade_plan.note || ''}>
+                                          E${st.trade_plan.entry}/S${st.trade_plan.stop}/T1${st.trade_plan.target_1}
+                                        </span>
+                                      )}
+                                      {(st.confluence_badges || []).slice(0, 2).map((b, bi) => (
+                                        <span key={bi} style={{
+                                          padding: '1px 4px', borderRadius: '4px', fontWeight: 700,
+                                          background: 'rgba(15,23,42,0.85)', border: '1px solid rgba(56,189,248,0.25)',
+                                          color: b.tone === 'bull' ? '#6ee7b7' : '#cbd5e1'
+                                        }} title={b.title}>
+                                          {b.tag}
+                                        </span>
+                                      ))}
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '3px' }} onClick={(e) => e.stopPropagation()}>
+                                      <button type="button" onClick={() => fetchTickerData && fetchTickerData(st.ticker)} style={{ cursor: 'pointer', padding: '1px 5px', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 700, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>Chart</button>
+                                      {onInspectMarketProfile && (
+                                        <button type="button" onClick={() => onInspectMarketProfile(st.ticker)} style={{ cursor: 'pointer', padding: '1px 5px', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 700, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>MP</button>
+                                      )}
+                                      {onInspectFootprint && (
+                                        <button type="button" onClick={() => onInspectFootprint(st.ticker)} style={{ cursor: 'pointer', padding: '1px 5px', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 700, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>FP</button>
+                                      )}
+                                      {onInspectStageCanslim && (
+                                        <button type="button" onClick={() => onInspectStageCanslim(st.ticker)} style={{ cursor: 'pointer', padding: '1px 5px', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 700, border: '1px solid rgba(16,185,129,0.35)', background: 'rgba(15,23,42,0.85)', color: '#6ee7b7' }}>Stage</button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })}
@@ -3118,6 +3776,8 @@ export default function RrgMoneyFlowDashboard({
                 <th style={{ padding: '10px 6px' }}>Sector / ETF</th>
                 <th style={{ padding: '10px 6px' }}>Quadrant</th>
                 <th style={{ padding: '10px 6px' }}>MTF (M/W/D)</th>
+                <th style={{ padding: '10px 6px' }}>Price×BR×Opt</th>
+                <th style={{ padding: '10px 6px' }}>Crossing ETA</th>
                 <th onClick={() => handleSortClick('x')} style={{ padding: '10px 6px', cursor: 'pointer' }}>Ratio {tableSortField === 'x' ? (tableSortAsc ? '↑' : '↓') : ''}</th>
                 <th onClick={() => handleSortClick('y')} style={{ padding: '10px 6px', cursor: 'pointer' }}>Mom {tableSortField === 'y' ? (tableSortAsc ? '↑' : '↓') : ''}</th>
                 <th onClick={() => handleSortClick('dx')} style={{ padding: '10px 6px', cursor: 'pointer', color: '#38bdf8' }}>{lookback}S ΔRatio {tableSortField === 'dx' ? (tableSortAsc ? '↑' : '↓') : ''}</th>
@@ -3164,6 +3824,17 @@ export default function RrgMoneyFlowDashboard({
                       <span style={{ color: QUAD_META[sec.wQuad]?.color, fontWeight: 700 }}>{QUAD_META[sec.wQuad]?.short?.[0]}</span>
                       {'/'}
                       <span style={{ color: QUAD_META[sec.dQuad]?.color, fontWeight: 700 }}>{QUAD_META[sec.dQuad]?.short?.[0]}</span>
+                    </td>
+                    <td style={{ padding: '9px 6px' }}>
+                      <span style={{
+                        fontSize: '0.65rem', fontWeight: 800, padding: '2px 6px', borderRadius: '4px',
+                        background: sec.tripleCheck?.bg, color: sec.tripleCheck?.color, whiteSpace: 'nowrap'
+                      }} title={sec.breadthSync ? `Breadth: ${sec.breadthSync.breadth_quad} (>50d ${sec.breadthSync.pct_50}%)` : ''}>
+                        {sec.tripleCheck?.short || '—'}
+                      </span>
+                    </td>
+                    <td style={{ padding: '9px 6px', fontFamily: 'monospace', fontSize: '0.72rem', color: sec.crossingTarget === 'Leading' ? '#10b981' : '#94a3b8', whiteSpace: 'nowrap' }}>
+                      {sec.crossingTarget ? `→ ${sec.crossingTarget} ~${sec.crossingEtaDays}d` : '—'}
                     </td>
                     <td style={{ padding: '9px 6px', fontFamily: 'monospace', fontWeight: 700, color: sec.x >= 100 ? '#10b981' : '#f87171' }}>
                       {sec.x.toFixed(1)}

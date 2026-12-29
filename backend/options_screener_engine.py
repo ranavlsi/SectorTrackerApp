@@ -5,6 +5,7 @@ import sqlite3
 import threading
 import datetime
 from datetime import datetime, date, timedelta
+from typing import Any, Dict, List, Optional
 import numpy as np
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
@@ -15,7 +16,135 @@ LAKEHOUSE_PARQUET_PATH = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
 EARNINGS_JSON_PATH = os.path.join(ROOT_DIR, 'public', 'earnings_data.json')
 SUMMARY_CACHE_JSON = os.path.join(DATA_DIR, 'options_screener_summary_cache.json')
 SUMMARY_CACHE_META = os.path.join(DATA_DIR, 'options_screener_summary_cache.meta.json')
-SCREENER_SUMMARY_SCHEMA_VERSION = 3
+RTH_OVERLAY_PATH = os.path.join(DATA_DIR, 'options_rth_live_overlay.json')
+SCREENER_SUMMARY_SCHEMA_VERSION = 10
+
+
+def _compute_52w_iv_rank_and_percentile(
+    curr_iv_pct: float,
+    iv_history_pct: List[float],
+    hv20_252d: Optional[List[float]] = None,
+) -> Dict[str, Any]:
+    """
+    Computes 52-week (252 trading day) IV Rank & IV Percentile alongside true empirical
+    short-window SQLite IVR/IVP. While empirical SQLite IV history accumulates toward 252
+    sessions, older days are anchored via 252D HV20 calibrated by each stock's observed
+    IV/HV VRP multiplier; once >=200 option sessions exist, uses 100% pure options IV.
+    """
+    curr_iv_v = float(curr_iv_pct or 0.0)
+    if 0.0 < curr_iv_v <= 3.0:
+        curr_iv_v *= 100.0
+    curr_iv_v = round(max(1.0, curr_iv_v), 1)
+
+    iv_hist: List[float] = []
+    for x in (iv_history_pct or []):
+        try:
+            v = float(x)
+        except Exception:
+            continue
+        if v <= 0.0:
+            continue
+        if v <= 3.0:
+            v *= 100.0
+        if 1.0 <= v <= 400.0:
+            iv_hist.append(round(v, 2))
+
+    hist_days = len(iv_hist)
+    recent_iv = iv_hist[-30:] if iv_hist else [curr_iv_v]
+    s_min = min(recent_iv + [curr_iv_v])
+    s_max = max(recent_iv + [curr_iv_v])
+    iv_rank_short = round(((curr_iv_v - s_min) / (s_max - s_min)) * 100.0, 1) if (s_max - s_min) > 0.5 else 50.0
+    iv_rank_short = round(max(0.0, min(100.0, iv_rank_short)), 1)
+    iv_percentile_short = round((sum(1 for v in recent_iv if v < curr_iv_v) / max(len(recent_iv), 1)) * 100.0, 1)
+
+    hv_series: List[float] = []
+    for x in (hv20_252d or []):
+        try:
+            v = float(x)
+        except Exception:
+            continue
+        if np.isfinite(v) and 2.0 <= v <= 350.0:
+            hv_series.append(v)
+    hv_series = hv_series[-252:]
+
+    vrp_mult = 1.0
+    if hist_days >= 200:
+        series_52w = iv_hist[-252:]
+        mode = "52W_PURE_IV"
+    elif len(hv_series) >= 60:
+        tail_n = min(hist_days, len(hv_series))
+        if tail_n >= 3:
+            med_iv = float(np.median(iv_hist[-tail_n:]))
+            med_hv = float(np.median(hv_series[-tail_n:]))
+        else:
+            med_iv = curr_iv_v
+            med_hv = float(np.median(hv_series[-20:]))
+        vrp_mult = max(0.75, min(1.85, med_iv / max(med_hv, 5.0)))
+        n_older = max(0, len(hv_series) - hist_days)
+        older_scaled = [round(max(2.0, min(380.0, h * vrp_mult)), 2) for h in hv_series[:n_older]] if n_older > 0 else []
+        series_52w = (older_scaled + iv_hist)[-252:]
+        mode = f"52W_HYBRID_{hist_days}D_IV"
+    else:
+        series_52w = iv_hist if iv_hist else [curr_iv_v]
+        mode = f"{hist_days}D_EMPIRICAL"
+
+    iv_52w_low = round(min(series_52w + [curr_iv_v]), 1)
+    iv_52w_high = round(max(series_52w + [curr_iv_v]), 1)
+    if (iv_52w_high - iv_52w_low) > 0.5:
+        iv_rank_52w = round(((curr_iv_v - iv_52w_low) / (iv_52w_high - iv_52w_low)) * 100.0, 1)
+    else:
+        iv_rank_52w = 50.0
+    iv_rank_52w = round(max(0.0, min(100.0, iv_rank_52w)), 1)
+    iv_percentile_52w = round((sum(1 for v in series_52w if v < curr_iv_v) / max(len(series_52w), 1)) * 100.0, 1)
+
+    return {
+        "iv_rank_52w": iv_rank_52w,
+        "iv_percentile_52w": iv_percentile_52w,
+        "iv_rank_short": iv_rank_short,
+        "iv_percentile_short": iv_percentile_short,
+        "iv_52w_low": iv_52w_low,
+        "iv_52w_high": iv_52w_high,
+        "iv_history_days": hist_days,
+        "iv_vrp_mult": round(vrp_mult, 2),
+        "iv_source_mode": mode,
+    }
+
+
+def _load_ticker_hv20_252d(sym: str) -> List[float]:
+    """Loads up to 252 trading sessions of rolling 20D realized volatility (%) for a single symbol."""
+    if not sym or not os.path.exists(LAKEHOUSE_PARQUET_PATH):
+        return []
+    try:
+        import duckdb
+        con = duckdb.connect()
+        q = f"""
+        WITH r AS (
+            SELECT
+                Date,
+                Close,
+                LAG(Close, 1) OVER (ORDER BY Date) AS prev_close
+            FROM '{LAKEHOUSE_PARQUET_PATH}'
+            WHERE UPPER(Ticker) = ? AND Date >= CURRENT_DATE - INTERVAL 400 DAY AND Close > 0
+        ),
+        h AS (
+            SELECT
+                Date,
+                COUNT(Close) OVER (ORDER BY Date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS cnt20,
+                STDDEV_SAMP(CASE WHEN prev_close > 0 THEN LN(Close / prev_close) ELSE NULL END)
+                    OVER (ORDER BY Date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) * SQRT(252.0) * 100.0 AS hv_20d
+            FROM r
+        )
+        SELECT hv_20d
+        FROM h
+        WHERE cnt20 >= 20 AND hv_20d IS NOT NULL AND NOT isnan(hv_20d)
+        ORDER BY Date DESC
+        LIMIT 252
+        """
+        rows = con.execute(q, [sym.upper().strip()]).fetchall()
+        con.close()
+        return [float(r[0]) for r in reversed(rows) if r and r[0] is not None and np.isfinite(float(r[0]))]
+    except Exception:
+        return []
 
 _SUMMARY_LOCK = threading.Lock()
 _CACHE = {
@@ -264,7 +393,7 @@ def _get_options_db_mtime():
 
 
 def _get_summary_source_sig():
-    """Returns rounded (db_mtime, parquet_mtime) signature for disk + RAM cache validation."""
+    """Returns rounded (db_mtime, parquet_mtime, rth_mtime) signature for disk + RAM cache validation."""
     db_m = round(_get_options_db_mtime(), 3)
     pq_m = 0.0
     if os.path.exists(LAKEHOUSE_PARQUET_PATH):
@@ -272,7 +401,13 @@ def _get_summary_source_sig():
             pq_m = round(os.path.getmtime(LAKEHOUSE_PARQUET_PATH), 3)
         except OSError:
             pq_m = 0.0
-    return (db_m, pq_m)
+    rth_m = 0.0
+    if os.path.exists(RTH_OVERLAY_PATH):
+        try:
+            rth_m = round(os.path.getmtime(RTH_OVERLAY_PATH), 3)
+        except OSError:
+            rth_m = 0.0
+    return (db_m, pq_m, rth_m)
 
 
 def _atomic_write_bytes(path: str, raw: bytes) -> None:
@@ -295,7 +430,7 @@ def get_options_screener_summary_json_bytes(force_refresh=False) -> bytes:
         not force_refresh
         and _CACHE.get("json_bytes") is not None
         and _CACHE.get("sig") == sig
-        and (now - _CACHE["timestamp"] < 300)
+        and (now - _CACHE["timestamp"] < 60)
     ):
         return _CACHE["json_bytes"]
 
@@ -306,7 +441,7 @@ def get_options_screener_summary_json_bytes(force_refresh=False) -> bytes:
             not force_refresh
             and _CACHE.get("json_bytes") is not None
             and _CACHE.get("sig") == sig
-            and (now - _CACHE["timestamp"] < 300)
+            and (now - _CACHE["timestamp"] < 60)
         ):
             return _CACHE["json_bytes"]
 
@@ -317,6 +452,7 @@ def get_options_screener_summary_json_bytes(force_refresh=False) -> bytes:
                 cached_sig = (
                     round(float(meta.get("db_mtime", -1.0)), 3),
                     round(float(meta.get("parquet_mtime", -1.0)), 3),
+                    round(float(meta.get("rth_mtime", -1.0)), 3),
                 )
                 cached_schema = int(meta.get("schema_version", 1))
                 if cached_sig == sig and cached_schema == SCREENER_SUMMARY_SCHEMA_VERSION:
@@ -340,27 +476,28 @@ def get_options_screener_summary_json_bytes(force_refresh=False) -> bytes:
 def get_options_screener_summary(force_refresh=False):
     """
     Analyzes the rolling 30-day options history in options_intelligence.db.
-    Uses singleflight locking and a 300s mtime-validated cache so concurrent
-    browser loads never stampede SQLite/DuckDB while fresh dumps appear immediately.
+    Uses singleflight locking and a 60s mtime-validated cache so concurrent
+    browser loads never stampede SQLite/DuckDB while fresh RTH updates appear immediately.
     """
-    db_mtime = _get_options_db_mtime()
+    sig = _get_summary_source_sig()
     now = time.time()
     if (
         not force_refresh
         and _CACHE["data"] is not None
-        and _CACHE["db_mtime"] == db_mtime
-        and (now - _CACHE["timestamp"] < 300)
+        and _CACHE.get("sig") == sig
+        and (now - _CACHE["timestamp"] < 60)
     ):
         return _CACHE["data"]
 
     with _SUMMARY_LOCK:
-        db_mtime = _get_options_db_mtime()
+        sig = _get_summary_source_sig()
+        db_mtime = sig[0]
         now = time.time()
         if (
             not force_refresh
             and _CACHE["data"] is not None
-            and _CACHE["db_mtime"] == db_mtime
-            and (now - _CACHE["timestamp"] < 300)
+            and _CACHE.get("sig") == sig
+            and (now - _CACHE["timestamp"] < 60)
         ):
             return _CACHE["data"]
         return _build_options_screener_summary(db_mtime)
@@ -383,14 +520,28 @@ def _build_options_screener_summary(db_mtime):
         
     latest_date = all_dates[-1]
     
-    # Pull all rows across the 30-day window
-    cur.execute("""
-        SELECT date, ticker, spot_price, total_call_oi, total_put_oi, total_oi, pcr_oi,
-               total_call_vol, total_put_vol, total_vol, pcr_vol, call_vol_pct,
-               atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json
-        FROM options_daily_summary
-        ORDER BY ticker, date ASC
-    """)
+    # Pull all rows across the 30-day window (checking optional Phase-1 wall/term/spread columns)
+    cur.execute("PRAGMA table_info(options_daily_summary)")
+    avail_cols = {c[1] for c in cur.fetchall()}
+    has_wall_cols = all(c in avail_cols for c in ("call_wall", "put_wall", "gamma_flip", "iv_90d", "term_slope", "opex_gex_pct", "best_spread_json"))
+
+    if has_wall_cols:
+        cur.execute("""
+            SELECT date, ticker, spot_price, total_call_oi, total_put_oi, total_oi, pcr_oi,
+                   total_call_vol, total_put_vol, total_vol, pcr_vol, call_vol_pct,
+                   atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json,
+                   call_wall, put_wall, gamma_flip, iv_90d, term_slope, opex_gex_pct, best_spread_json
+            FROM options_daily_summary
+            ORDER BY ticker, date ASC
+        """)
+    else:
+        cur.execute("""
+            SELECT date, ticker, spot_price, total_call_oi, total_put_oi, total_oi, pcr_oi,
+                   total_call_vol, total_put_vol, total_vol, pcr_vol, call_vol_pct,
+                   atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json
+            FROM options_daily_summary
+            ORDER BY ticker, date ASC
+        """)
     rows = cur.fetchall()
     conn.close()
     
@@ -400,6 +551,12 @@ def _build_options_screener_summary(db_mtime):
         sym = r[1]
         if sym not in by_ticker:
             by_ticker[sym] = []
+        best_spread = None
+        if has_wall_cols and r[23]:
+            try:
+                best_spread = json.loads(r[23])
+            except Exception:
+                best_spread = None
         by_ticker[sym].append({
             "date": r[0],
             "ticker": r[1],
@@ -417,7 +574,14 @@ def _build_options_screener_summary(db_mtime):
             "skew_25d": r[13] or 0.0,
             "net_gex": r[14] or 0.0,
             "max_pain": r[15] or (r[2] or 0.0),
-            "unusual_contracts": json.loads(r[16]) if r[16] else []
+            "unusual_contracts": json.loads(r[16]) if r[16] else [],
+            "call_wall": float(r[17]) if (has_wall_cols and r[17] is not None) else None,
+            "put_wall": float(r[18]) if (has_wall_cols and r[18] is not None) else None,
+            "gamma_flip": float(r[19]) if (has_wall_cols and r[19] is not None) else None,
+            "iv_90d": float(r[20]) if (has_wall_cols and r[20] is not None) else None,
+            "term_slope": float(r[21]) if (has_wall_cols and r[21] is not None) else None,
+            "opex_gex_pct": float(r[22]) if (has_wall_cols and r[22] is not None) else None,
+            "best_spread": best_spread,
         })
         
     # Load DuckDB Lakehouse technicals for confluence screening & 1-3W Bottom-Fisher Cohort Progression
@@ -461,11 +625,12 @@ def _build_options_screener_summary(db_mtime):
                     LAG(Close, 1) OVER (PARTITION BY Ticker ORDER BY Date) AS prev_close,
                     LAG(Close, 4) OVER (PARTITION BY Ticker ORDER BY Date) AS close_5d_ago
                 FROM '{lakehouse_path}'
-                WHERE Date >= CURRENT_DATE - INTERVAL 360 DAY AND Close > 0
+                WHERE Date >= CURRENT_DATE - INTERVAL 400 DAY AND Close > 0
             ),
             ohlcv_win AS (
                 SELECT 
                     sym,
+                    Date,
                     Close,
                     AVG(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS sma20,
                     AVG(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 49 PRECEDING AND CURRENT ROW) AS sma50,
@@ -478,10 +643,19 @@ def _build_options_screener_summary(db_mtime):
                     COUNT(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS bars_from_end,
                     COUNT(Close) OVER (PARTITION BY sym ORDER BY Date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS hist_bars
                 FROM ohlcv_ret
+            ),
+            hv_lists AS (
+                SELECT
+                    sym,
+                    LIST(hv_20d ORDER BY Date) AS hv20_252d_list
+                FROM ohlcv_win
+                WHERE bars_from_end < 252 AND hist_bars >= 20 AND hv_20d IS NOT NULL AND NOT isnan(hv_20d)
+                GROUP BY sym
             )
-            SELECT sym, Close, sma20, sma50, sma200, high_60d, high_252d, close_5d_ago, hv_20d
-            FROM ohlcv_win
-            WHERE bars_from_end = 0 AND hist_bars >= 60
+            SELECT w.sym, w.Close, w.sma20, w.sma50, w.sma200, w.high_60d, w.high_252d, w.close_5d_ago, w.hv_20d, h.hv20_252d_list
+            FROM ohlcv_win w
+            LEFT JOIN hv_lists h ON w.sym = h.sym
+            WHERE w.bars_from_end = 0 AND w.hist_bars >= 60
             """
             df_latest = con_l.execute(q_latest).df()
 
@@ -507,6 +681,8 @@ def _build_options_screener_summary(db_mtime):
                 is_reclaiming_support = (c_last >= s20_last * 0.98) or (ret_5d >= 3.0)
                 is_tech_bottoming = (not is_stage2) and is_oversold_drawdown and is_reclaiming_support
 
+                raw_hv_list = row_t.hv20_252d_list
+                hv_list_py = [float(v) for v in raw_hv_list if v is not None] if raw_hv_list is not None else []
                 tech_map[sym_t] = {
                     "is_stage2": bool(is_stage2),
                     "is_sound_setup": bool(is_stage2 and is_sound),
@@ -519,6 +695,7 @@ def _build_options_screener_summary(db_mtime):
                     "sma50": float(round(s50_last, 2)),
                     "sma200": float(round(s200_last, 2)),
                     "hv_20d": hv_20d_val,
+                    "hv20_252d": hv_list_py,
                 }
 
             # 2. Historical 1-3 Week Sector Bottom-Fisher Cohort Progression Query
@@ -709,6 +886,40 @@ def _build_options_screener_summary(db_mtime):
     vanna_cal = load_vanna_rally_calibration()
     vanna_params = vanna_cal.get("deployed_params") or {}
 
+    try:
+        from backend.options_upgrade_engine import (
+            load_sector_map,
+            load_theme_map,
+            load_cross_engine_confluence_map,
+            load_rth_live_overlay,
+            load_options_unified_calibration,
+            compute_whale_stickiness,
+            evaluate_ticker_confluence,
+            build_sector_flow_summary,
+            build_theme_flow_summary,
+            build_money_flow_commentary,
+        )
+    except Exception:
+        from options_upgrade_engine import (
+            load_sector_map,
+            load_theme_map,
+            load_cross_engine_confluence_map,
+            load_rth_live_overlay,
+            load_options_unified_calibration,
+            compute_whale_stickiness,
+            evaluate_ticker_confluence,
+            build_sector_flow_summary,
+            build_theme_flow_summary,
+            build_money_flow_commentary,
+        )
+
+    sector_map = load_sector_map()
+    theme_map = load_theme_map()
+    conf_map = load_cross_engine_confluence_map()
+    rth_overlay_doc = load_rth_live_overlay()
+    rth_by_tk = rth_overlay_doc.get("by_ticker") or {}
+    unified_cal = load_options_unified_calibration()
+
     results = []
 
     for ticker, history in by_ticker.items():
@@ -737,16 +948,41 @@ def _build_options_screener_summary(db_mtime):
 
         tech_info = tech_map.get(ticker.upper(), {})
 
-        # Historical metrics
+        # Historical metrics + Live RTH Overlay (merged BEFORE liquidity filter)
+        rth_live = rth_by_tk.get(ticker.upper())
+        is_live_rth = bool(rth_live)
         curr_oi = today_row["total_oi"]
         curr_call_oi = today_row["total_call_oi"]
         curr_put_oi = today_row["total_put_oi"]
         curr_vol = today_row["total_vol"]
+        if rth_live and float(rth_live.get("total_vol") or 0.0) > 0:
+            curr_vol = float(rth_live["total_vol"])
+
+        # Skip illiquid option chains (OI < 1,000 or Volume < 1,000)
+        if float(curr_oi or 0.0) < 1000.0 or float(curr_vol or 0.0) < 1000.0:
+            continue
         curr_iv = today_row["atm_iv_30d"]
+        if rth_live and float(rth_live.get("atm_iv_30d") or 0.0) > 0:
+            curr_iv = float(rth_live["atm_iv_30d"])
         curr_skew = today_row["skew_25d"]
         curr_pcr_vol = today_row["pcr_vol"]
         call_vol_pct = today_row["call_vol_pct"]
-        spot_price = tech_info.get("real_close") or today_row["spot_price"]
+        if rth_live and rth_live.get("call_vol_pct") is not None:
+            call_vol_pct = round(float(rth_live["call_vol_pct"]), 1)
+            curr_pcr_vol = round((100.0 - call_vol_pct) / max(call_vol_pct, 1.0), 2)
+        if rth_live and float(rth_live.get("spot_price") or 0.0) > 0:
+            spot_price = round(float(rth_live["spot_price"]), 2)
+        else:
+            spot_price = tech_info.get("real_close") or today_row["spot_price"]
+        live_day_change_pct = rth_live.get("day_change_pct") if (rth_live and rth_live.get("day_change_pct") is not None) else None
+        if live_day_change_pct is None and N >= 2:
+            prev_spot = float(history[-2].get("spot_price") or 0.0)
+            if prev_spot > 0 and float(spot_price or 0.0) > 0:
+                live_day_change_pct = round(((float(spot_price) - prev_spot) / prev_spot) * 100.0, 2)
+        # 5-day Call% baseline & today's intraday shift vs baseline
+        prior_c_pcts = [float(h.get("call_vol_pct") or 50.0) for h in history[:-1][-5:] if float(h.get("total_vol") or 0.0) > 0]
+        avg_call_pct_5d = round(float(np.mean(prior_c_pcts)), 1) if prior_c_pcts else round(float(call_vol_pct or 50.0), 1)
+        call_vol_pct_delta_5d = round(float(call_vol_pct or 50.0) - avg_call_pct_5d, 1)
         
         # 1. OI Trend (1D, 5D, 30D)
         oi_chg_1d = 0.0
@@ -782,20 +1018,16 @@ def _build_options_screener_summary(db_mtime):
         avg_vol_20d = float(np.mean(vol_history)) if vol_history else curr_vol
         vol_ratio = round(curr_vol / max(avg_vol_20d, 100.0), 2)
         
-        # 3. 30-Day Volatility Trend & IV Rank
+        # 3. Volatility Trend, Empirical IVR/IVP & 52-Week Hybrid Regime IVR/IVP
         iv_history = [h["atm_iv_30d"] for h in history[-30:]]
-        iv_min = min(iv_history) if iv_history else curr_iv
-        iv_max = max(iv_history) if iv_history else curr_iv
-        
-        if (iv_max - iv_min) > 0.005:
-            iv_rank = round(((curr_iv - iv_min) / (iv_max - iv_min)) * 100, 1)
-        else:
-            iv_rank = 50.0
-        iv_rank = max(0.0, min(100.0, iv_rank))
-        
-        # IV Percentile
-        lower_count = sum(1 for v in iv_history if v < curr_iv)
-        iv_percentile = round((lower_count / max(len(iv_history), 1)) * 100, 1)
+        all_iv_hist_pct = [round(h["atm_iv_30d"] * 100.0, 2) for h in history if (h.get("atm_iv_30d") or 0) > 0.01]
+        iv_52w_info = _compute_52w_iv_rank_and_percentile(
+            curr_iv_pct=round(curr_iv * 100.0, 1),
+            iv_history_pct=all_iv_hist_pct,
+            hv20_252d=tech_info.get("hv20_252d"),
+        )
+        iv_rank = iv_52w_info["iv_rank_52w"]
+        iv_percentile = iv_52w_info["iv_percentile_52w"]
         
         # 5-day IV Change
         iv_5d_ago = history[-5]["atm_iv_30d"] if N >= 5 else history[0]["atm_iv_30d"]
@@ -1056,19 +1288,25 @@ def _build_options_screener_summary(db_mtime):
                 "id": "VANNA_RALLY",
                 "badge": vanna_res["vanna_rally_badge"],
                 "color": "#10b981",
-                "desc": vanna_res["vanna_rally_desc"],
+                "desc": f"{vanna_res['vanna_rally_desc']} ({vanna_res['vanna_reason_short']})",
             })
         elif vanna_reg == "VANNA_CRUISING":
             active_signals.append("VANNA_CRUISING")
             if vanna_res["vanna_rally_score"] >= 60.0:
                 active_signals.append("VANNA_RALLY")
+                signal_tags.append({
+                    "id": "VANNA_RALLY",
+                    "badge": vanna_res["vanna_rally_badge"],
+                    "color": "#38bdf8",
+                    "desc": f"{vanna_res['vanna_rally_desc']} ({vanna_res['vanna_reason_short']})",
+                })
         elif vanna_reg == "VANNA_EXHAUSTED":
             active_signals.append("VANNA_EXHAUSTED")
             signal_tags.append({
                 "id": "VANNA_EXHAUSTED",
                 "badge": vanna_res["vanna_rally_badge"],
                 "color": "#f43f5e",
-                "desc": vanna_res["vanna_rally_desc"],
+                "desc": f"{vanna_res['vanna_rally_desc']} ({vanna_res['vanna_reason_short']})",
             })
 
         if is_clean_bullish:
@@ -1090,7 +1328,8 @@ def _build_options_screener_summary(db_mtime):
             signal_color = flow_signal_color
             priority = flow_priority
 
-        # 7. Options Flow Impact Calculation
+        # 7. Options Flow Impact Calculation (using live RTH net_gex when available)
+        live_net_gex_pre = float(rth_live.get("net_gex") if (rth_live and rth_live.get("net_gex") is not None) else today_row.get("net_gex", 0.0))
         flow_res = calculate_flow_impact(
             spot_price=spot_price,
             total_vol=curr_vol,
@@ -1099,7 +1338,7 @@ def _build_options_screener_summary(db_mtime):
             oi_chg_5d_pct=oi_chg_5d_pct,
             unusual_contracts=unusual_contracts,
             has_whale_sweep=has_whale_sweep,
-            net_gex=today_row.get("net_gex", 0.0)
+            net_gex=live_net_gex_pre
         )
 
         bf_prog = bf_progression_map.get(ticker.upper())
@@ -1141,9 +1380,57 @@ def _build_options_screener_summary(db_mtime):
                 "oi_status_desc": oi_status_desc
             }
 
+        # 8. Phase 1-3 Upgrades: Live RTH Overlay, Dealer Walls, Term Slope, T+1 Whale Stickiness, Confluence & Executable Ticket
+        sym_u = ticker.upper()
+        live_spot = float(rth_live.get("spot_price") or spot_price) if rth_live else spot_price
+        live_net_gex = float(rth_live.get("net_gex") if (rth_live and rth_live.get("net_gex") is not None) else today_row["net_gex"])
+        live_max_pain = float(rth_live.get("max_pain") or today_row["max_pain"]) if rth_live else today_row["max_pain"]
+
+        call_wall = rth_live.get("call_wall") if (rth_live and rth_live.get("call_wall") is not None) else today_row.get("call_wall")
+        put_wall = rth_live.get("put_wall") if (rth_live and rth_live.get("put_wall") is not None) else today_row.get("put_wall")
+        gamma_flip = rth_live.get("gamma_flip") if (rth_live and rth_live.get("gamma_flip") is not None) else today_row.get("gamma_flip")
+        iv_90d = rth_live.get("iv_90d") if (rth_live and rth_live.get("iv_90d") is not None) else today_row.get("iv_90d")
+        term_slope = rth_live.get("term_slope") if (rth_live and rth_live.get("term_slope") is not None) else today_row.get("term_slope")
+        opex_gex_pct = rth_live.get("opex_gex_pct") if (rth_live and rth_live.get("opex_gex_pct") is not None) else today_row.get("opex_gex_pct")
+        best_spread = rth_live.get("best_spread") if (rth_live and rth_live.get("best_spread") is not None) else today_row.get("best_spread")
+        walls_source = "LIVE_CHAIN" if (call_wall is not None or put_wall is not None) else "PENDING"
+
+        call_wall_dist_pct = round(((float(call_wall) - live_spot) / max(live_spot, 0.01)) * 100.0, 2) if (call_wall and live_spot > 0) else None
+        put_wall_dist_pct = round(((live_spot - float(put_wall)) / max(live_spot, 0.01)) * 100.0, 2) if (put_wall and live_spot > 0) else None
+        gamma_flip_dist_pct = round(((live_spot - float(gamma_flip)) / max(live_spot, 0.01)) * 100.0, 2) if (gamma_flip and live_spot > 0) else None
+
+        whale_res = compute_whale_stickiness(history)
+        opt_bias = "BULLISH" if (call_vol_pct >= 55.0 or flow_res["net_delta_flow"] > 0) else ("BEARISH" if (call_vol_pct <= 45.0 or flow_res["net_delta_flow"] < 0) else "NEUTRAL")
+        conf_res = evaluate_ticker_confluence(sym_u, opt_bias, conf_map)
+        real_sector = sector_map.get(sym_u) or today_row.get("sector") or "Other"
+        real_theme = theme_map.get(sym_u) or ("Rates, Bonds & Macro ETFs" if real_sector == "Index / ETF" else "Other")
+
+        if put_wall is not None and put_wall_dist_pct is not None and (-1.5 <= put_wall_dist_pct <= 3.5) and live_net_gex >= 0 and call_vol_pct >= 52.0:
+            if "PUT_WALL_DEFENSE" not in active_signals:
+                active_signals.append("PUT_WALL_DEFENSE")
+        if call_wall is not None and call_wall_dist_pct is not None and (-2.0 <= call_wall_dist_pct <= 3.5) and call_vol_pct >= 58.0 and net_call_acc_5d > 0:
+            if "CALL_WALL_SQUEEZE" not in active_signals:
+                active_signals.append("CALL_WALL_SQUEEZE")
+        if opex_gex_pct is not None and opex_gex_pct >= 35.0 and abs(live_net_gex) >= 0.5:
+            if "GAMMA_UNCLENCH" not in active_signals:
+                active_signals.append("GAMMA_UNCLENCH")
+        if term_slope is not None and term_slope >= 1.15:
+            if "TERM_BACKWARDATION" not in active_signals:
+                active_signals.append("TERM_BACKWARDATION")
+        if whale_res["whale_stickiness_status"] == "CONFIRMED_OPEN" or (whale_res["repeat_sweep_days"] >= 2 and whale_res["repeat_sweep_side"] == "CALL"):
+            if "WHALE_STICKY" not in active_signals:
+                active_signals.append("WHALE_STICKY")
+        if conf_res["has_super_confluence"] and flow_res["score"] >= 35.0:
+            if "SUPER_CONFLUENCE" not in active_signals:
+                active_signals.append("SUPER_CONFLUENCE")
+        if isinstance(best_spread, dict) and best_spread.get("liquidity_grade") in ("A", "B"):
+            if "LIQUID_TICKET" not in active_signals:
+                active_signals.append("LIQUID_TICKET")
+
         results.append({
             "ticker": ticker,
-            "spot_price": spot_price,
+            "spot_price": round(float(live_spot or spot_price), 2),
+            "day_change_pct": live_day_change_pct,
             "signal": signal,
             "signal_badge": signal_badge,
             "signal_desc": signal_desc,
@@ -1178,11 +1465,21 @@ def _build_options_screener_summary(db_mtime):
             "avg_vol_20d": round(avg_vol_20d, 0),
             "vol_ratio": vol_ratio,
             "call_vol_pct": call_vol_pct,
+            "avg_call_vol_pct_5d": avg_call_pct_5d,
+            "call_vol_pct_delta_5d": call_vol_pct_delta_5d,
             "pcr_vol": curr_pcr_vol,
             "pcr_oi": today_row["pcr_oi"],
             "atm_iv_30d": round(curr_iv * 100, 1),
             "iv_rank": iv_rank,
             "iv_percentile": iv_percentile,
+            "iv_rank_52w": iv_52w_info["iv_rank_52w"],
+            "iv_percentile_52w": iv_52w_info["iv_percentile_52w"],
+            "iv_rank_short": iv_52w_info["iv_rank_short"],
+            "iv_percentile_short": iv_52w_info["iv_percentile_short"],
+            "iv_52w_low": iv_52w_info["iv_52w_low"],
+            "iv_52w_high": iv_52w_info["iv_52w_high"],
+            "iv_history_days": iv_52w_info["iv_history_days"],
+            "iv_source_mode": iv_52w_info["iv_source_mode"],
             "iv_chg_5d": round(iv_chg_5d * 100, 1),
             "hv_20d": hv_20d_val,
             "iv_med_20d": iv_med_20d,
@@ -1200,7 +1497,7 @@ def _build_options_screener_summary(db_mtime):
             "earnings_date": earnings_date,
             "skew_25d": curr_skew,
             "skew_rank": skew_rank,
-            "net_gex": today_row["net_gex"],
+            "net_gex": live_net_gex,
             "ret_5d": round(ret_5d_val, 2),
             "vanna_fuel_pct": vanna_res["vanna_fuel_pct"],
             "vanna_rally_score": vanna_res["vanna_rally_score"],
@@ -1208,8 +1505,11 @@ def _build_options_screener_summary(db_mtime):
             "vanna_rally_badge": vanna_res["vanna_rally_badge"],
             "vanna_rally_color": vanna_res["vanna_rally_color"],
             "vanna_rally_desc": vanna_res["vanna_rally_desc"],
+            "vanna_reason_short": vanna_res["vanna_reason_short"],
+            "vanna_reasons": vanna_res["vanna_reasons"],
+            "vanna_mechanism": vanna_res["vanna_mechanism"],
             "vanna_pillars": vanna_res["vanna_pillars"],
-            "max_pain": today_row["max_pain"],
+            "max_pain": live_max_pain,
             "top_unusual_contract": top_unusual_contract,
             "unusual_contracts_count": len(unusual_contracts),
             "is_sound_setup": is_sound_setup,
@@ -1217,7 +1517,30 @@ def _build_options_screener_summary(db_mtime):
             "is_bottom_fisher": is_bottom_fisher,
             "bf_progression": bf_prog,
             "drawdown_252d": drawdown_252d,
-            "sector": today_row.get("sector", "Technology"),
+            "sector": real_sector,
+            "theme": real_theme,
+            "is_live_rth": is_live_rth,
+            "walls_source": walls_source,
+            "call_wall": call_wall,
+            "put_wall": put_wall,
+            "gamma_flip": gamma_flip,
+            "call_wall_dist_pct": call_wall_dist_pct,
+            "put_wall_dist_pct": put_wall_dist_pct,
+            "gamma_flip_dist_pct": gamma_flip_dist_pct,
+            "iv_90d": round(float(iv_90d) * 100.0, 1) if iv_90d is not None else None,
+            "term_slope": term_slope,
+            "opex_gex_pct": opex_gex_pct,
+            "best_spread": best_spread,
+            "whale_stickiness_status": whale_res["whale_stickiness_status"],
+            "whale_stickiness_label": whale_res["whale_stickiness_label"],
+            "whale_stickiness_pct": whale_res["whale_stickiness_pct"],
+            "sticky_contract": whale_res["sticky_contract"],
+            "repeat_sweep_days": whale_res["repeat_sweep_days"],
+            "repeat_sweep_side": whale_res["repeat_sweep_side"],
+            "confluence_badges": conf_res["confluence_badges"],
+            "confluence_count": conf_res["confluence_count"],
+            "confluence_score": conf_res["confluence_score"],
+            "has_super_confluence": conf_res["has_super_confluence"],
             "oi_sparkline": oi_sparkline,
             "iv_sparkline": iv_sparkline,
             "history_depth": N
@@ -1304,6 +1627,48 @@ def _build_options_screener_summary(db_mtime):
         "feedback_count": (vanna_cal.get("feedback_summary") or {}).get("total_feedback", 0),
     }
 
+    sector_flow_summary = build_sector_flow_summary(results)
+    theme_flow_summary = build_theme_flow_summary(results)
+    money_flow_commentary = build_money_flow_commentary(sector_flow_summary, theme_flow_summary, results)
+    walls_summary = {
+        "live_walls_count": sum(1 for r in results if r.get("walls_source") == "LIVE_CHAIN"),
+        "put_wall_defense_count": sum(1 for r in results if "PUT_WALL_DEFENSE" in (r.get("active_signals") or [])),
+        "call_wall_squeeze_count": sum(1 for r in results if "CALL_WALL_SQUEEZE" in (r.get("active_signals") or [])),
+        "gamma_unclench_count": sum(1 for r in results if "GAMMA_UNCLENCH" in (r.get("active_signals") or [])),
+        "term_backwardation_count": sum(1 for r in results if "TERM_BACKWARDATION" in (r.get("active_signals") or [])),
+        "whale_sticky_count": sum(1 for r in results if "WHALE_STICKY" in (r.get("active_signals") or [])),
+        "super_confluence_count": sum(1 for r in results if "SUPER_CONFLUENCE" in (r.get("active_signals") or [])),
+        "liquid_ticket_count": sum(1 for r in results if "LIQUID_TICKET" in (r.get("active_signals") or [])),
+    }
+    try:
+        from zoneinfo import ZoneInfo
+        now_et = datetime.now(ZoneInfo("America/New_York"))
+    except Exception:
+        now_et = datetime.now()
+    if now_et.weekday() < 5:
+        hhmm_et = now_et.hour * 100 + now_et.minute
+        if 930 <= hhmm_et < 1600:
+            market_session = "REGULAR"
+        elif 400 <= hhmm_et < 930:
+            market_session = "PRE_MARKET"
+        elif 1600 <= hhmm_et < 2000:
+            market_session = "AFTER_HOURS"
+        else:
+            market_session = "CLOSED"
+    else:
+        market_session = "CLOSED"
+    live_rows_count = sum(1 for r in results if r.get("is_live_rth"))
+    rth_live_meta = {
+        "updated_at": rth_overlay_doc.get("updated_at"),
+        "updated_epoch": rth_overlay_doc.get("updated_epoch"),
+        "tickers_refreshed": rth_overlay_doc.get("tickers_refreshed", 0),
+        "live_rows_count": live_rows_count,
+        "refresh_interval_sec": int(rth_overlay_doc.get("refresh_interval_sec") or 240),
+        "market_session": market_session,
+        "feed_source": rth_overlay_doc.get("feed_source") or "ALPACA_BATCH+TRADIER_NBBO",
+        "live_rth_active": bool(rth_overlay_doc.get("live_rth_active") and market_session == "REGULAR"),
+    }
+
     payload = sanitize_json({
         "schema_version": SCREENER_SUMMARY_SCHEMA_VERSION,
         "latest_date": latest_date,
@@ -1316,11 +1681,18 @@ def _build_options_screener_summary(db_mtime):
             "extreme_impact_count": extreme_impact_cnt,
             "avg_iv_rank": mkt_avg_iv_rank,
             "avg_pcr_vol": mkt_avg_pcr,
-            "rolling_days": len(all_dates)
+            "rolling_days": len(all_dates),
+            "min_oi_vol_filter": 1000,
         },
         "event_vol_summary": event_vol_summary,
         "vanna_rally_summary": vanna_rally_summary,
         "bottom_fisher_cohort": bottom_fisher_cohort,
+        "sector_flow_summary": sector_flow_summary,
+        "theme_flow_summary": theme_flow_summary,
+        "money_flow_commentary": money_flow_commentary,
+        "walls_summary": walls_summary,
+        "rth_live_meta": rth_live_meta,
+        "unified_calibration": unified_cal,
         "records": results
     })
     
@@ -1333,6 +1705,7 @@ def _build_options_screener_summary(db_mtime):
         meta_bytes = json.dumps({
             "db_mtime": sig[0],
             "parquet_mtime": sig[1],
+            "rth_mtime": sig[2],
             "schema_version": SCREENER_SUMMARY_SCHEMA_VERSION,
         }).encode('utf-8')
         _atomic_write_bytes(SUMMARY_CACHE_META, meta_bytes)
@@ -1439,6 +1812,147 @@ def get_ticker_30d_history(ticker):
         "unusual_contracts": latest_unusual
     }
 
+def build_gex_dex_regime_synthesis(
+    net_gex_m: float,
+    net_dex_m: float,
+    spot_price: float,
+    call_wall: float,
+    put_wall: float,
+    zero_gamma: float,
+    max_pain: float,
+    call_gex_m: float = 0.0,
+    put_gex_m: float = 0.0,
+    atm_iv_pct: float = 30.0,
+    curr_skew: float = 0.0,
+    pcr_oi: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Synthesize all 4 GEX x DEX quadrants (+GEX/Short Delta, +GEX/Long Delta,
+    -GEX/Short Delta, -GEX/Long Delta) with concrete dealer hedging mechanics
+    and upside/downside regime flip triggers.
+    """
+    gex_m = round(float(net_gex_m or 0.0), 2)
+    dex_m = round(float(net_dex_m or 0.0), 2)
+    spot = round(float(spot_price or 0.0), 2)
+    cw = round(float(call_wall or spot), 2)
+    pw = round(float(put_wall or spot), 2)
+    zg = round(float(zero_gamma or spot), 2)
+    mp = round(float(max_pain or spot), 2)
+    cg_m = abs(round(float(call_gex_m or 0.0), 2))
+    pg_m = abs(round(float(put_gex_m or 0.0), 2))
+    sk_val = round(float(curr_skew or 0.0), 2)
+    pcr_val = round(float(pcr_oi or 1.0), 2)
+
+    is_pos_gex = gex_m >= 0.0
+    is_long_dex = dex_m >= 0.0
+    gex_txt = f"{'+' if is_pos_gex else '-'}${abs(gex_m):.2f}M"
+    dex_txt = f"{'+' if is_long_dex else '-'}${abs(dex_m):.2f}M"
+    spot_vs_zg = "ABOVE" if spot >= zg else "BELOW"
+    zg_dist_pct = round(((spot - zg) / zg) * 100.0, 2) if zg > 0 else 0.0
+
+    if is_pos_gex and (not is_long_dex):
+        quadrant_id = "POS_GEX_SHORT_DELTA"
+        badge = "+GEX · SHORT DELTA"
+        headline = "Capped / Hesitant Mean-Reversion"
+        color = "#fbbf24"
+        why_coexist = (
+            f"Gamma measures curvature near ATM & short DTE (Call GEX +${cg_m:.2f}M > Put GEX -${pg_m:.2f}M → Net GEX {gex_txt}), "
+            f"while ITM/longer-DTE put delta & put OI (PCR OI {pcr_val:.2f}, Skew {sk_val:+.1f}%) keep aggregate Net DEX negative ({dex_txt}). "
+            f"On flow-adjusted books, customer put-selling also leaves dealers Long Puts (+Gamma, -Delta)."
+        )
+        tape_behavior = (
+            f"+GEX absorbs panic dips {spot_vs_zg.lower()} Zero Gamma (${zg:.2f}) via dealer buybacks, but Short Delta creates "
+            f"heavy overhead supply—rallies tend to grind and cap near Call Wall (${cw:.2f}) until puts bleed off."
+        )
+        bull_trigger = (
+            f"Bullish Vanna/Charm Unwind: Hold ≥ Zero Gamma (${zg:.2f}) as IV cools or DTE decays → put delta shrinks toward 0, "
+            f"forcing dealers to cover short stock hedges in a slow drift toward Call Wall (${cw:.2f}) / Max Pain (${mp:.2f})."
+        )
+        bear_trigger = (
+            f"Bearish Regime Flip: Lose Zero Gamma (${zg:.2f}) → +GEX flips to -GEX while Short Delta skew is already loaded, "
+            f"converting dealer dip-buying into pro-cyclical selling toward Put Wall (${pw:.2f})."
+        )
+        rule_of_thumb = "Dips cushioned above Zero Gamma; rallies feel heavy until puts unwind or Call Wall breaks."
+    elif is_pos_gex and is_long_dex:
+        quadrant_id = "POS_GEX_LONG_DELTA"
+        badge = "+GEX · LONG DELTA"
+        headline = "Calm Bullish Pin / Buy-the-Dip Grind"
+        color = "#10b981"
+        why_coexist = (
+            f"Both Net Gamma ({gex_txt}) and Aggregate Delta ({dex_txt}) align constructively: near-ATM Call GEX (+${cg_m:.2f}M) "
+            f"anchors dip-buying support while call-dominant delta (PCR OI {pcr_val:.2f}) supplies directional tailwind."
+        )
+        tape_behavior = (
+            f"Orderly low-volatility drift {spot_vs_zg.lower()} Zero Gamma (${zg:.2f}). Dealers sell rips near Call Wall (${cw:.2f}) "
+            f"and buy pullbacks toward Max Pain (${mp:.2f}) / Put Wall (${pw:.2f})."
+        )
+        bull_trigger = (
+            f"Upside Pin Break: Sustained acceptance above Call Wall (${cw:.2f}) on expanding volume forces call dealers to chase delta higher."
+        )
+        bear_trigger = (
+            f"Support Erosion: Slipping below Zero Gamma (${zg:.2f}) or Put Wall (${pw:.2f}) removes the +GEX shock absorber."
+        )
+        rule_of_thumb = "Classic calm bull grind — favor buy-the-dip spreads while holding above Zero Gamma."
+    elif (not is_pos_gex) and (not is_long_dex):
+        quadrant_id = "NEG_GEX_SHORT_DELTA"
+        badge = "-GEX · SHORT DELTA"
+        headline = "Bearish Accelerator / Cascade Trap"
+        color = "#f43f5e"
+        why_coexist = (
+            f"Put Gamma (-${pg_m:.2f}M) outweighs Call Gamma (+${cg_m:.2f}M) for Net GEX {gex_txt}, paired with negative Net Delta ({dex_txt}) "
+            f"and defensive skew ({sk_val:+.1f}%, PCR OI {pcr_val:.2f}). Both curvature and directional weight lean bearish."
+        )
+        tape_behavior = (
+            f"High-volatility air-pocket regime: dealers are short gamma and must sell into declines and buy into bounces, "
+            f"amplifying moves toward Put Wall (${pw:.2f}) while spot sits {spot_vs_zg.lower()} Zero Gamma (${zg:.2f})."
+        )
+        bull_trigger = (
+            f"Short-Cover Snapback: Reclaim Zero Gamma (${zg:.2f}) with IV crush → triggers rapid short-delta & negative-gamma covering."
+        )
+        bear_trigger = (
+            f"Cascade Expansion: Break below Put Wall (${pw:.2f}) deepens dealer hedging sales with no structural floor nearby."
+        )
+        rule_of_thumb = "Avoid catching falling knives below Zero Gamma; respect fast air-pockets and wide stops."
+    else:
+        quadrant_id = "NEG_GEX_LONG_DELTA"
+        badge = "-GEX · LONG DELTA"
+        headline = "Volatile Squeeze / Whippy Upside"
+        color = "#38bdf8"
+        why_coexist = (
+            f"Net Gamma is negative ({gex_txt}, short-gamma wings/put gamma -${pg_m:.2f}M) while aggregate Net Delta remains positive ({dex_txt}) "
+            f"from ITM call inventory or upside call structures (PCR OI {pcr_val:.2f})."
+        )
+        tape_behavior = (
+            f"Two-sided whipsaw tape: low gamma dampening leaves moves fast and wide between Put Wall (${pw:.2f}) and Call Wall (${cw:.2f}), "
+            f"with sharp upside squeezes if spot rallies through Zero Gamma (${zg:.2f})."
+        )
+        bull_trigger = (
+            f"Gamma Flip Squeeze: Push through Zero Gamma (${zg:.2f}) toward Call Wall (${cw:.2f}) turns volatility expansion into an upside chase."
+        )
+        bear_trigger = (
+            f"Liquidity Trap: Failure below Put Wall (${pw:.2f}) flips long-delta support into fast negative-gamma liquidation."
+        )
+        rule_of_thumb = "Expect wider swings than +GEX; size smaller and use defined-risk spreads."
+
+    return {
+        "quadrant_id": quadrant_id,
+        "badge": badge,
+        "headline": headline,
+        "color": color,
+        "gex_sign": "POSITIVE" if is_pos_gex else "NEGATIVE",
+        "dex_sign": "LONG" if is_long_dex else "SHORT",
+        "net_gex_m": gex_m,
+        "net_dex_m": dex_m,
+        "spot_vs_zero_gamma": spot_vs_zg,
+        "zero_gamma_dist_pct": zg_dist_pct,
+        "why_coexist": why_coexist,
+        "tape_behavior": tape_behavior,
+        "bull_trigger": bull_trigger,
+        "bear_trigger": bear_trigger,
+        "rule_of_thumb": rule_of_thumb,
+    }
+
+
 _DEEP_ANALYTICS_CACHE = {}
 _DEEP_CACHE_TTL = 180  # 3 minutes
 
@@ -1533,6 +2047,19 @@ def get_deep_options_analytics(ticker, force_refresh=False):
     # Exact log-normal Expected Moves (sqrt(1/252), sqrt(5/252), sqrt(21/252)) & 25D Skew
     exp_move = gex_data.get("expected_move", {})
     atm_iv = float(exp_move.get("atm_iv_pct") or (history[-1]["atm_iv_30d"] if history else 35.0) or 35.0)
+    iv_live_source = "GEX_CHAIN"
+    try:
+        try:
+            from backend import tradier_client
+        except Exception:
+            import tradier_client
+        if tradier_client is not None and tradier_client.is_configured():
+            smv_iv = tradier_client.get_live_atm_iv30_smv(sym, spot_hint=spot_price)
+            if smv_iv is not None and 3.0 <= smv_iv <= 350.0:
+                atm_iv = float(smv_iv)
+                iv_live_source = "TRADIER_ORATS_SMV"
+    except Exception:
+        pass
     live_skew_25d = exp_move.get("skew_25d")
     exact_em = compute_exact_expected_moves(spot_price, atm_iv)
     move_1d = exact_em["expected_move_1d"]
@@ -1604,10 +2131,10 @@ def get_deep_options_analytics(ticker, force_refresh=False):
     valid_skews = [s for s in raw_skew_history if s != 0.0]
     skew_history = valid_skews if valid_skews else raw_skew_history
     
-    iv_min, iv_max = min(iv_history), max(iv_history)
-    iv_rank = round(((atm_iv - iv_min) / max(iv_max - iv_min, 0.01)) * 100, 1) if (iv_max - iv_min) > 0.05 else 50.0
-    iv_rank = max(0.0, min(100.0, iv_rank))
-    iv_percentile = compute_true_iv_percentile(iv_history, atm_iv)
+    hv20_252d = _load_ticker_hv20_252d(sym)
+    iv_52w_info = _compute_52w_iv_rank_and_percentile(atm_iv, iv_history, hv20_252d)
+    iv_rank = iv_52w_info["iv_rank_52w"]
+    iv_percentile = iv_52w_info["iv_percentile_52w"]
     
     skew_min, skew_max = min(skew_history), max(skew_history)
     curr_skew = float(live_skew_25d) if (live_skew_25d is not None and live_skew_25d != 0.0) else float(skew_history[-1] if skew_history else 0.0)
@@ -1993,6 +2520,70 @@ def get_deep_options_analytics(ticker, force_refresh=False):
     )
 
     # 8. Conflict-Aware, VRP-Gated, Stage-Aligned Institutional AI Options Playbook
+    net_dex_m = round(net_dex / 1e6, 2)
+    call_gex_m = round(call_gex / 1e6, 2)
+    put_gex_m = round(put_gex / 1e6, 2)
+    gex_dex_regime = build_gex_dex_regime_synthesis(
+        net_gex_m=net_gex_m,
+        net_dex_m=net_dex_m,
+        spot_price=spot_price,
+        call_wall=call_wall,
+        put_wall=put_wall,
+        zero_gamma=zero_gamma,
+        max_pain=max_pain,
+        call_gex_m=call_gex_m,
+        put_gex_m=put_gex_m,
+        atm_iv_pct=atm_iv,
+        curr_skew=curr_skew,
+        pcr_oi=pcr_oi,
+    )
+
+    # 8b. Live Vanna Rally & Tailwind Attribution
+    vanna_analysis = {}
+    try:
+        from vanna_rally_calibrator import load_vanna_rally_calibration, score_vanna_rally_single
+        vanna_cal_single = load_vanna_rally_calibration()
+        vanna_params_single = vanna_cal_single.get("deployed_params") or {}
+        iv_pct_10d = [float(h.get("atm_iv_30d") or atm_iv) for h in history[-10:] if (h.get("atm_iv_30d") or 0) > 1.0]
+        iv_pct_15d = [float(h.get("atm_iv_30d") or atm_iv) for h in history[-15:] if (h.get("atm_iv_30d") or 0) > 1.0]
+        iv_max_10d_s = max(iv_pct_10d) if iv_pct_10d else atm_iv
+        iv_min_15d_s = min(iv_pct_15d) if iv_pct_15d else atm_iv
+        sk_10d = [float(h.get("skew_25d") or curr_skew) for h in history[-10:]]
+        sk_15d = [float(h.get("skew_25d") or curr_skew) for h in history[-15:]]
+        sk_max_10d_s = max(sk_10d) if sk_10d else curr_skew
+        sk_min_15d_s = min(sk_15d) if sk_15d else curr_skew
+        prior_put_oi_5d_s = float(history[-5].get("put_oi", put_oi_tot) if N >= 5 else (history[0].get("put_oi", put_oi_tot) if history else put_oi_tot))
+        put_oi_chg_5d_pct_s = round(((put_oi_tot - prior_put_oi_5d_s) / max(prior_put_oi_5d_s, 10.0)) * 100.0, 2) if prior_put_oi_5d_s > 0 else 0.0
+        spot_5d_ago_s = float(history[-5].get("spot_price", spot_price) if N >= 5 else (history[0].get("spot_price", spot_price) if history else spot_price))
+        ret_5d_s = round(((spot_price - spot_5d_ago_s) / spot_5d_ago_s) * 100.0, 2) if spot_5d_ago_s > 0 else 0.0
+        ema21_ref_s = float(equity_context.get("ema_21") or 0.0)
+        above_sma20_s = bool(spot_price >= ema21_ref_s) if (ema21_ref_s > 0 and spot_price > 0) else bool(ret_5d_s >= 0.0)
+        call_pct_s = round((call_vol_tot / max(curr_total_vol, 1.0)) * 100.0, 1) if curr_total_vol > 0 else 50.0
+        vanna_analysis = score_vanna_rally_single(
+            curr_iv_pct=float(atm_iv),
+            hv_20d=vrp_metrics.get("hv_20d"),
+            iv_max_10d=float(iv_max_10d_s),
+            iv_min_15d=float(iv_min_15d_s),
+            iv_chg_5d_pts=float(iv_5d_chg),
+            curr_skew=float(curr_skew),
+            skew_max_10d=float(sk_max_10d_s),
+            skew_min_15d=float(sk_min_15d_s),
+            net_gex=float(net_gex_m),
+            put_oi_chg_5d_pct=float(put_oi_chg_5d_pct_s),
+            ret_5d=float(ret_5d_s),
+            above_sma20=above_sma20_s,
+            call_vol_pct=float(call_pct_s),
+            total_vol=float(curr_total_vol),
+            event_kink_flag=bool(event_vol_info.get("event_kink_detected")),
+            params=vanna_params_single,
+        )
+        vanna_analysis["net_vex_millions"] = round(net_vex / 1e6, 2)
+        vanna_analysis["ret_5d"] = ret_5d_s
+        vanna_analysis["put_oi_chg_5d_pct"] = put_oi_chg_5d_pct_s
+        vanna_analysis["call_vol_pct"] = call_pct_s
+    except Exception:
+        vanna_analysis = {}
+
     ai_recommendation = build_institutional_ai_playbook(
         ticker=sym,
         spot_price=spot_price,
@@ -2087,13 +2678,22 @@ def get_deep_options_analytics(ticker, force_refresh=False):
                 "regime": gamma_trend["regime"]
             },
             "delta": {
-                "net_dex_millions": round(net_dex / 1e6, 2),
+                "net_dex_millions": net_dex_m,
                 "absolute_delta_strike": abs_delta
             },
+            "gex_dex_regime": gex_dex_regime,
+            "vanna_analysis": vanna_analysis,
             "vega_volatility": {
                 "atm_iv_pct": round(atm_iv, 1),
-                "iv_rank_30d": iv_rank,
-                "iv_percentile_30d": iv_percentile,
+                "iv_rank_30d": iv_52w_info["iv_rank_short"],
+                "iv_percentile_30d": iv_52w_info["iv_percentile_short"],
+                "iv_rank_52w": iv_52w_info["iv_rank_52w"],
+                "iv_percentile_52w": iv_52w_info["iv_percentile_52w"],
+                "iv_52w_low": iv_52w_info["iv_52w_low"],
+                "iv_52w_high": iv_52w_info["iv_52w_high"],
+                "iv_history_days": iv_52w_info["iv_history_days"],
+                "iv_source_mode": iv_52w_info["iv_source_mode"],
+                "iv_live_source": iv_live_source,
                 "iv_5d_chg": iv_5d_chg,
                 "skew_25d": round(curr_skew, 2),
                 "skew_rank_30d": skew_rank,
@@ -2164,6 +2764,7 @@ def get_deep_options_analytics(ticker, force_refresh=False):
             "oi": oi_trend,
             "skew": skew_trend,
             "gamma": gamma_trend,
+            "gex_dex_regime": gex_dex_regime,
             "volume": vol_trend,
             "pin_risk": {
                 "score": pin_score,
@@ -2202,8 +2803,60 @@ def get_deep_options_analytics(ticker, force_refresh=False):
         "unusual_contracts": enriched_unusual,
         "unusual_summary": unusual_summary,
         "flow_impact": flow_impact_data,
+        "vanna_analysis": vanna_analysis,
         "ai_recommendation": ai_recommendation
     }
+
+    # Phase 1-3 Deep Modal Enrichments (Whale Stickiness, Cross-Engine Confluence, Best Spread & P&L Simulator Defaults)
+    try:
+        try:
+            from backend.options_upgrade_engine import (
+                load_cross_engine_confluence_map,
+                load_rth_live_overlay,
+                evaluate_ticker_confluence,
+            )
+        except Exception:
+            from options_upgrade_engine import (
+                load_cross_engine_confluence_map,
+                load_rth_live_overlay,
+                evaluate_ticker_confluence,
+            )
+        conf_map_single = load_cross_engine_confluence_map()
+        opt_b = "BULLISH" if (call_vol_tot >= put_vol_tot or flow_impact_data.get("net_delta_flow", 0) > 0) else "BEARISH"
+        conf_single = evaluate_ticker_confluence(sym, opt_b, conf_map_single)
+        rth_entry = (load_rth_live_overlay().get("by_ticker") or {}).get(sym) or {}
+        best_sp = rth_entry.get("best_spread")
+        if not best_sp and os.path.exists(DB_PATH):
+            try:
+                c_sp = sqlite3.connect(DB_PATH)
+                cur_sp = c_sp.cursor()
+                cur_sp.execute("SELECT best_spread_json FROM options_daily_summary WHERE ticker = ? AND best_spread_json IS NOT NULL ORDER BY date DESC LIMIT 1", (sym,))
+                r_sp = cur_sp.fetchone()
+                c_sp.close()
+                if r_sp and r_sp[0]:
+                    best_sp = json.loads(r_sp[0])
+            except Exception:
+                pass
+        step_k = 1.0 if spot_price < 50 else (2.5 if spot_price < 150 else 5.0)
+        atm_k = round(round(spot_price / step_k) * step_k, 2)
+        payload["confluence_detail"] = conf_single
+        payload["best_spread"] = best_sp
+        payload["scenario_defaults"] = {
+            "spot_price": round(spot_price, 2),
+            "atm_iv_pct": round(atm_iv, 1),
+            "call_wall": call_wall,
+            "put_wall": put_wall,
+            "zero_gamma": zero_gamma,
+            "expected_move_5d": move_5d,
+            "expected_move_30d": move_30d,
+            "default_strategy": (best_sp or {}).get("strategy") or ("Bull Put Credit" if (opt_b == "BULLISH" and atm_iv >= 45) else "Bull Call Debit"),
+            "default_long_strike": (best_sp or {}).get("long_strike") or atm_k,
+            "default_short_strike": (best_sp or {}).get("short_strike") or round(atm_k + (call_wall - atm_k if (call_wall and call_wall > atm_k) else step_k * 2), 2),
+            "default_dte": (best_sp or {}).get("dte") or 30,
+        }
+    except Exception:
+        pass
+
     payload = sanitize_json(payload)
     _DEEP_ANALYTICS_CACHE[sym] = (payload, now)
     return payload

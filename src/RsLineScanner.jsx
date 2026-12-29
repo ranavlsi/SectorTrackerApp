@@ -19,12 +19,15 @@ import {
   Maximize2,
   Filter,
   ArrowUpDown,
+  Info,
 } from 'lucide-react';
 import RsSparkline from './RsSparkline';
 import UnifiedPlotlyChart from './UnifiedPlotlyChart';
+import TerminalInfoGuide, { RS_LINE_SCANNER_GUIDE_TABS } from './TerminalInfoGuide';
 
 const STRATEGY_PRESETS = [
   { id: 'ALL', label: '🌐 All RS Candidates', desc: 'All stocks passing IBD RS & Base filters' },
+  { id: 'FLASHING_LIVE', label: '⚡ Flashing Pivots (Live)', desc: 'High-conviction stocks actively approaching or breaking pivot with Volume/VSA/VA/POC confirmation' },
   { id: 'BLUE_DOT_3D', label: '🔵 Blue Dot Pivots (3D)', desc: 'RS Line at 52W High BEFORE Price breakout (Last 3 Sessions)' },
   { id: 'BLUE_DOT_TODAY', label: '⚡ Blue Dot TODAY', desc: 'Fresh RS Line 52W High breakout triggered today' },
   { id: 'CUP_AND_HANDLE', label: '☕ Cup & Handle + RS Lead', desc: 'Confirmed MarketSurge Cup & Handle or Cup base with strong RS' },
@@ -33,10 +36,14 @@ const STRATEGY_PRESETS = [
   { id: 'NEAR_BUY_POINT', label: '🎯 Near Buy Point (±5%)', desc: 'Trading within -5% to +3% of Official MarketSurge Buy Point' },
   { id: 'DUAL_BENCHMARK', label: '🚀 Dual SPY & QQQ RS High', desc: 'RS Line >= 98% of 52W High vs BOTH S&P 500 (SPY) and Nasdaq-100 (QQQ)' },
   { id: 'TIGHT_INSTITUTIONAL', label: '🟢 Tight ADR Leaders (≤4%)', desc: 'Low-volatility institutional accumulators (ADR <= 4.0%, RS >= 80)' },
+  { id: 'RS_POWER_TREND', label: '🚀 RS Power Trend', desc: 'RS Line in stacked bullish uptrend (RS > 4W > 10W > 40W RS MAs + positive 13W slope)' },
+  { id: 'RS_DTL_BREAKOUT', label: '⚡ RS DTL Breakout', desc: 'RS Line breaking out above multi-week Descending Trendline before price breakout' },
+  { id: 'RS_TURNAROUND', label: '🌱 RS Turnaround / Coil', desc: 'RS Line reclaiming rising RS-10W MA or coiling tightly above RS-10W support' },
+  { id: 'RS_ROLLING_OVER', label: '⚠️ RS Rolling Over', desc: 'RS Line breaking below RS-10W MA with decelerating slope (distribution watch)' },
   { id: 'WATCHLIST', label: '⭐ Saved Watchlist', desc: 'Your starred RS setups saved in local storage' },
 ];
 
-const TickerCell = ({ item, onClick, onInspectChart }) => {
+const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
   const [hoverInfo, setHoverInfo] = useState(null);
   const [healthData, setHealthData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -140,6 +147,23 @@ const TickerCell = ({ item, onClick, onInspectChart }) => {
               ✓10W/40W
             </span>
           )}
+          {liveAlert?.is_flashing && (
+            <span
+              title={(liveAlert.reasons || []).join(' • ')}
+              style={{
+                fontSize: '0.62rem',
+                fontFamily: 'monospace',
+                fontWeight: 900,
+                padding: '1px 5px',
+                borderRadius: '4px',
+                background: liveAlert.state === 'BREAKING_NOW' ? 'rgba(16, 185, 129, 0.22)' : 'rgba(245, 158, 11, 0.22)',
+                border: liveAlert.state === 'BREAKING_NOW' ? '1px solid rgba(16, 185, 129, 0.65)' : '1px solid rgba(245, 158, 11, 0.65)',
+                color: liveAlert.state === 'BREAKING_NOW' ? '#34d399' : '#fbbf24',
+              }}
+            >
+              {liveAlert.state === 'BREAKING_NOW' ? '🚀' : '⚡'} {liveAlert.pct_above >= 0 ? '+' : ''}{Number(liveAlert.pct_above || 0).toFixed(1)}% · {liveAlert.conviction_score}
+            </span>
+          )}
         </div>
       </div>
 
@@ -234,6 +258,9 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
   const [watchlist, setWatchlist] = useState([]);
   const [hoverInfo, setHoverInfo] = useState(null);
   const [liveAlerts, setLiveAlerts] = useState([]);
+  const [liveAlertsUpdated, setLiveAlertsUpdated] = useState(null);
+  const [liveAlertsSummary, setLiveAlertsSummary] = useState(null);
+  const [alertStripFilter, setAlertStripFilter] = useState('ALL'); // ALL | FLASHING | APPROACHING | BREAKING
 
   // Chart Inspection & Split View State
   const [activeModalTicker, setActiveModalTicker] = useState(null);
@@ -261,6 +288,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
   const [minDollarVol, setMinDollarVol] = useState(2); // $M/day liquidity filter (reliable across all tickers)
   const [minMcap, setMinMcap] = useState(0); // $B (optional since many tickers have mcap=0 in yq cache)
   const [alertEmail, setAlertEmail] = useState('ranavlsi@gmail.com');
+  const [showInfoGuide, setShowInfoGuide] = useState(false);
 
   // Sorting & Pagination State
   const [sortConfig, setSortConfig] = useState({ key: 'rs_alpha_score', direction: 'desc' });
@@ -282,6 +310,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         if (res.ok) {
           const json = await res.json();
           setLiveAlerts(json.alerts || []);
+          setLiveAlertsUpdated(json.last_updated || null);
+          setLiveAlertsSummary(json.summary || null);
         }
       } catch (err) {}
     };
@@ -412,40 +442,17 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
   const [showNextDayIdeas, setShowNextDayIdeas] = useState(true);
 
-  // Top 3 Liquid Next-Day Trade Ideas Engine (Multi-Factor Conviction Ranking)
-  const nextDayIdeas = useMemo(() => {
-    if (!data || data.length === 0) return [];
+  // Top 3 Liquid Next-Day Trade Ideas Engine (2-Tier Multi-Factor Conviction Ranking)
+  const nextDayPlaybook = useMemo(() => {
+    if (!data || data.length === 0) {
+      return { ideas: [], usedFallback: false, strictCount: 0 };
+    }
 
-    // Filter for liquid institutional leaders near actionable pivot
-    const candidates = data.filter((r) => {
-      if (r.is_etf) return false;
-      const vol50d = Number(r.avg_daily_vol_50d || 0);
-      const dvolM = Number(r.dollar_vol_m || 0);
-      const rs = Number(r.rs_rating || 0);
-      const trendScore = Number(r.trend_strength_score || r.rs_rating || 0);
-      const dist = Number(r.dist_to_pivot_pct ?? -99);
-      const rvol = Number(r.daily_rvol || 0);
-      const adr = Number(r.adr_pct || 0);
-      const earnDays = Number(r.earnings_days ?? 999);
-
-      // Must be liquid (>= 2M shares/day and >= $50M/day dollar volume)
-      if (vol50d < 2000000 || dvolM < 50) return false;
-      // Strong relative strength & Power Uptrend
-      if (rs < 85 || trendScore < 85) return false;
-      // Right below or just clearing official buy point (-5.0% to +2.0%)
-      if (dist < -5.0 || dist > 2.0) return false;
-      // Institutional volume expansion & controlled volatility, no immediate earnings binary risk
-      if (rvol < 1.1 || adr > 8.0) return false;
-      if (earnDays <= 7) return false;
-
-      return true;
-    });
-
-    const scored = candidates.map((r) => {
+    const scoreCandidate = (r, tierTag) => {
       const rs = Number(r.rs_rating || 0);
       const trendScore = Number(r.trend_strength_score || rs);
       const dist = Number(r.dist_to_pivot_pct || 0);
-      const rvol = Number(r.daily_rvol || 1);
+      const rvol = Number(r.daily_rvol || 0);
       const volM = Number(r.avg_daily_vol_50d || 0) / 1e6;
       const dvolM = Number(r.dollar_vol_m || 0);
       const price = Number(r.price || 0);
@@ -456,8 +463,15 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       const blueDotBonus = r.is_blue_dot_today ? 18 : r.is_blue_dot ? 12 : 0;
       // Proximity bonus: closest to 0% pivot gets highest score
       const proximityScore = Math.max(0, 25 - Math.abs(dist) * 5);
-      // Volume surge & liquidity bonus
-      const rvolBonus = Math.min(20, (rvol - 1.0) * 18);
+      // Context-aware volume quality bonus: rewards pre-breakout VDU dry-up & breakout surges
+      const volQualityBonus =
+        dist >= 0
+          ? Math.min(18, Math.max(0, (rvol - 0.9) * 18))
+          : rvol <= 0.75
+            ? 12
+            : rvol <= 1.0
+              ? 8
+              : Math.min(14, (rvol - 0.9) * 12);
       const liqBonus = Math.min(12, Math.log10(Math.max(10, dvolM)) * 4);
 
       const convictionScore = Math.min(
@@ -468,10 +482,24 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
             patternBonus +
             blueDotBonus +
             proximityScore * 0.5 +
-            rvolBonus +
+            volQualityBonus +
             liqBonus * 0.4
         )
       );
+
+      const volMode =
+        dist < 0 && rvol <= 0.85
+          ? 'VDU_COIL'
+          : rvol >= 1.1
+            ? 'SURGE'
+            : 'NORMAL';
+
+      const volLabel =
+        volMode === 'VDU_COIL'
+          ? `${rvol.toFixed(2)}x VDU Coil`
+          : volMode === 'SURGE'
+            ? `${rvol.toFixed(2)}x RVOL Surge`
+            : `${rvol.toFixed(2)}x RVOL`;
 
       const buyZoneHigh = buyPt * 1.05;
       const stopLoss = buyPt * 0.925;
@@ -488,12 +516,12 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
       const thesis = `${patternName} (${dist >= 0 ? `+${dist.toFixed(2)}% above` : `${dist.toFixed(2)}% below`} $${buyPt.toFixed(
         2
-      )} pivot) • Trend Meter ${trendScore}/99 (${r.ma_alignment_str || '21E>50S>200S'}) • ${rvol.toFixed(
-        2
-      )}x RVOL on ${volM.toFixed(2)}M sh/d ($${dvolM >= 1000 ? `${(dvolM / 1000).toFixed(2)}B` : `${Math.round(dvolM)}M`}/d).`;
+      )} pivot) • Trend Meter ${trendScore}/99 (${r.ma_alignment_str || '21E>50S>200S'}) • ${volLabel} on ${volM.toFixed(2)}M sh/d ($${dvolM >= 1000 ? `${(dvolM / 1000).toFixed(2)}B` : `${Math.round(dvolM)}M`}/d).`;
 
       return {
         ...r,
+        tierTag,
+        volMode,
         convictionScore,
         patternName,
         buyPt,
@@ -504,11 +532,89 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         dvolM,
         thesis,
       };
+    };
+
+    // Tier 1: Strict Liquid Institutional Stage-2A Pivot (context-aware RVOL: VDU allowed below pivot)
+    const strictCandidates = data.filter((r) => {
+      if (r.is_etf) return false;
+      const price = Number(r.price || 0);
+      const vol50d = Number(r.avg_daily_vol_50d || 0);
+      const dvolM = Number(r.dollar_vol_m || 0);
+      const rs = Number(r.rs_rating || 0);
+      const trendScore = Number(r.trend_strength_score || r.rs_rating || 0);
+      const dist = Number(r.dist_to_pivot_pct ?? -99);
+      const rvol = Number(r.daily_rvol || 0);
+      const adr = Number(r.adr_pct || 0);
+      const earnDays = Number(r.earnings_days ?? 999);
+
+      if (price < 10 || earnDays <= 7) return false;
+      if (vol50d < 2000000 || dvolM < 50) return false;
+      if (rs < 85 || trendScore < 85) return false;
+      if (dist < -5.0 || dist > 2.0 || adr > 8.0) return false;
+      if (dist >= 0 ? rvol < 1.05 : rvol < 0.2) return false;
+
+      return true;
     });
 
-    scored.sort((a, b) => b.convictionScore - a.convictionScore || b.rs_rating - a.rs_rating);
-    return scored.slice(0, 3);
+    const strictScored = strictCandidates
+      .map((r) => scoreCandidate(r, 'STRICT'))
+      .sort((a, b) => b.convictionScore - a.convictionScore || b.rs_rating - a.rs_rating);
+
+    const picked = strictScored.slice(0, 3);
+    const strictCount = picked.length;
+    let usedFallback = false;
+
+    // Tier 2 Fallback: Fill remaining slots only if Tier 1 yields < 3 ideas
+    if (picked.length < 3) {
+      const taken = new Set(picked.map((x) => x.ticker));
+      const fallbackCandidates = data.filter((r) => {
+        if (r.is_etf || taken.has(r.ticker)) return false;
+        const price = Number(r.price || 0);
+        const vol50d = Number(r.avg_daily_vol_50d || 0);
+        const dvolM = Number(r.dollar_vol_m || 0);
+        const rs = Number(r.rs_rating || 0);
+        const trendScore = Number(r.trend_strength_score || r.rs_rating || 0);
+        const dist = Number(r.dist_to_pivot_pct ?? -99);
+        const adr = Number(r.adr_pct || 0);
+        const earnDays = Number(r.earnings_days ?? 999);
+
+        if (price < 10 || earnDays <= 7) return false;
+        if (vol50d < 1000000 || dvolM < 25) return false;
+        if (rs < 80 || trendScore < 75) return false;
+        if (dist < -6.0 || dist > 3.0 || adr > 9.5) return false;
+
+        return true;
+      });
+
+      const fallbackScored = fallbackCandidates
+        .map((r) => scoreCandidate(r, 'EXPANDED'))
+        .sort((a, b) => b.convictionScore - a.convictionScore || b.rs_rating - a.rs_rating);
+
+      if (fallbackScored.length > 0) {
+        usedFallback = true;
+        picked.push(...fallbackScored.slice(0, 3 - picked.length));
+      }
+    }
+
+    return { ideas: picked, usedFallback, strictCount };
   }, [data]);
+  const nextDayIdeas = nextDayPlaybook.ideas;
+
+  const liveAlertMap = useMemo(() => {
+    const m = {};
+    for (let i = 0; i < liveAlerts.length; i++) {
+      const a = liveAlerts[i];
+      if (a && a.ticker) m[a.ticker] = a;
+    }
+    return m;
+  }, [liveAlerts]);
+
+  const visibleLiveAlerts = useMemo(() => {
+    if (alertStripFilter === 'FLASHING') return liveAlerts.filter((a) => a.is_flashing);
+    if (alertStripFilter === 'APPROACHING') return liveAlerts.filter((a) => a.state === 'APPROACHING' || a.state === 'AT_PIVOT');
+    if (alertStripFilter === 'BREAKING') return liveAlerts.filter((a) => a.state === 'BREAKING_NOW');
+    return liveAlerts;
+  }, [liveAlerts, alertStripFilter]);
 
   // Apply Strategy Preset + User Filters + Sorting
   const filteredAndSortedData = useMemo(() => {
@@ -519,6 +625,10 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       if (q && !item.ticker.toUpperCase().includes(q)) return false;
 
       // Preset-specific rules
+      if (activePreset === 'FLASHING_LIVE') {
+        const la = liveAlertMap[item.ticker];
+        if (!la || !la.is_flashing) return false;
+      }
       if (activePreset === 'BLUE_DOT_3D' && !item.is_blue_dot) return false;
       if (activePreset === 'BLUE_DOT_TODAY' && !item.is_blue_dot_today) return false;
       if (activePreset === 'CUP_AND_HANDLE' && item.pattern_status !== 'c_and_h' && item.pattern_status !== 'cup')
@@ -540,9 +650,23 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         return false;
       if (activePreset === 'TIGHT_INSTITUTIONAL' && ((item.adr_pct || 99) > 4.0 || item.rs_rating < 80))
         return false;
+      if (
+        activePreset === 'RS_POWER_TREND' &&
+        item.rs_trend_state !== 'RS_POWER_UPTREND' &&
+        (item.rs_trend_score || 0) < 76
+      )
+        return false;
+      if (activePreset === 'RS_DTL_BREAKOUT' && !item.rs_dtl_breakout) return false;
+      if (
+        activePreset === 'RS_TURNAROUND' &&
+        item.rs_trend_state !== 'RS_TURNAROUND' &&
+        item.rs_trend_state !== 'RS_TIGHT_COIL'
+      )
+        return false;
+      if (activePreset === 'RS_ROLLING_OVER' && item.rs_trend_state !== 'RS_ROLLING_OVER') return false;
 
       // Manual filters
-      if (item.rs_rating < minRating) return false;
+      if (activePreset !== 'FLASHING_LIVE' && item.rs_rating < minRating) return false;
       if (minTrendScore > 0 && (item.trend_strength_score || 0) < minTrendScore) return false;
       if (blueDotOnly && !item.is_blue_dot) return false;
       if (rsBadgeFilter !== 'ALL' && item.rs_badge !== rsBadgeFilter) return false;
@@ -560,7 +684,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       const currDailyShares = item.daily_volume ?? Math.round((item.current_volume || 0) / 5);
       const effectiveVol = Math.max(avgDailyShares, currDailyShares);
       const dRvol = item.daily_rvol ?? item.vol_ratio ?? 1.0;
-      if (minDailyVol > 0 && effectiveVol < minDailyVol) return false;
+      if (activePreset !== 'FLASHING_LIVE' && minDailyVol > 0 && effectiveVol < minDailyVol) return false;
       if (maxDailyVol > 0 && effectiveVol > maxDailyVol) return false;
       if (minDailyRvol > 0 && dRvol < minDailyRvol) return false;
 
@@ -578,6 +702,11 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     const dir = direction === 'asc' ? 1 : -1;
 
     return [...filtered].sort((a, b) => {
+      if (activePreset === 'FLASHING_LIVE' && key === 'rs_alpha_score') {
+        const ca = Number(liveAlertMap[a.ticker]?.conviction_score || 0);
+        const cb = Number(liveAlertMap[b.ticker]?.conviction_score || 0);
+        if (ca !== cb) return cb - ca;
+      }
       if (key === 'ticker') {
         return a.ticker.localeCompare(b.ticker) * dir;
       }
@@ -589,6 +718,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
   }, [
     data,
     watchlist,
+    liveAlertMap,
     activePreset,
     searchQuery,
     minRating,
@@ -728,6 +858,40 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', color: '#f8fafc' }}>
+      <style>{`
+        @keyframes rsFlashBreakout {
+          0%, 100% { border-color: rgba(16, 185, 129, 0.45); box-shadow: 0 0 10px rgba(16, 185, 129, 0.16); }
+          50% { border-color: rgba(52, 211, 153, 0.98); box-shadow: 0 0 22px rgba(16, 185, 129, 0.42); }
+        }
+        @keyframes rsFlashApproaching {
+          0%, 100% { border-color: rgba(245, 158, 11, 0.45); box-shadow: 0 0 10px rgba(245, 158, 11, 0.14); }
+          50% { border-color: rgba(251, 191, 36, 0.96); box-shadow: 0 0 20px rgba(245, 158, 11, 0.38); }
+        }
+        @keyframes rsRowPulseBreakout {
+          0%, 100% { background-color: rgba(16, 185, 129, 0.05); }
+          50% { background-color: rgba(16, 185, 129, 0.13); }
+        }
+        @keyframes rsRowPulseApproaching {
+          0%, 100% { background-color: rgba(245, 158, 11, 0.04); }
+          50% { background-color: rgba(245, 158, 11, 0.11); }
+        }
+        .rs-card-flash-breakout {
+          border: 1.5px solid rgba(52, 211, 153, 0.85) !important;
+          animation: rsFlashBreakout 1.8s infinite ease-in-out;
+        }
+        .rs-card-flash-approaching {
+          border: 1.5px solid rgba(251, 191, 36, 0.8) !important;
+          animation: rsFlashApproaching 2.1s infinite ease-in-out;
+        }
+        .rs-row-flash-breakout {
+          animation: rsRowPulseBreakout 2s infinite ease-in-out;
+          box-shadow: inset 3px 0 0 #10b981;
+        }
+        .rs-row-flash-approaching {
+          animation: rsRowPulseApproaching 2.2s infinite ease-in-out;
+          box-shadow: inset 3px 0 0 #f59e0b;
+        }
+      `}</style>
       {/* ===================================================================== */}
       {/* 1. INSTITUTIONAL COMMAND HEADER & KPI TELEMETRY RIBBON                */}
       {/* ===================================================================== */}
@@ -827,6 +991,30 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
             >
               <Columns size={15} />
               {splitView ? 'Hide Split Chart Dock' : 'Split Table + Live Chart'}
+            </button>
+
+            <button
+              type="button"
+              data-testid="rs-info-guide-btn"
+              onClick={() => setShowInfoGuide((v) => !v)}
+              style={{
+                background: showInfoGuide ? 'rgba(56, 189, 248, 0.25)' : 'rgba(15, 23, 42, 0.78)',
+                color: showInfoGuide ? '#7dd3fc' : '#cbd5e1',
+                padding: '6px 12px',
+                borderRadius: '7px',
+                border: showInfoGuide ? '1px solid #38bdf8' : '1px solid rgba(148, 163, 184, 0.35)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontFamily: 'monospace',
+                fontSize: '0.76rem',
+                fontWeight: 800,
+              }}
+              title="Open Institutional RS Line Scanner & RS Trend Guide"
+            >
+              <Info size={14} />
+              {showInfoGuide ? 'Hide Guide' : 'Info Guide'}
             </button>
 
             <button
@@ -1009,6 +1197,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
               >
                 {p.label}
                 {p.id === 'WATCHLIST' ? ` (${watchlist.length})` : ''}
+                {p.id === 'FLASHING_LIVE' && liveAlertsSummary ? ` (${liveAlertsSummary.flashing_count ?? 0})` : ''}
               </button>
             );
           })}
@@ -1033,15 +1222,24 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         </div>
       </div>
 
+      {showInfoGuide && (
+        <TerminalInfoGuide
+          title="RS Line Scanner & RS Trend Institutional Guide"
+          accentColor="#38bdf8"
+          tabs={RS_LINE_SCANNER_GUIDE_TABS}
+          onClose={() => setShowInfoGuide(false)}
+        />
+      )}
+
       {/* ===================================================================== */}
-      {/* 2. LIVE INTRADAY BREAKOUT ALERTS (IF PRESENT)                         */}
+      {/* 2. LIVE HIGH-CONVICTION PIVOT RADAR (APPROACHING & BREAKING)          */}
       {/* ===================================================================== */}
       {liveAlerts.length > 0 && (
         <div
           style={{
-            padding: '0.75rem 1rem',
-            background: 'rgba(239, 68, 68, 0.09)',
-            border: '1px solid rgba(239, 68, 68, 0.45)',
+            padding: '0.8rem 1rem',
+            background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.08) 0%, rgba(15, 23, 42, 0.92) 55%, rgba(16, 185, 129, 0.08) 100%)',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
             borderRadius: '10px',
           }}
         >
@@ -1049,50 +1247,260 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
             style={{
               fontSize: '0.78rem',
               fontWeight: 900,
-              color: '#f87171',
+              color: '#fbbf24',
               fontFamily: 'monospace',
-              marginBottom: '6px',
+              marginBottom: '8px',
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px',
             }}
           >
-            🔥 LIVE INTRADAY PIVOT BREAKOUT ALERTS
-          </div>
-          <div style={{ display: 'flex', gap: '10px', overflowX: 'auto', paddingBottom: '4px' }}>
-            {liveAlerts.map((alert, i) => (
-              <div
-                key={i}
-                onClick={() => onTickerClick && onTickerClick(alert.ticker)}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span>🔥 LIVE HIGH-CONVICTION PIVOT RADAR (APPROACHING & BREAKING)</span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                {[
+                  { id: 'ALL', label: `All (${liveAlerts.length})` },
+                  { id: 'FLASHING', label: `⚡ Flashing (${liveAlerts.filter((a) => a.is_flashing).length})` },
+                  { id: 'APPROACHING', label: `🎯 Approaching (${liveAlerts.filter((a) => a.state === 'APPROACHING' || a.state === 'AT_PIVOT').length})` },
+                  { id: 'BREAKING', label: `🚀 Breaking (${liveAlerts.filter((a) => a.state === 'BREAKING_NOW').length})` },
+                ].map((tab) => {
+                  const isActive = alertStripFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setAlertStripFilter(tab.id)}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        fontSize: '0.66rem',
+                        fontWeight: 800,
+                        fontFamily: 'monospace',
+                        cursor: 'pointer',
+                        border: isActive ? '1px solid #fbbf24' : '1px solid rgba(148, 163, 184, 0.25)',
+                        background: isActive ? 'rgba(245, 158, 11, 0.2)' : 'rgba(15, 23, 42, 0.75)',
+                        color: isActive ? '#fde68a' : '#94a3b8',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {liveAlertsUpdated && (
+              <span
                 style={{
-                  cursor: 'pointer',
-                  background: 'rgba(15, 23, 42, 0.9)',
-                  padding: '6px 12px',
-                  borderRadius: '6px',
-                  borderLeft: '3px solid #ef4444',
-                  minWidth: '185px',
-                  fontFamily: 'monospace',
+                  fontSize: '0.67rem',
+                  fontWeight: 700,
+                  padding: '2px 9px',
+                  borderRadius: '999px',
+                  background: 'rgba(15, 23, 42, 0.8)',
+                  border: '1px solid rgba(251, 191, 36, 0.35)',
+                  color: '#cbd5e1',
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ color: '#fff', fontSize: '0.88rem' }}>{alert.ticker}</strong>
-                  <span style={{ color: '#10b981', fontWeight: 800, fontSize: '0.78rem' }}>
-                    +{Number(alert.pct_above || 0).toFixed(2)}%
-                  </span>
-                </div>
-                <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '2px' }}>
-                  Pivot: ${Number(alert.trigger_price || 0).toFixed(2)} ➔ ${Number(alert.price || 0).toFixed(2)}
-                </div>
-              </div>
-            ))}
+                LIVE • {new Date(liveAlertsUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} • Vol ≥ 2M/d
+                {liveAlertsSummary
+                  ? ` • ${liveAlertsSummary.flashing_count ?? 0} flashing • ${(liveAlertsSummary.filtered_low_conviction ?? 0) + (liveAlertsSummary.vsa_vetoed ?? 0)} filtered`
+                  : ` • ${liveAlerts.length} setups`}
+              </span>
+            )}
           </div>
+          {visibleLiveAlerts.length === 0 ? (
+            <div style={{ fontSize: '0.73rem', color: '#94a3b8', fontFamily: 'monospace', padding: '6px 2px' }}>
+              No setups currently match the {alertStripFilter.toLowerCase()} filter.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', gap: '10px', overflowX: 'auto', paddingBottom: '4px' }}>
+              {visibleLiveAlerts.map((alert, i) => {
+                const isBreaking = alert.state === 'BREAKING_NOW';
+                const isAtPivot = alert.state === 'AT_PIVOT';
+                const flashClass = alert.is_flashing
+                  ? isBreaking
+                    ? 'rs-card-flash-breakout'
+                    : 'rs-card-flash-approaching'
+                  : '';
+                const distVal = Number(alert.pct_above || 0);
+                const distStr = `${distVal >= 0 ? '+' : ''}${distVal.toFixed(2)}%`;
+                const conv = Number(alert.conviction_score || 0);
+                const convColor = conv >= 75 ? '#10b981' : conv >= 62 ? '#fbbf24' : '#94a3b8';
+                const volM = alert.volume_metrics || {};
+                const vsaM = alert.vsa || {};
+                const vaM = alert.value_area || {};
+                const pocM = alert.poc || {};
+
+                const pillarTone = (score) => {
+                  if ((score || 0) >= 16) return { bg: 'rgba(16, 185, 129, 0.16)', bd: 'rgba(16, 185, 129, 0.45)', fg: '#6ee7b7' };
+                  if ((score || 0) >= 11) return { bg: 'rgba(56, 189, 248, 0.14)', bd: 'rgba(56, 189, 248, 0.35)', fg: '#7dd3fc' };
+                  return { bg: 'rgba(148, 163, 184, 0.1)', bd: 'rgba(148, 163, 184, 0.25)', fg: '#94a3b8' };
+                };
+                const volTone = pillarTone(volM.score);
+                const vsaTone = pillarTone(vsaM.score);
+                const vaTone = pillarTone(vaM.score);
+                const pocTone = pillarTone(pocM.score);
+
+                return (
+                  <div
+                    key={alert.ticker || i}
+                    className={flashClass}
+                    onClick={() => {
+                      if (onTickerClick) onTickerClick(alert.ticker);
+                      else {
+                        setSelectedTicker(alert.ticker);
+                        setSplitView(true);
+                      }
+                    }}
+                    title={(alert.reasons || []).join(' | ')}
+                    style={{
+                      cursor: 'pointer',
+                      background: 'rgba(9, 14, 24, 0.94)',
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid rgba(148, 163, 184, 0.22)',
+                      minWidth: '268px',
+                      maxWidth: '295px',
+                      flexShrink: 0,
+                      fontFamily: 'monospace',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '5px',
+                    }}
+                  >
+                    {/* Row 1: Ticker, Pattern/RS, State + Distance, Conviction Score */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <strong style={{ color: '#fff', fontSize: '0.92rem' }}>{alert.ticker}</strong>
+                        <span style={{ fontSize: '0.62rem', color: '#94a3b8' }}>
+                          {alert.pattern_status === 'c_and_h' ? 'C&H' : alert.is_blue_dot ? '🔵' : 'RS'}
+                          {alert.rs_rating ? ` ${alert.rs_rating}` : ''}
+                          {alert.avg_daily_vol_50d ? ` • ${(Number(alert.avg_daily_vol_50d) / 1e6).toFixed(1)}M/d` : ''}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <span
+                          style={{
+                            fontSize: '0.62rem',
+                            fontWeight: 900,
+                            padding: '1px 6px',
+                            borderRadius: '4px',
+                            background: isBreaking ? 'rgba(16, 185, 129, 0.18)' : isAtPivot ? 'rgba(249, 115, 22, 0.2)' : 'rgba(245, 158, 11, 0.16)',
+                            color: isBreaking ? '#34d399' : isAtPivot ? '#fb923c' : '#fbbf24',
+                          }}
+                        >
+                          {isBreaking ? '🚀 BREAK' : isAtPivot ? '🔥 AT PIVOT' : '⚡ NEAR'} {distStr}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '0.64rem',
+                            fontWeight: 900,
+                            padding: '1px 5px',
+                            borderRadius: '4px',
+                            background: `${convColor}22`,
+                            border: `1px solid ${convColor}66`,
+                            color: convColor,
+                          }}
+                          title={`Conviction Grade ${alert.conviction_grade || 'B'} (${alert.bullish_pillars || 0}/4 bullish pillars)`}
+                        >
+                          {conv}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Row 2: Pivot -> Price + Bar Time */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.69rem', color: '#94a3b8' }}>
+                      <span>
+                        Pivot: <strong style={{ color: '#cbd5e1' }}>${Number(alert.trigger_price || 0).toFixed(2)}</strong> ➔{' '}
+                        <strong style={{ color: '#f8fafc' }}>${Number(alert.price || 0).toFixed(2)}</strong>
+                      </span>
+                      {alert.time && (
+                        <span style={{ fontSize: '0.62rem', color: '#64748b' }}>
+                          {new Date(alert.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Row 3: 4 Conviction Pillar Pills */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', marginTop: '1px' }}>
+                      <span
+                        title={`RVOL Pace: ${volM.pace_rvol ?? '—'}x | 3-Bar Surge: ${volM.vol_surge_3bar ?? '—'}x | U/D Vol: ${volM.up_down_vol_ratio ?? '—'}x (${volM.score ?? 0}/25)`}
+                        style={{
+                          fontSize: '0.61rem',
+                          padding: '2px 5px',
+                          borderRadius: '4px',
+                          background: volTone.bg,
+                          border: `1px solid ${volTone.bd}`,
+                          color: volTone.fg,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {volM.label || `Vol ${volM.score ?? 0}/25`}
+                      </span>
+                      <span
+                        title={`VSA Signal: ${vsaM.signal || 'NEUTRAL'} (${vsaM.score ?? 0}/25)`}
+                        style={{
+                          fontSize: '0.61rem',
+                          padding: '2px 5px',
+                          borderRadius: '4px',
+                          background: vsaTone.bg,
+                          border: `1px solid ${vsaTone.bd}`,
+                          color: vsaTone.fg,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {vsaM.label || `VSA ${vsaM.score ?? 0}/25`}
+                      </span>
+                      <span
+                        title={`Curr VA: $${vaM.curr_val ?? '—'}–$${vaM.curr_vah ?? '—'} | Prev VA: $${vaM.prev_val ?? '—'}–$${vaM.prev_vah ?? '—'} (${vaM.score ?? 0}/25)`}
+                        style={{
+                          fontSize: '0.61rem',
+                          padding: '2px 5px',
+                          borderRadius: '4px',
+                          background: vaTone.bg,
+                          border: `1px solid ${vaTone.bd}`,
+                          color: vaTone.fg,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {vaM.label || `VA ${vaM.score ?? 0}/25`}
+                      </span>
+                      <span
+                        title={`Curr POC: $${pocM.curr_poc ?? '—'} vs Prev POC: $${pocM.prev_poc ?? '—'} | VWAP: $${pocM.vwap ?? '—'} (${pocM.score ?? 0}/25)`}
+                        style={{
+                          fontSize: '0.61rem',
+                          padding: '2px 5px',
+                          borderRadius: '4px',
+                          background: pocTone.bg,
+                          border: `1px solid ${pocTone.bd}`,
+                          color: pocTone.fg,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {pocM.label || `POC ${pocM.score ?? 0}/25`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* ===================================================================== */}
       {/* 2B. TOP 3 NEXT-DAY INSTITUTIONAL TRADE IDEAS (LIQUID PLAYBOOK)        */}
       {/* ===================================================================== */}
-      {nextDayIdeas.length > 0 && (
+      {data.length > 0 && (
         <div
           style={{
             background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(15, 23, 42, 0.95) 55%, rgba(56, 189, 248, 0.08) 100%)',
@@ -1136,8 +1544,24 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   fontWeight: 700,
                 }}
               >
-                Criteria: Vol ≥ 2M/d • $Vol ≥ $50M/d • IBD RS ≥ 85 • Trend Meter ≥ 85 • Stage 2A Pivot (-5% to +2%) • RVOL ≥ 1.1x
+                Criteria: Vol ≥ 2M/d • $Vol ≥ $50M/d • IBD RS ≥ 85 • Trend ≥ 85 • Pivot (-5%..+2%) • VDU Coil (&lt;0%) or RVOL Surge (≥0%)
               </span>
+              {nextDayPlaybook.usedFallback && (
+                <span
+                  style={{
+                    fontSize: '0.66rem',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    background: 'rgba(245, 158, 11, 0.16)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#fbbf24',
+                    fontFamily: 'monospace',
+                    fontWeight: 800,
+                  }}
+                >
+                  Expanded Tier Applied
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -1158,7 +1582,23 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
             </button>
           </div>
 
-          {showNextDayIdeas && (
+          {showNextDayIdeas && nextDayIdeas.length === 0 && (
+            <div
+              style={{
+                padding: '0.65rem 0.85rem',
+                borderRadius: '8px',
+                background: 'rgba(15, 23, 42, 0.72)',
+                border: '1px solid rgba(148, 163, 184, 0.2)',
+                color: '#94a3b8',
+                fontFamily: 'monospace',
+                fontSize: '0.74rem',
+              }}
+            >
+              No liquid institutional leaders currently qualify under either Strict or Expanded Stage-2A pivot rules — remain defensive and wait for bases to tighten near pivots.
+            </div>
+          )}
+
+          {showNextDayIdeas && nextDayIdeas.length > 0 && (
             <div
               style={{
                 display: 'grid',
@@ -1303,12 +1743,32 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                           fontSize: '0.65rem',
                           padding: '1px 6px',
                           borderRadius: '4px',
-                          background: 'rgba(16, 185, 129, 0.14)',
-                          color: '#34d399',
+                          background:
+                            idea.volMode === 'VDU_COIL'
+                              ? 'rgba(34, 211, 238, 0.14)'
+                              : idea.volMode === 'SURGE'
+                                ? 'rgba(16, 185, 129, 0.14)'
+                                : 'rgba(148, 163, 184, 0.14)',
+                          border:
+                            idea.volMode === 'VDU_COIL'
+                              ? '1px solid rgba(34, 211, 238, 0.38)'
+                              : idea.volMode === 'SURGE'
+                                ? '1px solid rgba(16, 185, 129, 0.38)'
+                                : '1px solid rgba(148, 163, 184, 0.25)',
+                          color:
+                            idea.volMode === 'VDU_COIL'
+                              ? '#22d3ee'
+                              : idea.volMode === 'SURGE'
+                                ? '#34d399'
+                                : '#cbd5e1',
                           fontWeight: 800,
                         }}
                       >
-                        ⚡ {Number(idea.daily_rvol || 1).toFixed(2)}x RVOL
+                        {idea.volMode === 'VDU_COIL'
+                          ? `🔇 ${Number(idea.daily_rvol || 0).toFixed(2)}x VDU Coil`
+                          : idea.volMode === 'SURGE'
+                            ? `⚡ ${Number(idea.daily_rvol || 0).toFixed(2)}x RVOL Surge`
+                            : `📊 ${Number(idea.daily_rvol || 0).toFixed(2)}x RVOL`}
                       </span>
                     </div>
 
@@ -2037,6 +2497,11 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                     sortKey="dist_to_pivot_pct"
                     title="Detected Base Pattern, Official MarketSurge Buy Point ($), 5% Buy Zone, and Live % Distance to Pivot"
                   />
+                  <SortHeader
+                    label="RS Line Trend"
+                    sortKey="rs_trend_score"
+                    title="Trend of the RS Line itself: RS MA Stack (4W/10W/40W), 13W R² Smoothness, Velocity Acceleration, HH/HL Structure & DTL Breakouts"
+                  />
                   <th
                     style={{
                       padding: '10px 8px',
@@ -2091,9 +2556,17 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                     else earnColor = '#10b981';
                   }
 
+                  const liveAlert = liveAlertMap[item.ticker];
+                  const rowFlashClass = liveAlert?.is_flashing
+                    ? liveAlert.state === 'BREAKING_NOW'
+                      ? 'rs-row-flash-breakout'
+                      : 'rs-row-flash-approaching'
+                    : '';
+
                   return (
                     <tr
                       key={item.ticker}
+                      className={rowFlashClass}
                       onClick={() => {
                         if (splitView) setSelectedTicker(item.ticker);
                       }}
@@ -2130,6 +2603,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                       {/* 2. Ticker, Price & Stage */}
                       <TickerCell
                         item={item}
+                        liveAlert={liveAlert}
                         onClick={onTickerClick}
                         onInspectChart={(sym) => {
                           setSelectedTicker(sym);
@@ -2597,6 +3071,62 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                         </div>
                       </td>
 
+                      {/* 9b. RS Line Trend (MA Stack, R², Acceleration & DTL Breakout) */}
+                      <td data-testid="rs-trend-cell" style={{ padding: '10px 8px', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                        {(() => {
+                          const rtScore = Number(item.rs_trend_score ?? 50);
+                          const rtColor = item.rs_trend_color || '#94a3b8';
+                          const rtLabel = item.rs_trend_label || '➖ RS Basing';
+                          const accelTxt =
+                            item.rs_accel_state === 'ACCELERATING'
+                              ? '▲▲ Accel'
+                              : item.rs_accel_state === 'DECELERATING'
+                              ? '▼ Fading'
+                              : '▲ Steady';
+                          const accelCol =
+                            item.rs_accel_state === 'ACCELERATING'
+                              ? '#00E676'
+                              : item.rs_accel_state === 'DECELERATING'
+                              ? '#f43f5e'
+                              : '#38bdf8';
+                          return (
+                            <div
+                              style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}
+                              title={`13W Slope: ${item.rs_slope_13w_pct >= 0 ? '+' : ''}${item.rs_slope_13w_pct ?? 0}% · 4W ROC: ${item.rs_roc_4w >= 0 ? '+' : ''}${item.rs_roc_4w ?? 0}% · RS MA Stack: ${item.rs_ma_stack_bullish ? 'Aligned' : 'Mixed'}`}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                <span
+                                  style={{
+                                    padding: '1px 6px',
+                                    borderRadius: '5px',
+                                    fontSize: '0.67rem',
+                                    fontWeight: 800,
+                                    color: rtColor,
+                                    background: `${rtColor}1a`,
+                                    border: `1px solid ${rtColor}44`,
+                                  }}
+                                >
+                                  {rtLabel}
+                                </span>
+                                <span style={{ fontSize: '0.72rem', fontWeight: 900, color: rtColor }}>
+                                  {rtScore}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.64rem', color: '#94a3b8' }}>
+                                <span>R² {Number(item.rs_r2_13w ?? 0).toFixed(2)}</span>
+                                <span>·</span>
+                                <span>{item.rs_weeks_above_10w ?? 0}w&gt;10W</span>
+                                <span>·</span>
+                                <span style={{ color: accelCol, fontWeight: 700 }}>{accelTxt}</span>
+                                {item.rs_ma_stack_bullish && (
+                                  <span style={{ color: '#34d399', fontWeight: 800 }}>· Stack✓</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </td>
+
                       {/* 10. 52W RS Line Sparkline */}
                       <td
                         style={{ padding: '8px 8px', cursor: 'pointer' }}
@@ -2614,6 +3144,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                       >
                         <RsSparkline
                           data={item.sparkline}
+                          ma10Data={item.rs_ma10_sparkline}
+                          dtlLine={item.rs_dtl_line}
                           status={item.pattern_status}
                           isBlueDot={item.is_blue_dot}
                           rsVsHigh={item.rs_vs_high}
@@ -2905,6 +3437,32 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
               {Math.min(...hoverInfo.item.sparkline).toFixed(3)}
             </strong>
           </div>
+          {hoverInfo.item.rs_trend_label && (
+            <div
+              style={{
+                borderTop: '1px solid rgba(148,163,184,0.16)',
+                paddingTop: '4px',
+                marginTop: '4px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '2px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#94a3b8' }}>RS Line Trend:</span>
+                <strong style={{ color: hoverInfo.item.rs_trend_color || '#38bdf8' }}>
+                  {hoverInfo.item.rs_trend_label} ({hoverInfo.item.rs_trend_score}/99)
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', color: '#cbd5e1' }}>
+                <span>4W/13W ROC: {hoverInfo.item.rs_roc_4w >= 0 ? '+' : ''}{hoverInfo.item.rs_roc_4w ?? 0}% / {hoverInfo.item.rs_roc_13w >= 0 ? '+' : ''}{hoverInfo.item.rs_roc_13w ?? 0}%</span>
+                <span>R² {Number(hoverInfo.item.rs_r2_13w ?? 0).toFixed(2)} · {hoverInfo.item.rs_weeks_above_10w ?? 0}w&gt;10W</span>
+              </div>
+              <div style={{ fontSize: '0.64rem', color: '#f59e0b' }}>
+                --- Amber Dashed = RS-10W MA {hoverInfo.item.rs_dtl_breakout ? '• Gold = DTL Break' : ''}
+              </div>
+            </div>
+          )}
           {hoverInfo.item.buy_point > 0 && (
             <div
               style={{

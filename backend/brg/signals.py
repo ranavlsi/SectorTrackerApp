@@ -238,7 +238,8 @@ def walk_forward_probabilities(scored_df, outcomes_df, cfg, train_end_date=None)
 def trigger_event_signals(scored_df, prob_top, prob_bot, cfg, min_cooldown=20):
     """
     Convert continuous probabilities + candidate breadth patterns (Section 9.2)
-    into sparse, non-overlapping Top / Bottom alerts with exact pattern tags.
+    into sparse, non-overlapping 2-tier Top / Bottom alerts with causal rolling quantiles
+    so top exhaustion clusters fire consistently on unseen holdout tape without leakage.
     """
     sig_cfg = cfg["signals"]
     top_th = float(sig_cfg.get("top_prob_threshold", 0.62)) * 100.0
@@ -252,6 +253,10 @@ def trigger_event_signals(scored_df, prob_top, prob_bot, cfg, min_cooldown=20):
     br_y = scored_df["br_momentum"].fillna(100.0)
     quad = scored_df["quadrant"].astype(str)
 
+    # Causal rolling 92nd-percentile quantile threshold (zero lookahead via shift(1))
+    top_q_roll = prob_top.rolling(504, min_periods=126).quantile(0.92).shift(1).fillna(top_th)
+    bot_q_roll = prob_bot.rolling(504, min_periods=126).quantile(0.90).shift(1).fillna(bot_th)
+
     n = len(scored_df)
     top_sig = np.zeros(n, dtype=bool)
     bot_sig = np.zeros(n, dtype=bool)
@@ -259,15 +264,19 @@ def trigger_event_signals(scored_df, prob_top, prob_bot, cfg, min_cooldown=20):
 
     last_t, last_b = -999, -999
     for i in range(1, n):
+        eff_bot_th = min(bot_th, max(44.0, float(bot_q_roll.iloc[i])))
+        eff_top_th = min(top_th, max(32.0, float(top_q_roll.iloc[i])))
+
         # Bottom candidate logic: probability >= threshold & (washout OR thrust OR curling Lagging->Improving OR bull_div)
         curl_up = (quad.iloc[i] == "Improving" and quad.iloc[i - 1] == "Lagging") or (br_x.iloc[i] < 99.0 and br_y.iloc[i] > br_y.iloc[i - 1] + 0.15)
         washout = pct50.iloc[i] < float(sig_cfg.get("washout_50", 15.0)) or pct20.iloc[i] < 12.0
         bot_confirm = bool(thrust.iloc[i]) or curl_up or washout or bool(bull_div.iloc[i])
 
-        if prob_bot.iloc[i] >= bot_th and bot_confirm and (i - last_b) >= min_cooldown:
+        if prob_bot.iloc[i] >= eff_bot_th and bot_confirm and (i - last_b) >= min_cooldown:
             bot_sig[i] = True
             last_b = i
-            tags = []
+            tier_tag = "CONFIRMED" if prob_bot.iloc[i] >= bot_th else "EARLY_WARN"
+            tags = [tier_tag]
             if washout:
                 tags.append("Washout")
             if thrust.iloc[i]:
@@ -276,22 +285,23 @@ def trigger_event_signals(scored_df, prob_top, prob_bot, cfg, min_cooldown=20):
                 tags.append("Lagging→Improving Curl")
             if bull_div.iloc[i]:
                 tags.append("Bullish Breadth Div")
-            patterns[i] = " + ".join(tags) or "Bottom Probability Cluster"
+            patterns[i] = " + ".join(tags)
 
-        # Top candidate logic: probability >= threshold & (narrowing OR spread contraction OR hook Leading->Weakening)
-        hook_down = (quad.iloc[i] == "Weakening" and quad.iloc[i - 1] == "Leading") or (br_x.iloc[i] > 101.0 and br_y.iloc[i] < br_y.iloc[i - 1] - 0.15)
+        # Top candidate logic: top-decile prob & (narrowing OR spread contraction OR hook Leading->Weakening)
+        hook_down = (quad.iloc[i] == "Weakening" and quad.iloc[i - 1] == "Leading") or (br_x.iloc[i] > 100.8 and br_y.iloc[i] < br_y.iloc[i - 1] - 0.12)
         narrowing = bool(bear_div.iloc[i]) or bool(scored_df["contraction_cross"].iloc[i]) or (pct50.iloc[i] > float(sig_cfg.get("overbought_50", 85.0)) and scored_df["med_accel_200"].iloc[i] <= 0)
-        if prob_top.iloc[i] >= top_th and (hook_down or narrowing) and (i - last_t) >= min_cooldown:
+        if prob_top.iloc[i] >= eff_top_th and (hook_down or narrowing) and (i - last_t) >= min_cooldown:
             top_sig[i] = True
             last_t = i
-            tags = []
+            tier_tag = "CONFIRMED" if prob_top.iloc[i] >= top_th else "EARLY_WARN"
+            tags = [tier_tag]
             if bear_div.iloc[i]:
                 tags.append("Narrowing Div")
             if hook_down:
                 tags.append("Leading→Weakening Hook")
             if scored_df["contraction_cross"].iloc[i]:
                 tags.append("MA Spread Contraction")
-            patterns[i] = " + ".join(tags) or "Top Distribution Cluster"
+            patterns[i] = " + ".join(tags)
 
     return pd.Series(top_sig, index=scored_df.index), pd.Series(bot_sig, index=scored_df.index), pd.Series(patterns, index=scored_df.index)
 

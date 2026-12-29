@@ -1,0 +1,1169 @@
+{
+  "generated_at": "2026-12-28T08:15:55.669699",
+  "timestamp_et": "Mon Dec 28, 2026 \u00b7 09:15 ET",
+  "session_phase": "PREMARKET",
+  "build_sec": 9.2,
+  "regime": {
+    "risk_score": 57.5,
+    "regime_label": "\ud83d\udfe1 NEUTRAL / ROTATIONAL",
+    "regime_short": "NEUTRAL",
+    "regime_color": "#f59e0b",
+    "drivers": [
+      {
+        "label": "Index Trend",
+        "status": "NEUTRAL",
+        "detail": "SPY & QQQ above 20D SMA (-0.53%)"
+      },
+      {
+        "label": "Volatility",
+        "status": "BULL",
+        "detail": "VIX 16.92 \u00b7 VIX/VIX3M 0.90 (CONTANGO (CALM))"
+      },
+      {
+        "label": "Credit & Rates",
+        "status": "NEUTRAL",
+        "detail": "HYG-TLT -0.21% \u00b7 10Y -0.20%"
+      },
+      {
+        "label": "Sector Rotation",
+        "status": "BEAR",
+        "detail": "Cyc vs Def -1.22% (SMH/XLK/XLY vs XLU/XLP)"
+      }
+    ]
+  },
+  "vix": {
+    "spot": 16.92,
+    "prev_close": 14.82,
+    "change_pct": 14.17,
+    "vix9d": 11.71,
+    "vix3m": 18.71,
+    "term_ratio": 0.904,
+    "term_state": "CONTANGO (CALM)",
+    "implied_spx_1d_pct": 1.07,
+    "history_20d": [
+      {
+        "date": "11/30",
+        "close": 21.96
+      },
+      {
+        "date": "12/01",
+        "close": 19.26
+      },
+      {
+        "date": "12/02",
+        "close": 18.38
+      },
+      {
+        "date": "12/03",
+        "close": 18.46
+      },
+      {
+        "date": "12/04",
+        "close": 21.67
+      },
+      {
+        "date": "12/07",
+        "close": 23.26
+      },
+      {
+        "date": "12/08",
+        "close": 21.83
+      },
+      {
+        "date": "12/09",
+        "close": 20.73
+      },
+      {
+        "date": "12/10",
+        "close": 26.23
+      },
+      {
+        "date": "12/11",
+        "close": 23.25
+      },
+      {
+        "date": "12/14",
+        "close": 24.61
+      },
+      {
+        "date": "12/15",
+        "close": 25.4
+      },
+      {
+        "date": "12/16",
+        "close": 23.77
+      },
+      {
+        "date": "12/17",
+        "close": 20.38
+      },
+      {
+        "date": "12/18",
+        "close": 17.39
+      },
+      {
+        "date": "12/21",
+        "close": 17.0
+      },
+      {
+        "date": "12/22",
+        "close": 17.35
+      },
+      {
+        "date": "12/23",
+        "close": 15.68
+      },
+      {
+        "date": "12/24",
+        "close": 14.82
+      },
+      {
+        "date": "12/28",
+        "close": 16.92
+      }
+    ]
+  },
+  "cross_assets": [
+    {
+      "symbol": "^TNX",
+      "label": "10Y Yield",
+      "kind": "rates",
+      "spot": 5.02,
+      "change_pct": -0.2,
+      "prev_close": 5.03
+    },
+    {
+      "symbol": "DX-Y.NYB",
+      "label": "DXY",
+      "kind": "fx",
+      "spot": 106.39,
+      "change_pct": 0.31,
+      "prev_close": 106.06
+    },
+    {
+      "symbol": "GC=F",
+      "label": "Gold",
+      "kind": "commodity",
+      "spot": 3608.6,
+      "change_pct": -1.04,
+      "prev_close": 3646.7
+    },
+    {
+      "symbol": "CL=F",
+      "label": "WTI Oil",
+      "kind": "commodity",
+      "spot": 80.85,
+      "change_pct": -0.1,
+      "prev_close": 80.93
+    },
+    {
+      "symbol": "BTC-USD",
+      "label": "BTC",
+      "kind": "crypto",
+      "spot": 48562.39,
+      "change_pct": -1.37,
+      "prev_close": 49236.99
+    },
+    {
+      "symbol": "HYG",
+      "label": "HY Credit",
+      "kind": "credit",
+      "spot": 76.24,
+      "change_pct": -0.17,
+      "prev_close": 76.37
+    },
+    {
+      "symbol": "TLT",
+      "label": "20Y Bond",
+      "kind": "rates",
+      "spot": 79.7,
+      "change_pct": 0.04,
+      "prev_close": 79.67
+    }
+  ],
+  "sectors": [
+    {
+      "symbol": "XLP",
+      "name": "Staples",
+      "spot": 89.33,
+      "change_pct": 0.37
+    },
+    {
+      "symbol": "XLE",
+      "name": "Energy",
+      "spot": 62.26,
+      "change_pct": 0.28
+    },
+    {
+      "symbol": "XLU",
+      "name": "Utilities",
+      "spot": 43.8,
+      "change_pct": 0.24
+    },
+    {
+      "symbol": "XLV",
+      "name": "Health Care",
+      "spot": 181.61,
+      "change_pct": 0.07
+    },
+    {
+      "symbol": "XLRE",
+      "name": "Real Estate",
+      "spot": 45.2,
+      "change_pct": 0.06
+    },
+    {
+      "symbol": "XLI",
+      "name": "Industrials",
+      "spot": 169.32,
+      "change_pct": -0.2
+    },
+    {
+      "symbol": "XLF",
+      "name": "Financials",
+      "spot": 55.95,
+      "change_pct": -0.27
+    },
+    {
+      "symbol": "XLY",
+      "name": "Cons Disc",
+      "spot": 118.55,
+      "change_pct": -0.39
+    },
+    {
+      "symbol": "XLC",
+      "name": "Comm Svcs",
+      "spot": 117.26,
+      "change_pct": -0.65
+    },
+    {
+      "symbol": "XLK",
+      "name": "Tech",
+      "spot": 166.14,
+      "change_pct": -0.85
+    },
+    {
+      "symbol": "SMH",
+      "name": "Semis",
+      "spot": 441.91,
+      "change_pct": -1.5
+    }
+  ],
+  "index_expected_moves": {
+    "SPY": {
+      "symbol": "SPY",
+      "spot": 736.98,
+      "prev_close": 740.23,
+      "change_pct": -0.44,
+      "move_1d": 6.0,
+      "move_1d_pct": 0.81,
+      "em_low_1d": 730.98,
+      "em_high_1d": 742.98,
+      "move_5d": 13.42,
+      "move_5d_pct": 1.81,
+      "em_low_5d": 723.56,
+      "em_high_5d": 750.4,
+      "atm_iv_pct": 15.6,
+      "call_wall": 750.0,
+      "put_wall": 730.0,
+      "zero_gamma": 728.29,
+      "net_gex_m": 9339.0,
+      "gamma_regime": "POSITIVE GAMMA (PIN/MEAN-REV)",
+      "source": "OPTIONS_GEX",
+      "history": [
+        {
+          "date": "11/27",
+          "close": 728.32
+        },
+        {
+          "date": "11/30",
+          "close": 732.92
+        },
+        {
+          "date": "12/01",
+          "close": 739.05
+        },
+        {
+          "date": "12/02",
+          "close": 738.86
+        },
+        {
+          "date": "12/03",
+          "close": 739.18
+        },
+        {
+          "date": "12/04",
+          "close": 728.08
+        },
+        {
+          "date": "12/07",
+          "close": 721.14
+        },
+        {
+          "date": "12/08",
+          "close": 724.36
+        },
+        {
+          "date": "12/09",
+          "close": 724.75
+        },
+        {
+          "date": "12/10",
+          "close": 703.5
+        },
+        {
+          "date": "12/11",
+          "close": 705.29
+        },
+        {
+          "date": "12/14",
+          "close": 697.43
+        },
+        {
+          "date": "12/15",
+          "close": 688.57
+        },
+        {
+          "date": "12/16",
+          "close": 696.15
+        },
+        {
+          "date": "12/17",
+          "close": 719.14
+        },
+        {
+          "date": "12/18",
+          "close": 727.39
+        },
+        {
+          "date": "12/21",
+          "close": 731.48
+        },
+        {
+          "date": "12/22",
+          "close": 728.7
+        },
+        {
+          "date": "12/23",
+          "close": 734.44
+        },
+        {
+          "date": "12/24",
+          "close": 736.98
+        }
+      ]
+    },
+    "QQQ": {
+      "symbol": "QQQ",
+      "spot": 676.72,
+      "prev_close": 680.84,
+      "change_pct": -0.61,
+      "move_1d": 7.18,
+      "move_1d_pct": 1.06,
+      "em_low_1d": 669.54,
+      "em_high_1d": 683.9,
+      "move_5d": 16.05,
+      "move_5d_pct": 2.37,
+      "em_low_5d": 660.67,
+      "em_high_5d": 692.77,
+      "atm_iv_pct": 20.3,
+      "call_wall": 680.0,
+      "put_wall": 670.0,
+      "zero_gamma": 672.71,
+      "net_gex_m": 1664.9,
+      "gamma_regime": "POSITIVE GAMMA (PIN/MEAN-REV)",
+      "source": "OPTIONS_GEX",
+      "history": [
+        {
+          "date": "11/27",
+          "close": 650.99
+        },
+        {
+          "date": "11/30",
+          "close": 658.15
+        },
+        {
+          "date": "12/01",
+          "close": 670.01
+        },
+        {
+          "date": "12/02",
+          "close": 666.26
+        },
+        {
+          "date": "12/03",
+          "close": 672.16
+        },
+        {
+          "date": "12/04",
+          "close": 654.41
+        },
+        {
+          "date": "12/07",
+          "close": 644.16
+        },
+        {
+          "date": "12/08",
+          "close": 649.73
+        },
+        {
+          "date": "12/09",
+          "close": 653.69
+        },
+        {
+          "date": "12/10",
+          "close": 632.6
+        },
+        {
+          "date": "12/11",
+          "close": 640.57
+        },
+        {
+          "date": "12/14",
+          "close": 631.8
+        },
+        {
+          "date": "12/15",
+          "close": 626.53
+        },
+        {
+          "date": "12/16",
+          "close": 638.94
+        },
+        {
+          "date": "12/17",
+          "close": 667.39
+        },
+        {
+          "date": "12/18",
+          "close": 677.9
+        },
+        {
+          "date": "12/21",
+          "close": 677.99
+        },
+        {
+          "date": "12/22",
+          "close": 669.19
+        },
+        {
+          "date": "12/23",
+          "close": 677.26
+        },
+        {
+          "date": "12/24",
+          "close": 676.72
+        }
+      ]
+    },
+    "SPX": {
+      "symbol": "SPX",
+      "spot": 7406.81,
+      "prev_close": 7378.44,
+      "change_pct": 0.38,
+      "move_1d": 47.75,
+      "move_1d_pct": 0.64,
+      "em_low_1d": 7359.06,
+      "em_high_1d": 7454.56,
+      "move_5d": 106.77,
+      "move_5d_pct": 1.43,
+      "em_low_5d": 7300.04,
+      "em_high_5d": 7513.58,
+      "atm_iv_pct": 12.3,
+      "call_wall": 7400.0,
+      "put_wall": 7350.0,
+      "zero_gamma": 7374.11,
+      "net_gex_m": 10447.9,
+      "gamma_regime": "POSITIVE GAMMA (PIN/MEAN-REV)",
+      "source": "OPTIONS_GEX",
+      "history": [
+        {
+          "date": "11/27",
+          "close": 7297.49
+        },
+        {
+          "date": "11/30",
+          "close": 7344.73
+        },
+        {
+          "date": "12/01",
+          "close": 7404.2
+        },
+        {
+          "date": "12/02",
+          "close": 7401.26
+        },
+        {
+          "date": "12/03",
+          "close": 7405.98
+        },
+        {
+          "date": "12/04",
+          "close": 7297.07
+        },
+        {
+          "date": "12/07",
+          "close": 7222.54
+        },
+        {
+          "date": "12/08",
+          "close": 7257.08
+        },
+        {
+          "date": "12/09",
+          "close": 7258.07
+        },
+        {
+          "date": "12/10",
+          "close": 7046.57
+        },
+        {
+          "date": "12/11",
+          "close": 7066.17
+        },
+        {
+          "date": "12/14",
+          "close": 6984.58
+        },
+        {
+          "date": "12/15",
+          "close": 6893.46
+        },
+        {
+          "date": "12/16",
+          "close": 6974.08
+        },
+        {
+          "date": "12/17",
+          "close": 7196.6
+        },
+        {
+          "date": "12/18",
+          "close": 7301.33
+        },
+        {
+          "date": "12/21",
+          "close": 7349.16
+        },
+        {
+          "date": "12/22",
+          "close": 7318.07
+        },
+        {
+          "date": "12/23",
+          "close": 7378.44
+        },
+        {
+          "date": "12/24",
+          "close": 7430.93
+        }
+      ]
+    }
+  },
+  "calendar": {
+    "today_events": [
+      {
+        "title": "Goods Trade Balance",
+        "country": "USD",
+        "impact": "Low",
+        "is_high_impact": false,
+        "is_fed": false,
+        "forecast": "-145.7B",
+        "previous": "-149.5B",
+        "date_label": "Mon 12/28",
+        "time_et": "08:30 ET",
+        "iso_et": "2026-12-28T08:30:00-05:00",
+        "is_today": true
+      },
+      {
+        "title": "Prelim Wholesale Inventories m/m",
+        "country": "USD",
+        "impact": "Low",
+        "is_high_impact": false,
+        "is_fed": false,
+        "forecast": "0.5%",
+        "previous": "0.9%",
+        "date_label": "Mon 12/28",
+        "time_et": "08:30 ET",
+        "iso_et": "2026-12-28T08:30:00-05:00",
+        "is_today": true
+      },
+      {
+        "title": "President Trump Speaks",
+        "country": "USD",
+        "impact": "Medium",
+        "is_high_impact": false,
+        "is_fed": false,
+        "forecast": "\u2014",
+        "previous": "\u2014",
+        "date_label": "Mon 12/28",
+        "time_et": "09:30 ET",
+        "iso_et": "2026-12-28T09:30:00-05:00",
+        "is_today": true
+      }
+    ],
+    "week_ahead_events": [
+      {
+        "title": "FOMC Meeting Minutes",
+        "country": "USD",
+        "impact": "High",
+        "is_high_impact": true,
+        "is_fed": true,
+        "forecast": "\u2014",
+        "previous": "\u2014",
+        "date_label": "Wed 12/30",
+        "time_et": "14:00 ET",
+        "iso_et": "2026-12-30T14:00:00-05:00",
+        "is_today": false
+      }
+    ],
+    "has_events_today": true,
+    "has_high_impact_today": false,
+    "has_fed_speak_today": false,
+    "event_risk_banner": "\ud83d\udcc5 3 moderate/low USD release(s) scheduled today (no High-impact shock)"
+  },
+  "fed_speak": {
+    "scheduled_fed_events": [
+      {
+        "title": "FOMC Meeting Minutes",
+        "country": "USD",
+        "impact": "High",
+        "is_high_impact": true,
+        "is_fed": true,
+        "forecast": "\u2014",
+        "previous": "\u2014",
+        "date_label": "Wed 12/30",
+        "time_et": "14:00 ET",
+        "iso_et": "2026-12-30T14:00:00-05:00",
+        "is_today": false
+      }
+    ],
+    "recent_fed_releases": [
+      {
+        "title": "Federal Reserve issues FOMC statement",
+        "link": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm",
+        "date": "Wed, 9 Dec 2026 ",
+        "category": "Monetary Policy",
+        "summary": "Federal Reserve issues FOMC statement"
+      },
+      {
+        "title": "Federal Reserve Board and Federal Open Market Committee release economic projections from the December 8-9 FOMC meeting",
+        "link": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209b.htm",
+        "date": "Wed, 9 Dec 2026 ",
+        "category": "Monetary Policy",
+        "summary": "Federal Reserve Board and Federal Open Market Committee release economic projections from the December 8-9 FOMC meeting"
+      },
+      {
+        "title": "Bowman, Opening Remarks",
+        "link": "https://www.federalreserve.gov/newsevents/speech/bowman20261218a.htm",
+        "date": "Fri, 18 Dec 2026",
+        "category": "Fed Speech",
+        "summary": "Speech At the Policy Roundtable: A Discussion with Federal and State  Financial Regulators and Industry Leaders, Little Rock, Arkansas"
+      },
+      {
+        "title": "Bowman, Cross Currents in the U.S. Economy and Outlook for Monetary Policy",
+        "link": "https://www.federalreserve.gov/newsevents/speech/bowman20261216a.htm",
+        "date": "Wed, 16 Dec 2026",
+        "category": "Fed Speech",
+        "summary": "Speech At &quot;Balancing Innovation with Ideals and Integrity: Evolution and Revolution with Lessons from Legacies&quot; Yale CEO Summit hosted by the Chief Executive Leadership Institute, Yale School of Management, New"
+      },
+      {
+        "title": "Bowman, Introductory Remarks",
+        "link": "https://www.federalreserve.gov/newsevents/speech/bowman20261215a.htm",
+        "date": "Tue, 15 Dec 2026",
+        "category": "Fed Speech",
+        "summary": "Speech At the Financial Stability Board Virtual Outreach Event on the Consultation Report for Regulatory and Supervisory Modernisation (via pre-recorded video)"
+      },
+      {
+        "title": "Cook, Continuous Improvement in Financial Stability Analysis",
+        "link": "https://www.federalreserve.gov/newsevents/speech/cook20261211a.htm",
+        "date": "Fri, 11 Dec 2026",
+        "category": "Fed Speech",
+        "summary": "Speech At the New York Association for Business Economics, New York, New York"
+      }
+    ],
+    "has_fed_today": false
+  },
+  "news": [
+    {
+      "headline": "DiaSorin Management Provides Business Update and 2027 Outlook",
+      "summary": "DiaSorin management confirmed strong Q4 2026 molecular diagnostics performance and reiterated strategic goals during recent meetings.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "HIGH",
+      "published_et": "12/10 08:02 ET"
+    },
+    {
+      "headline": "Theralase Technologies Completes Main Phase of GLP Toxicology Study for Rutherrin\u00ae",
+      "summary": "Theralase Technologies Inc. has successfully completed the main six-week repeat-dose in vivo GLP toxicology study for its intravenous Rutherrin\u00ae drug candidate.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "TLT"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "12/08 09:03 ET"
+    },
+    {
+      "headline": "Theralase Technologies Inc. Establishes C$25 Million At-the-Market Offering Program",
+      "summary": "Theralase Technologies Inc. has entered into an equity distribution agreement to sell up to C$25 million of common shares through an at-the-market (ATM) program.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "TLT"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "12/04 09:03 ET"
+    },
+    {
+      "headline": "Theralase Technologies Inc. Reports Preclinical Results for Ruvidar in Herpes Simplex Virus Type 1 Model",
+      "summary": "Theralase Technologies announced that its light-activated topical Ruvidar demonstrated efficacy in a preclinical HSV-1 model, achieving results comparable to a more frequent non-light-activated regime",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "TLT"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "HIGH",
+      "published_et": "12/02 09:03 ET"
+    },
+    {
+      "headline": "Questcorp Mining and Riverside Resources Commence Phase 2B Drilling at La Union Project",
+      "summary": "Questcorp Mining Inc. and partner Riverside Resources have initiated Phase 2B drilling at the Luis Hill area of the La Union Project in Sonora, Mexico.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "QQQ"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "12/01 09:04 ET"
+    },
+    {
+      "headline": "Theralase Technologies Reports 8.5-Year Complete Response in Bladder Cancer Study",
+      "summary": "Theralase Technologies announced that a patient in its Phase 1b bladder cancer clinical study has maintained a complete response for 8.5 years following a single light-activated Ruvidar procedure.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "TLT"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/30 09:03 ET"
+    },
+    {
+      "headline": "Theralase Technologies Inc. Releases Q3 2026 Financial Results",
+      "summary": "Theralase Technologies Inc. reported its unaudited condensed interim consolidated financial statements for the nine-month period ended September 30, 2026, highlighting its cash position and clinical d",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "TLT"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/28 09:03 ET"
+    },
+    {
+      "headline": "Intesa Sanpaolo Adjusts Diasorin Rating and Target Price",
+      "summary": "Intesa Sanpaolo has downgraded its recommendation for Diasorin from 'buy' to 'neutral' while increasing the target price to 88.5 euros.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/23 08:01 ET"
+    },
+    {
+      "headline": "AlphaValue Upgrades DiaSorin to Buy",
+      "summary": "AlphaValue/Baader Europe has upgraded its rating for DiaSorin from 'add' to 'buy' and increased the price target to 107 euros.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/20 12:01 ET"
+    },
+    {
+      "headline": "Deutsche Bank Raises Target Price on DiaSorin",
+      "summary": "Deutsche Bank has increased its target price for DiaSorin from 60 to 70 euros while maintaining a 'sell' rating.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/16 08:02 ET"
+    },
+    {
+      "headline": "Banca Akros Raises Price Target on DiaSorin",
+      "summary": "Banca Akros has increased its price target for DiaSorin from 80 to 91.5 euros, maintaining an 'accumulate' recommendation following the company's third-quarter results.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/13 08:02 ET"
+    },
+    {
+      "headline": "Intermonte Raises Price Target on DiaSorin",
+      "summary": "Intermonte has increased its price target for DiaSorin from 90 to 105 euros, reiterating an 'outperform' rating following solid third-quarter results.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/13 08:02 ET"
+    },
+    {
+      "headline": "Dialight Reports H1 Profit Recovery and Net Cash Position",
+      "summary": "Dialight plc announced a significant profit recovery for the first half of the year, with underlying EBITDA doubling to $19.0 million and the company returning to a net cash position.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/10 04:01 ET"
+    },
+    {
+      "headline": "DiaSorin Receives CE Certification for Gastrointestinal Flex Test",
+      "summary": "DiaSorin has obtained CE certification for its Gastrointestinal Flex diagnostic test, as the company prepares to report its third-quarter 2026 financial results.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/09 12:02 ET"
+    },
+    {
+      "headline": "Diagnostyka Included in PFR Ventures Investment Portfolio",
+      "summary": "Diagnostyka is identified as one of the companies that has received investment capital from funds supported by PFR Ventures.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/09 11:31 ET"
+    },
+    {
+      "headline": "Questcorp Mining and Riverside Resources Commence Phase 2B Exploration at La Union Project",
+      "summary": "Questcorp Mining Inc. and its joint venture partner, Riverside Resources Inc., have initiated the Phase 2B exploration program at the La Union Project in Sonora, Mexico, following the end of the rainy",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "QQQ"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/07 09:04 ET"
+    },
+    {
+      "headline": "Dialight plc Announces Investor Presentation for Interim Results",
+      "summary": "Dialight plc has scheduled a live investor presentation for November 13, 2026, to discuss its unaudited interim results for the six months ended September 30, 2026.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "DIA"
+      ],
+      "category": "corporate_catalysts",
+      "impact": "MEDIUM",
+      "published_et": "11/06 12:31 ET"
+    },
+    {
+      "headline": "Questcorp Mining Completes Acquisition of 100% Interest in North Island Copper Project",
+      "summary": "Questcorp Mining Inc. has finalized the acquisition of the remaining 49% interest in the North Island Copper Project in British Columbia, securing full ownership of the property.",
+      "source": "fiscal.ai",
+      "url": "",
+      "symbols": [
+        "QQQ"
+      ],
+      "category": "rates_commodities",
+      "impact": "MEDIUM",
+      "published_et": "11/03 09:04 ET"
+    }
+  ],
+  "index_trade_plans": [
+    {
+      "symbol": "SPY",
+      "spot": 736.98,
+      "move_1d": 6.0,
+      "gamma_regime": "POSITIVE GAMMA (PIN/MEAN-REV)",
+      "pin_zone": "$730.00 \u2013 $750.00 (Flip $728.29)",
+      "sizing_protocol": "STANDARD (0.75x) \u2014 Respect dealer gamma walls & expected move boundaries.",
+      "bull": {
+        "trigger": 738.3,
+        "target_1": 741.3,
+        "target_2": 750.0,
+        "stop_loss": 736.02,
+        "rr": 5.1
+      },
+      "bear": {
+        "trigger": 728.29,
+        "target_1": 725.29,
+        "target_2": 722.89,
+        "stop_loss": 730.57,
+        "rr": 2.4
+      }
+    },
+    {
+      "symbol": "QQQ",
+      "spot": 676.72,
+      "move_1d": 7.18,
+      "gamma_regime": "POSITIVE GAMMA (PIN/MEAN-REV)",
+      "pin_zone": "$670.00 \u2013 $680.00 (Flip $672.71)",
+      "sizing_protocol": "STANDARD (0.75x) \u2014 Respect dealer gamma walls & expected move boundaries.",
+      "bull": {
+        "trigger": 678.3,
+        "target_1": 681.89,
+        "target_2": 684.76,
+        "stop_loss": 675.57,
+        "rr": 2.4
+      },
+      "bear": {
+        "trigger": 672.71,
+        "target_1": 669.12,
+        "target_2": 666.25,
+        "stop_loss": 675.44,
+        "rr": 2.4
+      }
+    },
+    {
+      "symbol": "SPX",
+      "spot": 7406.81,
+      "move_1d": 47.75,
+      "gamma_regime": "POSITIVE GAMMA (PIN/MEAN-REV)",
+      "pin_zone": "$7350.00 \u2013 $7400.00 (Flip $7374.11)",
+      "sizing_protocol": "STANDARD (0.75x) \u2014 Respect dealer gamma walls & expected move boundaries.",
+      "bull": {
+        "trigger": 7417.32,
+        "target_1": 7441.19,
+        "target_2": 7460.3,
+        "stop_loss": 7399.17,
+        "rr": 2.4
+      },
+      "bear": {
+        "trigger": 7374.11,
+        "target_1": 7350.23,
+        "target_2": 7331.13,
+        "stop_loss": 7392.26,
+        "rr": 2.4
+      }
+    }
+  ],
+  "top_3_picks": [
+    {
+      "ticker": "NBIS",
+      "source_tag": "PREMARKET GAPPER",
+      "direction": "SHORT",
+      "price": 90.55,
+      "prev_close": 95.17,
+      "change_pct": -4.85,
+      "confidence": 76.8,
+      "entry_trigger": 90.19,
+      "stop_loss": 93.09,
+      "risk_pct": 3.22,
+      "target_1": 84.97,
+      "target_2": 80.91,
+      "reward_risk": 3.2,
+      "key_levels": "Prev Close $95.17",
+      "technical_context": "Gap-Down -4.85% premarket expansion",
+      "catalyst_type": "\u2b06\ufe0f Analyst Upgrade",
+      "news_headline": "Cantor Fitzgerald Downgrades Nebius to Neutral From Overweight",
+      "news_source": "fiscal.ai",
+      "published_et": "12/21 08:02 ET",
+      "catalyst": "\u2b06\ufe0f Analyst Upgrade \u2014 Cantor Fitzgerald Downgrades Nebius to Neutral From Overweight"
+    },
+    {
+      "ticker": "SMCI",
+      "source_tag": "ACTIVE TAPE LEADER",
+      "direction": "LONG",
+      "price": 26.45,
+      "prev_close": 27.68,
+      "change_pct": -4.46,
+      "confidence": 96.0,
+      "entry_trigger": 26.45,
+      "stop_loss": 25.79,
+      "risk_pct": 2.5,
+      "target_1": 27.64,
+      "target_2": 28.56,
+      "reward_risk": 3.2,
+      "key_levels": "PMH $26.45 \u00b7 ORB $26.45 \u00b7 VWAP $26.23",
+      "technical_context": "\ud83d\udc51 Bull Sweep + IFVG Flip",
+      "catalyst_type": "\ud83d\udcf0 Breaking News",
+      "news_headline": "Mizuho Adjusts Price Target on Super Micro Computer to $28 From $36",
+      "news_source": "fiscal.ai",
+      "published_et": "12/22 07:32 ET",
+      "catalyst": "\ud83d\udcf0 Breaking News \u2014 Mizuho Adjusts Price Target on Super Micro Computer to $28 From $36"
+    },
+    {
+      "ticker": "UNG",
+      "source_tag": "PREMARKET GAPPER",
+      "direction": "SHORT",
+      "price": 9.21,
+      "prev_close": 10.13,
+      "change_pct": -9.08,
+      "confidence": 82.7,
+      "entry_trigger": 9.17,
+      "stop_loss": 9.47,
+      "risk_pct": 3.27,
+      "target_1": 8.63,
+      "target_2": 8.21,
+      "reward_risk": 3.2,
+      "key_levels": "Prev Close $10.13",
+      "technical_context": "Gap-Down -9.08% premarket expansion",
+      "catalyst_type": "\u26a1 Technical / Flow Breakout",
+      "news_headline": "Momentum & options flow surge without fresh breaking headline",
+      "news_source": "Tape / Flow",
+      "published_et": "",
+      "catalyst": "\u26a1 Technical / Flow Breakout \u2014 Momentum & options flow surge without fresh breaking headline"
+    }
+  ],
+  "top_gappers": [
+    {
+      "ticker": "NBIS",
+      "source_tag": "PREMARKET GAPPER",
+      "direction": "SHORT",
+      "price": 90.55,
+      "prev_close": 95.17,
+      "change_pct": -4.85,
+      "confidence": 76.8,
+      "entry_trigger": 90.19,
+      "stop_loss": 93.09,
+      "risk_pct": 3.22,
+      "target_1": 84.97,
+      "target_2": 80.91,
+      "reward_risk": 3.2,
+      "key_levels": "Prev Close $95.17",
+      "technical_context": "Gap-Down -4.85% premarket expansion",
+      "catalyst_type": "\u2b06\ufe0f Analyst Upgrade",
+      "news_headline": "Cantor Fitzgerald Downgrades Nebius to Neutral From Overweight",
+      "news_source": "fiscal.ai",
+      "published_et": "12/21 08:02 ET",
+      "catalyst": "\u2b06\ufe0f Analyst Upgrade \u2014 Cantor Fitzgerald Downgrades Nebius to Neutral From Overweight"
+    },
+    {
+      "ticker": "SMCI",
+      "source_tag": "ACTIVE TAPE LEADER",
+      "direction": "LONG",
+      "price": 26.45,
+      "prev_close": 27.68,
+      "change_pct": -4.46,
+      "confidence": 96.0,
+      "entry_trigger": 26.45,
+      "stop_loss": 25.79,
+      "risk_pct": 2.5,
+      "target_1": 27.64,
+      "target_2": 28.56,
+      "reward_risk": 3.2,
+      "key_levels": "PMH $26.45 \u00b7 ORB $26.45 \u00b7 VWAP $26.23",
+      "technical_context": "\ud83d\udc51 Bull Sweep + IFVG Flip",
+      "catalyst_type": "\ud83d\udcf0 Breaking News",
+      "news_headline": "Mizuho Adjusts Price Target on Super Micro Computer to $28 From $36",
+      "news_source": "fiscal.ai",
+      "published_et": "12/22 07:32 ET",
+      "catalyst": "\ud83d\udcf0 Breaking News \u2014 Mizuho Adjusts Price Target on Super Micro Computer to $28 From $36"
+    },
+    {
+      "ticker": "UNG",
+      "source_tag": "PREMARKET GAPPER",
+      "direction": "SHORT",
+      "price": 9.21,
+      "prev_close": 10.13,
+      "change_pct": -9.08,
+      "confidence": 82.7,
+      "entry_trigger": 9.17,
+      "stop_loss": 9.47,
+      "risk_pct": 3.27,
+      "target_1": 8.63,
+      "target_2": 8.21,
+      "reward_risk": 3.2,
+      "key_levels": "Prev Close $10.13",
+      "technical_context": "Gap-Down -9.08% premarket expansion",
+      "catalyst_type": "\u26a1 Technical / Flow Breakout",
+      "news_headline": "Momentum & options flow surge without fresh breaking headline",
+      "news_source": "Tape / Flow",
+      "published_et": "",
+      "catalyst": "\u26a1 Technical / Flow Breakout \u2014 Momentum & options flow surge without fresh breaking headline"
+    },
+    {
+      "ticker": "MUU",
+      "source_tag": "PREMARKET GAPPER",
+      "direction": "SHORT",
+      "price": 12.35,
+      "prev_close": 13.49,
+      "change_pct": -8.45,
+      "confidence": 81.8,
+      "entry_trigger": 12.3,
+      "stop_loss": 12.7,
+      "risk_pct": 3.25,
+      "target_1": 11.58,
+      "target_2": 11.02,
+      "reward_risk": 3.2,
+      "key_levels": "Prev Close $13.49",
+      "technical_context": "Gap-Down -8.45% premarket expansion",
+      "catalyst_type": "\u26a1 Technical / Flow Breakout",
+      "news_headline": "Momentum & options flow surge without fresh breaking headline",
+      "news_source": "Tape / Flow",
+      "published_et": "",
+      "catalyst": "\u26a1 Technical / Flow Breakout \u2014 Momentum & options flow surge without fresh breaking headline"
+    },
+    {
+      "ticker": "SNXX",
+      "source_tag": "PREMARKET GAPPER",
+      "direction": "SHORT",
+      "price": 13.7,
+      "prev_close": 14.84,
+      "change_pct": -7.68,
+      "confidence": 80.8,
+      "entry_trigger": 13.65,
+      "stop_loss": 14.08,
+      "risk_pct": 3.15,
+      "target_1": 12.88,
+      "target_2": 12.27,
+      "reward_risk": 3.2,
+      "key_levels": "Prev Close $14.84",
+      "technical_context": "Gap-Down -7.68% premarket expansion",
+      "catalyst_type": "\u26a1 Technical / Flow Breakout",
+      "news_headline": "Momentum & options flow surge without fresh breaking headline",
+      "news_source": "Tape / Flow",
+      "published_et": "",
+      "catalyst": "\u26a1 Technical / Flow Breakout \u2014 Momentum & options flow surge without fresh breaking headline"
+    }
+  ],
+  "charts": [
+    {
+      "name": "index_expected_moves.png",
+      "url": "/api/premarket_brief/chart/index_expected_moves.png",
+      "caption": "SPY / QQQ / SPX 1D Expected Move Cones & Dealer GEX Walls"
+    },
+    {
+      "name": "macro_vix_regime.png",
+      "url": "/api/premarket_brief/chart/macro_vix_regime.png",
+      "caption": "VIX 20D Volatility Regime & Cross-Asset / Sector Moves"
+    }
+  ],
+  "telegram_parts": [
+    "\ud83c\udf05 <b>INSTITUTIONAL PREMARKET BRIEF</b>\n\ud83d\udd52 Mon Dec 28, 2026 \u00b7 09:15 ET \u00b7 <i>PREMARKET</i>\n\n<b>1) MARKET ENVIRONMENT: \ud83d\udfe1 NEUTRAL / ROTATIONAL</b> (Score: <b>58/100</b>)\n  \ud83d\udfe1 <b>Index Trend:</b> SPY &amp; QQQ above 20D SMA (-0.53%)\n  \ud83d\udfe2 <b>Volatility:</b> VIX 16.92 \u00b7 VIX/VIX3M 0.90 (CONTANGO (CALM))\n  \ud83d\udfe1 <b>Credit &amp; Rates:</b> HYG-TLT -0.21% \u00b7 10Y -0.20%\n  \ud83d\udd34 <b>Sector Rotation:</b> Cyc vs Def -1.22% (SMH/XLK/XLY vs XLU/XLP)\n\n<b>2) VOLATILITY &amp; CROSS-ASSET PULSE</b>\n  \u2022 <b>VIX:</b> 16.92 (+14.17%) | VIX9D 11.71 | VIX3M 18.71\n  \u2022 <b>Term Structure:</b> CONTANGO (CALM) (Ratio 0.90) \u00b7 Implied SPX 1D \u00b11.07%\n  \u2022 10Y Yield 5.02 (-0.2%) | DXY 106.39 (+0.3%) | Gold 3608.60 (-1.0%) | WTI Oil 80.85 (-0.1%)\n\n<b>3) SPY / QQQ / SPX EXPECTED MOVES &amp; DEALER GEX WALLS</b>\n  \u2022 <b>SPY</b> $736.98 (-0.44%) | 1D EM \u00b1$6.00 (\u00b10.81%) [$730.98\u2013$742.98]\n     CW $750 \u00b7 PW $730 \u00b7 ZG $728 \u00b7 IV 15.6% \u00b7 GEX +9339M\n  \u2022 <b>QQQ</b> $676.72 (-0.61%) | 1D EM \u00b1$7.18 (\u00b11.06%) [$669.54\u2013$683.90]\n     CW $680 \u00b7 PW $670 \u00b7 ZG $673 \u00b7 IV 20.3% \u00b7 GEX +1665M\n  \u2022 <b>SPX</b> $7406.81 (+0.38%) | 1D EM \u00b1$47.75 (\u00b10.64%) [$7359.06\u2013$7454.56]\n     CW $7400 \u00b7 PW $7350 \u00b7 ZG $7374 \u00b7 IV 12.3% \u00b7 GEX +10448M\n\n<b>4) SCHEDULED EVENTS TODAY &amp; FED SPEAK</b>\n  \ud83d\udcc5 3 moderate/low USD release(s) scheduled today (no High-impact shock)\n  \u2022 08:30 ET | \u26aa LOW <b>Goods Trade Balance</b> (Fcst: -145.7B / Prev: -149.5B)\n  \u2022 08:30 ET | \u26aa LOW <b>Prelim Wholesale Inventories m/m</b> (Fcst: 0.5% / Prev: 0.9%)\n  \u2022 09:30 ET | \ud83d\udfe1 MED <b>President Trump Speaks</b> (Fcst: \u2014 / Prev: \u2014)\n  \u2022 <b>Latest Fed Release:</b> Federal Reserve issues FOMC statement (Wed, 9 Dec 2026)\n\n<b>5) FUNDAMENTAL MARKET NEWS</b>\n  \ud83d\udd25 DiaSorin Management Provides Business Update and 2027 Outlook <i>(fiscal.ai)</i>\n  \u2022 Theralase Technologies Completes Main Phase of GLP Toxicology Study for Rutherrin\u00ae <i>(fiscal.ai)</i>\n  \u2022 Theralase Technologies Inc. Establishes C$25 Million At-the-Market Offering Program <i>(fiscal.ai)</i>\n  \ud83d\udd25 Theralase Technologies Inc. Reports Preclinical Results for Ruvidar in Herpes Simplex Virus Type 1 Model <i>(fiscal.ai)</i>\n  \u2022 Questcorp Mining and Riverside Resources Commence Phase 2B Drilling at La Union Project <i>(fiscal.ai)</i>",
+    "\ud83c\udfc6 <b>TOP 3 BEST PREMARKET STOCKS &amp; TRADE PLANS</b>\n<i>Sizing Protocol: STANDARD (0.75x) \u2014 Respect dealer gamma walls &amp; expected move boundaries.</i>\n\n<b>A) TOP 3 BEST PREMARKET STOCKS (CATALYSTS &amp; NEWS)</b>\n\n<b>1. NBIS</b> (-4.85% @ $90.55) \u00b7 \ud83d\udd34 SHORT \u00b7 Conf 77%\n   \ud83d\udd25 <b>Catalyst:</b> \u2b06\ufe0f Analyst Upgrade \u2014 Cantor Fitzgerald Downgrades Nebius to Neutral From Overweight <i>(fiscal.ai \u00b7 12/21 08:02 ET)</i>\n   \ud83d\udcca <b>Setup:</b> Prev Close $95.17 \u00b7 Gap-Down -4.85% premarket expansion\n   \ud83c\udfaf <b>Plan:</b> Entry $90.19 | SL $93.09 (-3.2%) | T1 $84.97 \u2192 T2 $80.91 (1:3.2)\n\n<b>2. SMCI</b> (-4.46% @ $26.45) \u00b7 \ud83d\udfe2 LONG \u00b7 Conf 96%\n   \ud83d\udd25 <b>Catalyst:</b> \ud83d\udcf0 Breaking News \u2014 Mizuho Adjusts Price Target on Super Micro Computer to $28 From $36 <i>(fiscal.ai \u00b7 12/22 07:32 ET)</i>\n   \ud83d\udcca <b>Setup:</b> PMH $26.45 \u00b7 ORB $26.45 \u00b7 VWAP $26.23 \u00b7 \ud83d\udc51 Bull Sweep + IFVG Flip\n   \ud83c\udfaf <b>Plan:</b> Entry $26.45 | SL $25.79 (-2.5%) | T1 $27.64 \u2192 T2 $28.56 (1:3.2)\n\n<b>3. UNG</b> (-9.08% @ $9.21) \u00b7 \ud83d\udd34 SHORT \u00b7 Conf 83%\n   \ud83d\udd25 <b>Catalyst:</b> \u26a1 Technical / Flow Breakout \u2014 Momentum &amp; options flow surge without fresh breaking headline <i>(Tape / Flow)</i>\n   \ud83d\udcca <b>Setup:</b> Prev Close $10.13 \u00b7 Gap-Down -9.08% premarket expansion\n   \ud83c\udfaf <b>Plan:</b> Entry $9.17 | SL $9.47 (-3.3%) | T1 $8.63 \u2192 T2 $8.21 (1:3.2)\n\n<b>B) INDEX BULL / BEAR EXECUTION PLANS</b>\n  <b>SPY</b> ($736.98 | Pin $730.00 \u2013 $750.00 (Flip $728.29))\n     \ud83d\udfe2 Bull &gt; $738.30 \u2192 T1 $741.30 / T2 $750.00 | SL $736.02 (1:5.1)\n     \ud83d\udd34 Bear &lt; $728.29 \u2192 T1 $725.29 / T2 $722.89 | SL $730.57 (1:2.4)\n  <b>QQQ</b> ($676.72 | Pin $670.00 \u2013 $680.00 (Flip $672.71))\n     \ud83d\udfe2 Bull &gt; $678.30 \u2192 T1 $681.89 / T2 $684.76 | SL $675.57 (1:2.4)\n     \ud83d\udd34 Bear &lt; $672.71 \u2192 T1 $669.12 / T2 $666.25 | SL $675.44 (1:2.4)\n  <b>SPX</b> ($7406.81 | Pin $7350.00 \u2013 $7400.00 (Flip $7374.11))\n     \ud83d\udfe2 Bull &gt; $7417.32 \u2192 T1 $7441.19 / T2 $7460.30 | SL $7399.17 (1:2.4)\n     \ud83d\udd34 Bear &lt; $7374.11 \u2192 T1 $7350.23 / T2 $7331.13 | SL $7392.26 (1:2.4)"
+  ]
+}

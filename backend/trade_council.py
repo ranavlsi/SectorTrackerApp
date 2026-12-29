@@ -60,25 +60,54 @@ class TradeCouncil:
             
         # 4. Wave 2 Contraction (Subsequent Rally & Secondary Pullback)
         post_t1 = post_high.iloc[t1_low_idx:]
-        t2_peak_idx = post_t1['High'].values.argmax()
-        t2_peak = post_t1['High'].iloc[t2_peak_idx]
-        
-        if t2_peak > base_high * 1.015:
+        t2_peak_idx = int(post_t1['High'].values.argmax())
+        t2_peak = float(post_t1['High'].iloc[t2_peak_idx])
+
+        # Strict nested high containment inside preceding T1 peak
+        if t2_peak > float(base_high):
             return False, {}
-            
+
         post_t2_peak = post_t1.iloc[t2_peak_idx:]
         if len(post_t2_peak) < 3:
             return False, {}
-            
-        t2_low = post_t2_peak['Low'].min()
+
+        t2_low_rel = int(post_t2_peak['Low'].values.argmin())
+        t2_low = float(post_t2_peak['Low'].iloc[t2_low_rel])
         t2_depth = (t2_peak - t2_low) / t2_peak
-        
-        # Rule: T2 low must be HIGHER than base low
-        if t2_low <= base_low:
+
+        # Strict preceding low containment + intra-wave containment + dollar amplitude shrinkage
+        if t2_low < float(base_low):
             return False, {}
-            
-        # Rule: Depth of T2 must contract relative to T1 (at least 20% contraction)
-        if t2_depth >= (t1_depth * 0.80):
+        if float(post_t1['Low'].iloc[:t2_peak_idx + t2_low_rel + 1].min()) < float(base_low):
+            return False, {}
+        if (t2_peak - t2_low) >= (float(base_high) - float(base_low)):
+            return False, {}
+        if t2_depth >= (t1_depth * 0.85):
+            return False, {}
+
+        final_low = t2_low
+        final_low_df = post_t2_peak.iloc[t2_low_rel:]
+
+        # Optional Wave 3 Contraction check if a rally + pullback formed after T2 low
+        post_t2_low = post_t2_peak.iloc[t2_low_rel:]
+        if len(post_t2_low) >= 4:
+            t3_peak_rel = int(post_t2_low['High'].values.argmax())
+            post_t3_peak = post_t2_low.iloc[t3_peak_rel:]
+            if t3_peak_rel >= 1 and len(post_t3_peak) >= 2:
+                t3_peak = float(post_t2_low['High'].iloc[t3_peak_rel])
+                t3_low_rel = int(post_t3_peak['Low'].values.argmin())
+                t3_low = float(post_t3_peak['Low'].iloc[t3_low_rel])
+                t3_depth = (t3_peak - t3_low) / max(1e-6, t3_peak)
+                if t3_depth >= 0.02:
+                    if t3_peak > t2_peak or t3_low < t2_low:
+                        return False, {}
+                    if (t3_peak - t3_low) >= (t2_peak - t2_low) or t3_depth >= t2_depth:
+                        return False, {}
+                    final_low = t3_low
+                    final_low_df = post_t3_peak.iloc[t3_low_rel:]
+
+        # Right-edge floor containment: no breakdown below final contraction floor
+        if not final_low_df.empty and float(final_low_df['Low'].min()) < final_low * 0.998:
             return False, {}
             
         # 5. Anti-Downward Channel: Last 5 sessions must NOT be cascading lower highs

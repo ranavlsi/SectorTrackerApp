@@ -45,7 +45,14 @@ const SqueezeSparkline = ({ item, width = 360, height = 104 }) => {
   const histTop = priceH + 7;
   const histH = height - histTop - 10;
 
-  const allVals = [...close, ...ema10, ...ema21, ...rsNorm];
+  const mb = item?.has_mini_base && item?.mini_base?.detected ? item.mini_base : null;
+  const allVals = [
+    ...close,
+    ...ema10,
+    ...ema21,
+    ...rsNorm,
+    ...(mb ? [mb.sub_low, mb.sub_high, mb.early_pivot].filter((v) => v != null) : []),
+  ];
   const minVal = Math.min(...allVals);
   const maxVal = Math.max(...allVals);
   const range = maxVal - minVal || 1;
@@ -65,6 +72,38 @@ const SqueezeSparkline = ({ item, width = 360, height = 104 }) => {
 
   return (
     <svg width="100%" viewBox={`0 0 ${width} ${height}`} style={{ display: 'block', overflow: 'visible' }}>
+      {mb && mb.start_idx_30d != null && mb.sub_high != null && mb.sub_low != null && (() => {
+        const sx = toX(Math.max(0, Math.min(close.length - 1, mb.start_idx_30d)));
+        const ex = toX(close.length - 1);
+        const yTop = toY(mb.sub_high);
+        const yBot = toY(mb.sub_low);
+        return (
+          <g>
+            <rect
+              x={sx}
+              y={yTop}
+              width={Math.max(8, ex - sx)}
+              height={Math.max(4, yBot - yTop)}
+              fill="rgba(245,158,11,0.14)"
+              stroke="#f59e0b"
+              strokeWidth="1"
+              strokeDasharray="2,2"
+              rx="2"
+            />
+            {mb.early_pivot != null && (
+              <line
+                x1={sx}
+                y1={toY(mb.early_pivot)}
+                x2={ex}
+                y2={toY(mb.early_pivot)}
+                stroke="#fbbf24"
+                strokeWidth="1.15"
+                strokeDasharray="3,2"
+              />
+            )}
+          </g>
+        );
+      })()}
       <path d={buildPath(rsNorm)} fill="none" stroke="rgba(192,132,252,0.52)" strokeWidth="1.2" strokeDasharray="3,2" />
       <path d={buildPath(ema21)} fill="none" stroke="rgba(244,114,182,0.72)" strokeWidth="1.2" />
       <path d={buildPath(ema10)} fill="none" stroke="rgba(56,189,248,0.85)" strokeWidth="1.3" />
@@ -118,7 +157,15 @@ const DeepChart60D = ({ item }) => {
   const plotW = width - padL - padR;
 
   const { close, ema10, ema21, bb_upper, bb_lower, kc_upper, kc_lower, ttm_mom, squeeze_state, dates } = ch;
-  const allPrices = [...close, ...bb_upper, ...bb_lower, ...kc_upper, ...kc_lower];
+  const mb = item?.has_mini_base && item?.mini_base?.detected ? item.mini_base : null;
+  const allPrices = [
+    ...close,
+    ...bb_upper,
+    ...bb_lower,
+    ...kc_upper,
+    ...kc_lower,
+    ...(mb ? [mb.sub_low, mb.sub_high, mb.early_pivot, mb.main_pivot].filter((v) => v != null) : []),
+  ];
   const minP = Math.min(...allPrices);
   const maxP = Math.max(...allPrices);
   const rangeP = maxP - minP || 1;
@@ -185,6 +232,45 @@ const DeepChart60D = ({ item }) => {
       <path d={linePath(ema21)} fill="none" stroke="#f472b6" strokeWidth="1.2" />
       <path d={linePath(ema10)} fill="none" stroke="#38bdf8" strokeWidth="1.3" />
       <path d={linePath(close)} fill="none" stroke={isBear ? '#fb7185' : '#34d399'} strokeWidth="2.2" />
+
+      {/* Mini-Base (2D–2W) Box & Early Cheat Marker */}
+      {mb && mb.start_idx_60d != null && mb.sub_high != null && mb.sub_low != null && (() => {
+        const sx = toX(Math.max(0, Math.min(close.length - 1, mb.start_idx_60d)));
+        const ex = toX(close.length - 1);
+        const yTop = toY(mb.sub_high);
+        const yBot = toY(mb.sub_low);
+        return (
+          <g>
+            <rect
+              x={sx}
+              y={yTop}
+              width={Math.max(10, ex - sx)}
+              height={Math.max(6, yBot - yTop)}
+              fill="rgba(245,158,11,0.14)"
+              stroke="#f59e0b"
+              strokeWidth="1.2"
+              strokeDasharray="3,2"
+              rx="3"
+            />
+            {mb.early_pivot != null && mb.early_pivot >= minP && mb.early_pivot <= maxP && (
+              <>
+                <line x1={sx} y1={toY(mb.early_pivot)} x2={width - padR} y2={toY(mb.early_pivot)} stroke="#fbbf24" strokeWidth="1.2" strokeDasharray="4,3" />
+                <text x={width - padR - 4} y={Math.max(18, Math.min(yTop, toY(mb.early_pivot)) - 4)} textAnchor="end" fontSize="8.5" fill="#fbbf24" fontWeight="800">
+                  {mb.label} · CHEAT ${mb.early_pivot.toFixed(2)}
+                </text>
+              </>
+            )}
+            {mb.main_pivot != null && mb.main_pivot >= minP && mb.main_pivot <= maxP && (
+              <>
+                <line x1={padL} y1={toY(mb.main_pivot)} x2={width - padR} y2={toY(mb.main_pivot)} stroke="#60a5fa" strokeWidth="1" strokeDasharray="6,4" />
+                <text x={padL + 4} y={Math.max(18, toY(mb.main_pivot) - 3)} fontSize="8.5" fill="#93c5fd" fontWeight="800">
+                  MAIN PIVOT ${mb.main_pivot.toFixed(2)}
+                </text>
+              </>
+            )}
+          </g>
+        );
+      })()}
 
       {/* Entry Pivot & Stop Loss Markers if inside visible range */}
       {tp.entry_pivot >= minP && tp.entry_pivot <= maxP && (
@@ -306,6 +392,7 @@ const SqueezeDetailDrawer = ({ item, onClose, onTickerClick, onOpenFundamentals 
             <span><b style={{ color: '#f97316' }}>●</b> Mid 1.25x</span>
             <span><b style={{ color: '#facc15' }}>●</b> Low 1.5x</span>
             <span><b style={{ color: '#10b981' }}>●</b> Fired</span>
+            {item?.has_mini_base && <span><b style={{ color: '#fbbf24' }}>▭</b> Mini Base (2D–2W)</span>}
           </div>
         </div>
 
@@ -338,6 +425,62 @@ const SqueezeDetailDrawer = ({ item, onClose, onTickerClick, onOpenFundamentals 
             <div><div className="sr4-tele-lbl">Target 1 (2R)</div><div className="sr4-tele-val" style={{ color: '#34d399' }}>${tp.target_1?.toFixed(2)}</div></div>
             <div><div className="sr4-tele-lbl">Target 2 (3.5R)</div><div className="sr4-tele-val" style={{ color: '#10b981' }}>${tp.target_2?.toFixed(2)}</div></div>
           </div>
+        </div>
+
+        {/* Mini-Base (2D–2W) Early Cheat Shelf Bracket */}
+        {item.has_mini_base && item.mini_base?.detected && (
+          <div
+            style={{
+              background: 'rgba(245,158,11,0.08)',
+              border: '1px solid rgba(245,158,11,0.35)',
+              borderRadius: 12,
+              padding: 14,
+              marginBottom: 16,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.76rem', fontWeight: 800, color: '#fbbf24', marginBottom: 8 }}>
+              <span>📦 MINI BASE UNDER PIVOT ({item.mini_base.label?.toUpperCase()})</span>
+              <span>Score {item.mini_base.quality_score}/100 · {item.mini_base.dist_below_main_pivot_pct}% below Main</span>
+            </div>
+            <div className="sr4-bracket-grid">
+              <div><div className="sr4-tele-lbl">Cheat Pivot</div><div className="sr4-tele-val" style={{ color: '#fbbf24' }}>${item.mini_base.early_pivot?.toFixed(2)}</div></div>
+              <div><div className="sr4-tele-lbl">Tight Stop</div><div className="sr4-tele-val" style={{ color: '#f87171' }}>${item.mini_base.tight_stop?.toFixed(2)}</div></div>
+              <div><div className="sr4-tele-lbl">Tight Risk</div><div className="sr4-tele-val" style={{ color: '#34d399' }}>{item.mini_base.tight_risk_pct}%</div></div>
+              <div><div className="sr4-tele-lbl">Base Depth</div><div className="sr4-tele-val">{item.mini_base.depth_pct}% ({item.mini_base.days}D)</div></div>
+              <div><div className="sr4-tele-lbl">Vol Dry-Up</div><div className="sr4-tele-val">{item.mini_base.vol_dryup_ratio}x</div></div>
+            </div>
+          </div>
+        )}
+
+        {/* Volume Dry-Up (VDU) & Supply Exhaustion Box */}
+        <div
+          data-testid="sr4-modal-vdu-box"
+          style={{
+            background: 'rgba(15,23,42,0.85)',
+            border: `1px solid ${(item.vdu_color || '#38bdf8')}55`,
+            borderRadius: 12,
+            padding: 14,
+            marginBottom: 16,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+            <span style={{ fontSize: '0.76rem', fontWeight: 800, color: item.vdu_color || '#38bdf8' }}>
+              💧 VOLUME DRY-UP &amp; SUPPLY EXHAUSTION ({item.vdu_label || 'VDU'})
+            </span>
+            <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+              {item.is_vol_drying ? '✓ Supply Contracting' : item.vdu_status === 'CHURNING' ? '⚠️ High Supply Churn' : '• Baseline Flow'}
+            </span>
+          </div>
+          <div className="sr4-bracket-grid">
+            <div><div className="sr4-tele-lbl">5D / 50D Vol</div><div className="sr4-tele-val" style={{ color: item.vdu_color || '#e2e8f0' }}>{item.vol_dryup_5d_ratio ?? '-'}x</div></div>
+            <div><div className="sr4-tele-lbl">3D / 50D Vol</div><div className="sr4-tele-val">{item.vol_dryup_3d_ratio ?? '-'}x</div></div>
+            <div><div className="sr4-tele-lbl">VDU Days (10D)</div><div className="sr4-tele-val">{item.vdu_days_10d ?? 0}/10</div></div>
+            <div><div className="sr4-tele-lbl">Pre-Fire 5D</div><div className="sr4-tele-val">{item.pre_fire_vdu_5d ?? '-'}x</div></div>
+            <div><div className="sr4-tele-lbl">Today RVOL</div><div className="sr4-tele-val">{item.rvol_20 ?? '-'}x</div></div>
+          </div>
+          {item.vdu_desc && (
+            <div style={{ fontSize: '0.74rem', color: '#cbd5e1', marginTop: 8 }}>{item.vdu_desc}</div>
+          )}
         </div>
 
         {/* Unusual Options Sweeps */}
@@ -424,6 +567,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
   const [directionFilter, setDirectionFilter] = useState('ALL');
   const [gradeFilter, setGradeFilter] = useState('ALL');
   const [sectorFilter, setSectorFilter] = useState('ALL');
+  const [vduFilter, setVduFilter] = useState('ALL');
   const [viewMode, setViewMode] = useState('CARDS');
   const [sortBy, setSortBy] = useState('score');
   const [searchQuery, setSearchQuery] = useState('');
@@ -447,6 +591,10 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
       list = list.filter((s) => s.options_available && (s.net_gex ?? 0) < 0);
     } else if (activeSubTab === 'BLUE_DOT') {
       list = list.filter((s) => Boolean(s.is_blue_dot));
+    } else if (activeSubTab === 'MINI_BASE') {
+      list = list.filter((s) => Boolean(s.has_mini_base));
+    } else if (activeSubTab === 'VDU') {
+      list = list.filter((s) => Boolean(s.is_vol_drying));
     }
 
     if (directionFilter !== 'ALL') {
@@ -457,6 +605,13 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
     }
     if (sectorFilter !== 'ALL') {
       list = list.filter((s) => s.sector === sectorFilter);
+    }
+    if (vduFilter === 'DRYING') {
+      list = list.filter((s) => Boolean(s.is_vol_drying));
+    } else if (vduFilter === 'STRONG_VDU') {
+      list = list.filter((s) => s.vdu_status === 'STRONG_VDU' || s.vdu_status === 'DRY_THEN_FIRE');
+    } else if (vduFilter === 'NO_CHURN') {
+      list = list.filter((s) => s.vdu_status !== 'CHURNING');
     }
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
@@ -474,9 +629,18 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
       if (sortBy === 'neg_gex') return (a.net_gex ?? 999) - (b.net_gex ?? 999);
       if (sortBy === 'hist_win') return (b.hist_win_rate_10d ?? -1) - (a.hist_win_rate_10d ?? -1);
       if (sortBy === 'rs') return (b.rs_rating || 0) - (a.rs_rating || 0);
+      if (sortBy === 'vdu') {
+        return (a.vol_dryup_5d_ratio ?? 9.99) - (b.vol_dryup_5d_ratio ?? 9.99) || (b.composite_score || 0) - (a.composite_score || 0);
+      }
+      if (sortBy === 'mini_base') {
+        const aHas = a.has_mini_base ? 1 : 0;
+        const bHas = b.has_mini_base ? 1 : 0;
+        if (bHas !== aHas) return bHas - aHas;
+        return (b.mini_base?.quality_score ?? 0) - (a.mini_base?.quality_score ?? 0) || (b.composite_score || 0) - (a.composite_score || 0);
+      }
       return (b.composite_score || 0) - (a.composite_score || 0);
     });
-  }, [allSqueezes, activeSubTab, directionFilter, gradeFilter, sectorFilter, searchQuery, sortBy]);
+  }, [allSqueezes, activeSubTab, directionFilter, gradeFilter, sectorFilter, vduFilter, searchQuery, sortBy]);
 
   const topSpot = filteredList[0] || squeezeData?.spotlight || allSqueezes[0];
 
@@ -492,12 +656,14 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
   const handleExportCsv = () => {
     const headers = [
       'Ticker', 'Direction', 'Grade', 'Score', 'Price', 'DayPct', 'MarketCapB', 'TTM_Tier', 'CoilBars',
+      'VDU_Status', 'Vol_5D_vs_50D', 'VDU_Days_10D',
       'BB_Pctl_120', 'VCP_Ratio', 'TTM_Mom_ATR', 'RS_Rating', 'Net_GEX', 'Call_Flow_Pct', 'IV_30D',
       'IV_Compress_Pct', 'Hist_Fires', 'Hist_Win10D', 'Hist_PF', 'Entry_Pivot', 'Stop_Loss', 'Target_1', 'Target_2', 'RR'
     ];
     const rows = filteredList.map((s) => [
       s.ticker, s.direction, s.setup_grade, s.composite_score, s.price, s.day_change_pct, s.market_cap_b,
-      s.ttm_tier, s.squeeze_bars, s.bb_width_pctl_120, s.vcp_ratio, s.ttm_mom_atr, s.rs_rating,
+      s.ttm_tier, s.squeeze_bars, s.vdu_status ?? '', s.vol_dryup_5d_ratio ?? '', s.vdu_days_10d ?? 0,
+      s.bb_width_pctl_120, s.vcp_ratio, s.ttm_mom_atr, s.rs_rating,
       s.net_gex ?? '', s.call_vol_pct ?? '', s.atm_iv_30d ?? '', s.iv_compression_pct ?? '',
       s.hist_fires_n ?? 0, s.hist_win_rate_10d ?? '', s.hist_profit_factor ?? '',
       s.trade_plan?.entry_pivot ?? '', s.trade_plan?.stop_loss ?? '', s.trade_plan?.target_1 ?? '',
@@ -675,6 +841,19 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
               <span className="sr4-badge" style={{ background: 'rgba(56,189,248,0.15)', color: '#7dd3fc' }}>
                 {topSpot.ttm_label}
               </span>
+              {topSpot.vdu_label && (
+                <span
+                  className="sr4-badge"
+                  title={topSpot.vdu_desc}
+                  style={{
+                    background: `${topSpot.vdu_color || '#38bdf8'}20`,
+                    color: topSpot.vdu_color || '#38bdf8',
+                    border: `1px solid ${topSpot.vdu_color || '#38bdf8'}44`,
+                  }}
+                >
+                  {topSpot.vdu_label} · 5D {topSpot.vol_dryup_5d_ratio}x
+                </span>
+              )}
             </div>
             <div className="sr4-company-name" style={{ fontSize: '0.84rem', marginBottom: 8 }}>
               {topSpot.name} · {topSpot.sector} · ${topSpot.market_cap_b}B Cap · ${(topSpot.dollar_vol_m ?? 0).toFixed(0)}M Avg $Vol ·{' '}
@@ -720,6 +899,8 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
               { id: 'HIGH_SQUEEZE', label: `🟣 High 1.0x (${summaryKpis.high_squeeze_pro_count ?? 0})` },
               { id: 'GAMMA_ACCEL', label: `⚡ Neg GEX (${summaryKpis.neg_gex_gamma_count ?? 0})` },
               { id: 'BLUE_DOT', label: `🔵 RS Blue Dot (${summaryKpis.blue_dot_squeezes ?? 0})` },
+              { id: 'MINI_BASE', label: `📦 Mini Base (2D–2W) (${summaryKpis.mini_base_count ?? 0})` },
+              { id: 'VDU', label: `💧 Vol Dry-Up (${summaryKpis.vol_drying_count ?? 0})` },
             ].map((t) => (
               <button key={t.id} className={`sr4-tab-btn ${activeSubTab === t.id ? 'active' : ''}`} onClick={() => setActiveSubTab(t.id)}>
                 {t.label}
@@ -769,13 +950,22 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
             ))}
           </select>
 
+          <select className="sr4-select" data-testid="sr4-vdu-filter" value={vduFilter} onChange={(e) => setVduFilter(e.target.value)}>
+            <option value="ALL">Vol State: All</option>
+            <option value="DRYING">💧 Vol Drying / VDU Only</option>
+            <option value="STRONG_VDU">💧 Strong VDU / Dry→Fire</option>
+            <option value="NO_CHURN">🛡️ Exclude High Churn</option>
+          </select>
+
           <select className="sr4-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
             <option value="score">Sort: Conviction Score</option>
+            <option value="vdu">Sort: Driest Volume (VDU)</option>
             <option value="squeeze_bars">Sort: Coil Duration (Days)</option>
             <option value="bb_pctl">Sort: Tightest BB Percentile</option>
             <option value="neg_gex">Sort: Most Negative Net GEX</option>
             <option value="hist_win">Sort: 5Y Historical Win%</option>
             <option value="rs">Sort: Relative Strength</option>
+            <option value="mini_base">Sort: Best Mini Base (2D–2W)</option>
           </select>
 
           <span style={{ fontSize: '0.76rem', color: '#94a3b8', fontWeight: 700, marginLeft: 'auto' }}>
@@ -796,6 +986,8 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
                   <th>Grade</th>
                   <th>Price</th>
                   <th>TTM Squeeze State</th>
+                  <th>Vol Dry-Up</th>
+                  <th>Mini Base (2D–2W)</th>
                   <th>BB Pctl</th>
                   <th>TTM Mom</th>
                   <th>Net GEX</th>
@@ -833,6 +1025,23 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
                         </span>
                       </td>
                       <td>{item.ttm_label}</td>
+                      <td data-testid="sr4-table-vdu-cell" title={item.vdu_desc || ''}>
+                        <div style={{ color: item.vdu_color || '#94a3b8', fontWeight: 800, fontSize: '0.73rem' }}>
+                          {item.vdu_label || '⚖️ Normal Vol'}
+                        </div>
+                        <div style={{ color: '#94a3b8', fontSize: '0.67rem', fontFamily: 'monospace' }}>
+                          {item.vol_dryup_5d_ratio ?? '-'}x · {item.vdu_days_10d ?? 0}/10d
+                        </div>
+                      </td>
+                      <td>
+                        {item.has_mini_base && item.mini_base?.detected ? (
+                          <span style={{ color: '#fbbf24', fontWeight: 800, fontSize: '0.73rem' }}>
+                            📦 {item.mini_base.label} · ${item.mini_base.early_pivot?.toFixed(2)}
+                          </span>
+                        ) : (
+                          <span style={{ color: '#475569' }}>-</span>
+                        )}
+                      </td>
                       <td>{item.bb_width_pctl_120}%</td>
                       <td style={{ color: item.ttm_mom_atr >= 0 ? '#34d399' : '#fb7185', fontWeight: 700 }}>
                         {item.ttm_mom_atr} ATR
@@ -898,11 +1107,30 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
                   </div>
                 </div>
 
-                {/* Tier Badge + Confluence */}
+                {/* Tier Badge + VDU + Confluence */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                   <span className="sr4-badge" style={{ background: 'rgba(168,85,247,0.16)', color: '#d8b4fe', border: '1px solid rgba(168,85,247,0.3)' }}>
                     {item.ttm_label}
                   </span>
+                  {item.vdu_label && (
+                    <span
+                      className="sr4-badge"
+                      data-testid="sr4-card-vdu-badge"
+                      title={item.vdu_desc || ''}
+                      style={{
+                        background: `${item.vdu_color || '#94a3b8'}20`,
+                        color: item.vdu_color || '#cbd5e1',
+                        border: `1px solid ${item.vdu_color || '#94a3b8'}44`,
+                      }}
+                    >
+                      {item.vdu_label} ({item.vol_dryup_5d_ratio ?? '-'}x)
+                    </span>
+                  )}
+                  {item.has_mini_base && item.mini_base?.detected && (
+                    <span className="sr4-badge" style={{ background: 'rgba(245,158,11,0.16)', color: '#fbbf24', border: '1px solid rgba(245,158,11,0.38)' }}>
+                      📦 {item.mini_base.label} ({item.mini_base.tight_risk_pct}% risk)
+                    </span>
+                  )}
                   <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
                     {item.confluence_engines?.slice(0, 3).join(' · ')}
                   </span>
@@ -919,6 +1147,9 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
                     <div className="sr4-tele-lbl">Compression</div>
                     <div className="sr4-tele-val">{item.bb_width_pctl_120}% BB Pctl</div>
                     <div style={{ fontSize: '0.67rem', color: '#94a3b8' }}>VCP {item.vcp_ratio}x · {item.squeeze_bars}D</div>
+                    <div style={{ fontSize: '0.65rem', color: item.vdu_color || '#94a3b8', fontFamily: 'monospace' }}>
+                      Vol {item.vol_dryup_5d_ratio ?? '-'}x 50D · {item.vdu_days_10d ?? 0}/10 VDU
+                    </div>
                   </div>
                   <div className="sr4-tele-cell">
                     <div className="sr4-tele-lbl">TTM Momentum</div>
@@ -972,6 +1203,24 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
                     <div><div className="sr4-tele-lbl">T1 (2R)</div><div className="sr4-tele-val" style={{ color: '#34d399' }}>${tp.target_1?.toFixed(2)}</div></div>
                     <div><div className="sr4-tele-lbl">T2 (3.5R)</div><div className="sr4-tele-val" style={{ color: '#10b981' }}>${tp.target_2?.toFixed(2)}</div></div>
                   </div>
+                  {item.has_mini_base && item.mini_base?.detected && (
+                    <div
+                      style={{
+                        marginTop: 7,
+                        paddingTop: 6,
+                        borderTop: '1px dashed rgba(245,158,11,0.35)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: '0.69rem',
+                        color: '#fbbf24',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <span>📦 Cheat: ${item.mini_base.early_pivot?.toFixed(2)} / Stop ${item.mini_base.tight_stop?.toFixed(2)}</span>
+                      <span>-{item.mini_base.dist_below_main_pivot_pct}% under Main</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Card Action Buttons */}

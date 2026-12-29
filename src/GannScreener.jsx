@@ -8,14 +8,19 @@ import {
 } from 'lucide-react';
 import './GannScreener.css';
 
-export default function GannScreener() {
+export default function GannScreener({ onInspectDeepChart, onInspectMarketProfile, onInspectFootprint }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [selectedFilter, setSelectedFilter] = useState('all');
   const [searchTicker, setSearchTicker] = useState('');
+  const [tableFilter, setTableFilter] = useState('');
+  const [visibleCount, setVisibleCount] = useState(100);
   const [selectedTf, setSelectedTf] = useState('180D'); // '90D' | '180D' | '1Y' | 'ALL'
+  const [calibration, setCalibration] = useState(null);
+  const [recalibrating, setRecalibrating] = useState(false);
+  const [feedbackMap, setFeedbackMap] = useState({}); // ticker -> 'CONFIRMED_WINNER' | 'FALSE_POSITIVE'
   
   // Layer toggles for the SVG Chart
   const [showFan, setShowFan] = useState(true);
@@ -45,6 +50,7 @@ export default function GannScreener() {
       if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load Gann data`);
       const json = await res.json();
       setData(json);
+      if (force) loadCalibration();
     } catch (err) {
       console.error("Gann Screener fetch error:", err);
       setError(err.message);
@@ -54,9 +60,63 @@ export default function GannScreener() {
     }
   };
 
+  const loadCalibration = async () => {
+    try {
+      const res = await fetch('/api/gann/calibration');
+      if (res.ok) {
+        const json = await res.json();
+        setCalibration(json);
+      }
+    } catch (e) {
+      console.error("Gann calibration fetch error:", e);
+    }
+  };
+
   useEffect(() => {
     loadSummary(false);
+    loadCalibration();
   }, []);
+
+  const handleRecalibrate = async () => {
+    setRecalibrating(true);
+    try {
+      const res = await fetch('/api/gann/calibrate', { method: 'POST' });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.calibration) setCalibration(json.calibration);
+        if (json.screener) setData(json.screener);
+      }
+    } catch (e) {
+      console.error("Gann recalibrate error:", e);
+    } finally {
+      setRecalibrating(false);
+    }
+  };
+
+  const handleGannFeedback = async (e, stock, label) => {
+    if (e) e.stopPropagation();
+    const sym = (stock.ticker || '').toUpperCase();
+    try {
+      const res = await fetch('/api/gann/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticker: sym,
+          label,
+          setup_key: stock.setup_key || stock.playbook?.setup_key || '',
+          respect_score: stock.respect_score ?? stock.square_of_9?.respect_proof?.respect_score ?? 50,
+          price_time_locked: Boolean(stock.price_time_locked ?? stock.square_of_9?.price_time_lock?.is_locked),
+          above_1x1: Boolean(stock.above_1x1 ?? stock.fan_angles?.above_1x1),
+        }),
+      });
+      if (res.ok) {
+        setFeedbackMap((prev) => ({ ...prev, [sym]: label }));
+        loadCalibration();
+      }
+    } catch (err) {
+      console.error("Gann feedback error:", err);
+    }
+  };
 
   // Inspect a specific stock in deep Gann terminal
   const openStockModal = async (ticker) => {
@@ -90,7 +150,7 @@ export default function GannScreener() {
     }
   };
 
-  // Filter stocks based on selected setup category
+  // Filter stocks based on selected setup category + instant table search
   const filteredStocks = useMemo(() => {
     if (!data || !data.stocks) return [];
     let list = data.stocks;
@@ -107,11 +167,28 @@ export default function GannScreener() {
         if (selectedFilter === 'cardinal_sq9') {
           return s.aspect_label && s.aspect_label.includes('Cardinal');
         }
+        if (selectedFilter === 'pt_lock') return Boolean(s.price_time_locked);
+        if (selectedFilter === 'high_respect') return Number(s.respect_score || 0) >= 60;
+        if (selectedFilter === 'confluence') return Number(s.confluence_count || 0) > 0;
         return (s.setup_key || '').includes(selectedFilter);
       });
     }
+    const q = tableFilter.trim().toLowerCase();
+    if (q) {
+      list = list.filter((s) =>
+        (s.ticker || '').toLowerCase().includes(q)
+        || (s.setup_name || '').toLowerCase().includes(q)
+        || (s.top_confluence_badges || []).some((b) => String(b).toLowerCase().includes(q))
+      );
+    }
     return list;
-  }, [data, selectedFilter]);
+  }, [data, selectedFilter, tableFilter]);
+
+  useEffect(() => {
+    setVisibleCount(100);
+  }, [selectedFilter, tableFilter]);
+
+  const displayedStocks = useMemo(() => filteredStocks.slice(0, visibleCount), [filteredStocks, visibleCount]);
 
   const posture = data?.posture;
 
@@ -121,13 +198,18 @@ export default function GannScreener() {
       <div className="gann-hero">
         <div className="gann-hero-top">
           <div className="gann-title-area">
-            <h1><Compass size={28} className="gann-compass-spin" /> Institutional W.D. Gann Terminal v3.0 📐</h1>
+            <h1><Compass size={28} className="gann-compass-spin" /> Institutional W.D. Gann Terminal v4.0 📐</h1>
             <div className="gann-subtitle">
-              <span>Mechanical 2-Day & 3-Day Swing Engine</span>
+              <span>{posture?.total_scanned || 0} Liquid Equities</span>
               <span>•</span>
-              <span>The Second Square (Forward Box Projection)</span>
+              <span>Pivot-Anchored Square of 9, Wheel of 24 & Sq144</span>
               <span>•</span>
-              <span>Square of 9 Concentric Matrix & Multi-Harmonic Confluence</span>
+              <span>Historical Swing Respect & Dual Solar-Cycle Lock</span>
+              {posture?.live_rth_active && (
+                <span style={{ background: 'rgba(16,185,129,0.18)', color: '#34d399', border: '1px solid rgba(16,185,129,0.45)', padding: '1px 7px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800 }}>
+                  ● LIVE RTH
+                </span>
+              )}
             </div>
           </div>
           <div className="gann-header-actions" style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
@@ -186,9 +268,66 @@ export default function GannScreener() {
               <div className="stat-chip chip-1x1">📐 Above 1x1 Master: {posture.bullish_1x1_count} / {posture.total_scanned}</div>
               <div className="stat-chip chip-squared">⏳ Price-Time Squared: {posture.squared_count}</div>
               <div className="stat-chip chip-second-square">📦 Second Square: {posture.second_square_count || 0}</div>
-              <div className="stat-chip chip-time">⚡ Time Confluence Clusters: {posture.confluence_window_count || 0}</div>
-              <div className="stat-chip chip-sq9">🌀 Square of 9 Inflections: {posture.sq9_target_count}</div>
+              <div className="stat-chip chip-time">⚡ P=T Locks: {posture.price_time_lock_count || 0}</div>
+              <div className="stat-chip chip-sq9">🎯 High Respect (≥60%): {posture.high_respect_count || 0}</div>
+              <div className="stat-chip chip-1x1">🔥 MP/Wall Confluence: {posture.confluence_magnet_count || 0}</div>
             </div>
+          </div>
+        )}
+
+        {/* Walk-Forward OOS Calibration Proof & Feedback Strip */}
+        {calibration?.oos_summary && (
+          <div
+            data-testid="gann-calibration-strip"
+            style={{
+              marginTop: '12px',
+              padding: '10px 14px',
+              borderRadius: '10px',
+              background: 'rgba(15, 23, 42, 0.78)',
+              border: '1px solid rgba(56, 189, 248, 0.28)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              fontSize: '0.76rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <strong style={{ color: '#38bdf8' }}>🧪 Walk-Forward OOS Proof ({calibration.oos_summary.tickers_tested} Stocks · {calibration.oos_summary.total_samples?.toLocaleString()} Obs):</strong>
+              <span style={{ color: '#10b981', fontWeight: 800 }}>
+                OOS 20D Win: {calibration.oos_summary.oos_win_rate_20d}%
+                <span style={{ color: '#34d399', marginLeft: '4px' }}>
+                  ({calibration.oos_summary.lift_vs_baseline_pct >= 0 ? '+' : ''}{calibration.oos_summary.lift_vs_baseline_pct}% vs Baseline)
+                </span>
+              </span>
+              <span style={{ color: '#fbbf24', fontWeight: 700 }}>
+                Sq9 Target Hit: {calibration.oos_summary.oos_target_hit_rate}%
+              </span>
+              <span style={{ color: '#cbd5e1' }}>
+                Avg 20D: <strong style={{ color: calibration.oos_summary.oos_avg_ret_20d >= 0 ? '#34d399' : '#f87171' }}>{calibration.oos_summary.oos_avg_ret_20d >= 0 ? '+' : ''}{calibration.oos_summary.oos_avg_ret_20d}%</strong> · PF {calibration.oos_summary.oos_profit_factor}x
+              </span>
+              <span style={{ color: '#c084fc', fontWeight: 700 }}>
+                Feedback Logged: {calibration.feedback_summary?.total || 0} (✓{calibration.feedback_summary?.confirmed_winners || 0} / ✗{calibration.feedback_summary?.false_positives || 0})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleRecalibrate}
+              disabled={recalibrating}
+              style={{
+                cursor: recalibrating ? 'wait' : 'pointer',
+                background: 'rgba(56, 189, 248, 0.16)',
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                color: '#7dd3fc',
+                borderRadius: '7px',
+                padding: '5px 11px',
+                fontSize: '0.73rem',
+                fontWeight: 800,
+              }}
+            >
+              {recalibrating ? '⏳ Running 500-Stock OOS Backtest...' : '🧪 Re-Calibrate (500 Stocks)'}
+            </button>
           </div>
         )}
       </div>
@@ -244,6 +383,27 @@ export default function GannScreener() {
           >
             🌀 Cardinal Cross
           </button>
+          <button
+            className={`filter-pill pill-time ${selectedFilter === 'pt_lock' ? 'active pill-time' : ''}`}
+            onClick={() => setSelectedFilter('pt_lock')}
+            title="Price Degree converged with Solar Longitude or Cycle Degree (<=6 deg)"
+          >
+            ⚡ Price-Time Lock ({posture?.price_time_lock_count || 0})
+          </button>
+          <button
+            className={`filter-pill pill-1x1 ${selectedFilter === 'high_respect' ? 'active pill-1x1' : ''}`}
+            onClick={() => setSelectedFilter('high_respect')}
+            title="Stocks where >=60% of past Gann Swings turned on Cardinal/Fixed/Trine wheel axes"
+          >
+            🎯 High Respect ≥60% ({posture?.high_respect_count || 0})
+          </button>
+          <button
+            className={`filter-pill pill-second-square ${selectedFilter === 'confluence' ? 'active pill-second-square' : ''}`}
+            onClick={() => setSelectedFilter('confluence')}
+            title="Sq9 levels overlapping Market Profile VAH/VAL/VPOC, AVWAP, or Options Call/Put Walls"
+          >
+            🔥 MP/Wall Confluence ({posture?.confluence_magnet_count || 0})
+          </button>
           <button 
             className={`filter-pill pill-conviction ${selectedFilter === 'high_conviction' ? 'active pill-conviction' : ''}`}
             onClick={() => setSelectedFilter('high_conviction')}
@@ -253,19 +413,30 @@ export default function GannScreener() {
           </button>
         </div>
 
-        {/* Direct Search Form */}
-        <form className="gann-search-form" onSubmit={handleDirectSearch}>
-          <input 
-            type="text" 
-            placeholder="Check any ticker (e.g. META, NVDA)..."
-            value={searchTicker}
-            onChange={(e) => setSearchTicker(e.target.value)}
+        {/* Instant Table Filter + Direct Ticker Search Form */}
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            placeholder="Filter table (ticker, Max Pain, VAH...)"
+            value={tableFilter}
+            onChange={(e) => setTableFilter(e.target.value)}
+            data-testid="gann-table-filter"
             className="gann-search-input"
+            style={{ width: '215px' }}
           />
-          <button type="submit" className="gann-search-btn">
-            <Zap size={14} /> Check Stock
-          </button>
-        </form>
+          <form className="gann-search-form" onSubmit={handleDirectSearch}>
+            <input 
+              type="text" 
+              placeholder="Check any ticker (e.g. META, NVDA)..."
+              value={searchTicker}
+              onChange={(e) => setSearchTicker(e.target.value)}
+              className="gann-search-input"
+            />
+            <button type="submit" className="gann-search-btn">
+              <Zap size={14} /> Check Stock
+            </button>
+          </form>
+        </div>
       </div>
 
       {/* Main Screener Table */}
@@ -290,17 +461,17 @@ export default function GannScreener() {
                 <th>Ticker & Price</th>
                 <th>Gann Setup</th>
                 <th>Active Angle</th>
-                <th>Gann Mechanical Swing</th>
-                <th>Square of 9 Aspect</th>
+                <th>Sq9 Respect & Lock</th>
+                <th>Square of 9 & Confluence</th>
                 <th>Next Time Confluence Window</th>
                 <th>Squaring Status</th>
-                <th>Conviction</th>
+                <th>Calibrated / Conv</th>
                 <th>Playbook R/R</th>
-                <th>Action</th>
+                <th>Action & Feedback</th>
               </tr>
             </thead>
             <tbody>
-              {filteredStocks.map((stock) => {
+              {displayedStocks.map((stock) => {
                 const score = stock.conviction || 50;
                 const cluster = stock.next_confluence_cluster;
 
@@ -334,13 +505,28 @@ export default function GannScreener() {
                       </div>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span className={`swing-trend-pill ${stock.gann_swing_trend === 'UP' ? 'swing-up' : 'swing-down'}`}>
-                          {stock.gann_swing_trend === 'UP' ? '↗ Swing UP' : '↘ Swing DOWN'}
-                        </span>
-                        {stock.second_square_active && (
-                          <span className="second-square-mini-chip" title="Active inside Second Square expansion">
-                            Box 2
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                          <span className={`swing-trend-pill ${stock.gann_swing_trend === 'UP' ? 'swing-up' : 'swing-down'}`}>
+                            {stock.gann_swing_trend === 'UP' ? '↗ Swing UP' : '↘ Swing DOWN'}
+                          </span>
+                          {stock.respect_score != null && (
+                            <span
+                              style={{
+                                fontSize: '0.68rem', fontWeight: 800, padding: '1px 6px', borderRadius: '4px',
+                                background: stock.respect_score >= 60 ? 'rgba(16,185,129,0.16)' : 'rgba(148,163,184,0.12)',
+                                color: stock.respect_score >= 60 ? '#34d399' : '#cbd5e1',
+                                border: `1px solid ${stock.respect_score >= 60 ? 'rgba(16,185,129,0.4)' : 'rgba(148,163,184,0.25)'}`,
+                              }}
+                              title={`Historical Gann Swing Backtest: ${stock.respect_hits}/${stock.respect_total} turns on Sq9 axes`}
+                            >
+                              Respect {stock.respect_score}%
+                            </span>
+                          )}
+                        </div>
+                        {stock.price_time_locked && (
+                          <span style={{ fontSize: '0.68rem', color: '#f472b6', fontWeight: 800 }}>
+                            ⚡ {stock.price_time_lock_label || 'P=T Harmonic Lock'}
                           </span>
                         )}
                       </div>
@@ -352,6 +538,11 @@ export default function GannScreener() {
                           ({stock.next_sq9_gain >= 0 ? `+${stock.next_sq9_gain}%` : `${stock.next_sq9_gain}%`})
                         </span>
                         <span className="sq9-degree-sub">{stock.aspect_label} ({stock.current_sq9_degree?.toFixed(0)}°)</span>
+                        {(stock.top_confluence_badges || []).length > 0 && (
+                          <span style={{ fontSize: '0.66rem', color: '#fbbf24', fontWeight: 700 }}>
+                            🔥 {stock.top_confluence_badges.slice(0, 2).join(' • ')}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td>
@@ -385,19 +576,26 @@ export default function GannScreener() {
                       )}
                     </td>
                     <td>
-                      <div className="score-meter">
-                        <div className="score-bar-bg">
-                          <div 
-                            className="score-bar-fill" 
-                            style={{ 
-                              width: `${score}%`,
-                              background: score >= 85 ? '#10b981' : score >= 65 ? '#fbbf24' : '#f43f5e'
-                            }} 
-                          />
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div className="score-meter">
+                          <div className="score-bar-bg">
+                            <div
+                              className="score-bar-fill"
+                              style={{
+                                width: `${stock.calibrated_score ?? score}%`,
+                                background: (stock.calibrated_score ?? score) >= 75 ? '#10b981' : (stock.calibrated_score ?? score) >= 60 ? '#fbbf24' : '#f43f5e'
+                              }}
+                            />
+                          </div>
+                          <span className="score-number" style={{ color: (stock.calibrated_score ?? score) >= 75 ? '#10b981' : (stock.calibrated_score ?? score) >= 60 ? '#fbbf24' : '#f43f5e' }}>
+                            {stock.calibrated_score ?? score}
+                          </span>
                         </div>
-                        <span className="score-number" style={{ color: score >= 85 ? '#10b981' : score >= 65 ? '#fbbf24' : '#f43f5e' }}>
-                          {score}/100
-                        </span>
+                        {stock.calibrated_tier && (
+                          <span style={{ fontSize: '0.62rem', color: stock.calibrated_tier === 'ELITE_GANN' ? '#34d399' : '#94a3b8', fontWeight: 700 }}>
+                            {stock.calibrated_tier.replace('_', ' ')} · Raw {score}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td>
@@ -405,22 +603,120 @@ export default function GannScreener() {
                         {stock.risk_reward ? `${stock.risk_reward} : 1` : '2.0 : 1'}
                       </span>
                     </td>
-                    <td>
-                      <button 
-                        className="inspect-action-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openStockModal(stock.ticker);
-                        }}
-                      >
-                        Inspect <ChevronRight size={14} />
-                      </button>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                        <button
+                          className="inspect-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openStockModal(stock.ticker);
+                          }}
+                        >
+                          Wheel <ChevronRight size={13} />
+                        </button>
+                        {onInspectMarketProfile && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectMarketProfile(stock.ticker)}
+                            style={{ cursor: 'pointer', padding: '3px 6px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: 700, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}
+                          >
+                            MP
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          title="Log Confirmed Winner feedback"
+                          onClick={(e) => handleGannFeedback(e, stock, 'CONFIRMED_WINNER')}
+                          style={{
+                            cursor: 'pointer', padding: '3px 6px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: 800,
+                            border: '1px solid rgba(16,185,129,0.4)',
+                            background: feedbackMap[stock.ticker] === 'CONFIRMED_WINNER' ? 'rgba(16,185,129,0.3)' : 'rgba(15,23,42,0.8)',
+                            color: '#34d399',
+                          }}
+                        >
+                          ✓
+                        </button>
+                        <button
+                          type="button"
+                          title="Log False Positive feedback"
+                          onClick={(e) => handleGannFeedback(e, stock, 'FALSE_POSITIVE')}
+                          style={{
+                            cursor: 'pointer', padding: '3px 6px', borderRadius: '5px', fontSize: '0.68rem', fontWeight: 800,
+                            border: '1px solid rgba(244,63,94,0.4)',
+                            background: feedbackMap[stock.ticker] === 'FALSE_POSITIVE' ? 'rgba(244,63,94,0.3)' : 'rgba(15,23,42,0.8)',
+                            color: '#fda4af',
+                          }}
+                        >
+                          ✗
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+        )}
+        {!loading && !error && filteredStocks.length > 0 && (
+          <div
+            data-testid="gann-pagination-bar"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              padding: '12px 16px',
+              borderTop: '1px solid rgba(148, 163, 184, 0.16)',
+              background: 'rgba(15, 23, 42, 0.72)',
+              fontSize: '0.78rem',
+              color: '#94a3b8',
+            }}
+          >
+            <span>
+              Showing <strong style={{ color: '#f8fafc' }}>{displayedStocks.length}</strong> of{' '}
+              <strong style={{ color: '#38bdf8' }}>{filteredStocks.length}</strong> stocks
+              {tableFilter.trim() ? ` matching "${tableFilter.trim()}"` : ''}
+            </span>
+            {filteredStocks.length > visibleCount && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  data-testid="gann-load-more-btn"
+                  onClick={() => setVisibleCount((c) => c + 100)}
+                  style={{
+                    cursor: 'pointer',
+                    background: 'rgba(56, 189, 248, 0.18)',
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    color: '#7dd3fc',
+                    borderRadius: '7px',
+                    padding: '5px 12px',
+                    fontSize: '0.74rem',
+                    fontWeight: 800,
+                  }}
+                >
+                  Load +100 More ({filteredStocks.length - visibleCount} remaining)
+                </button>
+                <button
+                  type="button"
+                  data-testid="gann-show-all-btn"
+                  onClick={() => setVisibleCount(filteredStocks.length)}
+                  style={{
+                    cursor: 'pointer',
+                    background: 'rgba(251, 191, 36, 0.16)',
+                    border: '1px solid rgba(251, 191, 36, 0.4)',
+                    color: '#fde68a',
+                    borderRadius: '7px',
+                    padding: '5px 12px',
+                    fontSize: '0.74rem',
+                    fontWeight: 800,
+                  }}
+                >
+                  Show All ({filteredStocks.length})
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -459,11 +755,34 @@ export default function GannScreener() {
                   )}
                 </div>
               </div>
-              <div className="modal-header-right">
+              <div className="modal-header-right" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                {onInspectDeepChart && (
+                  <button type="button" onClick={() => onInspectDeepChart(activeStock.ticker)} style={{ cursor: 'pointer', padding: '5px 9px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 800, border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>Chart</button>
+                )}
+                {onInspectMarketProfile && (
+                  <button type="button" onClick={() => onInspectMarketProfile(activeStock.ticker)} style={{ cursor: 'pointer', padding: '5px 9px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 800, border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(15,23,42,0.85)', color: '#7dd3fc' }}>MP</button>
+                )}
+                {onInspectFootprint && (
+                  <button type="button" onClick={() => onInspectFootprint(activeStock.ticker)} style={{ cursor: 'pointer', padding: '5px 9px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 800, border: '1px solid rgba(16,185,129,0.4)', background: 'rgba(15,23,42,0.85)', color: '#6ee7b7' }}>FP</button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => handleGannFeedback(e, activeStock, 'CONFIRMED_WINNER')}
+                  style={{ cursor: 'pointer', padding: '5px 9px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 800, border: '1px solid rgba(16,185,129,0.45)', background: feedbackMap[activeStock.ticker] === 'CONFIRMED_WINNER' ? 'rgba(16,185,129,0.3)' : 'rgba(15,23,42,0.85)', color: '#34d399' }}
+                >
+                  ✓ Win
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleGannFeedback(e, activeStock, 'FALSE_POSITIVE')}
+                  style={{ cursor: 'pointer', padding: '5px 9px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 800, border: '1px solid rgba(244,63,94,0.45)', background: feedbackMap[activeStock.ticker] === 'FALSE_POSITIVE' ? 'rgba(244,63,94,0.3)' : 'rgba(15,23,42,0.85)', color: '#fda4af' }}
+                >
+                  ✗ FP
+                </button>
                 {activeStock.playbook?.conviction && (
                   <div className="modal-conviction-badge">
-                    <span>Conviction:</span>
-                    <strong>{activeStock.playbook.conviction}/100</strong>
+                    <span>Cal / Conv:</span>
+                    <strong>{activeStock.calibrated?.calibrated_score ?? activeStock.playbook.conviction}/100</strong>
                   </div>
                 )}
                 <button className="modal-close-btn" onClick={() => setActiveStock(null)}>
@@ -511,6 +830,9 @@ export default function GannScreener() {
                   activeStock={activeStock}
                   selectedMatrixCell={selectedMatrixCell}
                   setSelectedMatrixCell={setSelectedMatrixCell}
+                  onInspectDeepChart={onInspectDeepChart}
+                  onInspectMarketProfile={onInspectMarketProfile}
+                  onInspectFootprint={onInspectFootprint}
                 />
               ) : (
                 /* Default Chart & Analysis View or Playbook View */
@@ -697,10 +1019,12 @@ export default function GannScreener() {
                           Rotated: {activeStock.square_of_9?.degrees_traveled}°
                         </span>
                         <span className="pillar-chip" style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc' }}>
-                          Spiral Ring: N = {activeStock.square_of_9?.ring_level}
+                          Respect: {activeStock.square_of_9?.respect_proof?.respect_score ?? 50}% ({activeStock.square_of_9?.respect_proof?.hits_count ?? 0}/{activeStock.square_of_9?.respect_proof?.total_swings ?? 0})
                         </span>
-                        <span className="pillar-chip" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#34d399' }}>
-                          Next: ${activeStock.square_of_9?.next_target_price?.toFixed(2)} (+{activeStock.square_of_9?.next_target_gain}%)
+                        <span className="pillar-chip" style={{ background: activeStock.square_of_9?.price_time_lock?.is_locked ? 'rgba(236, 72, 153, 0.22)' : 'rgba(16, 185, 129, 0.15)', color: activeStock.square_of_9?.price_time_lock?.is_locked ? '#f472b6' : '#34d399' }}>
+                          {activeStock.square_of_9?.price_time_lock?.is_locked
+                            ? `⚡ ${activeStock.square_of_9.price_time_lock.label}`
+                            : `Next: $${activeStock.square_of_9?.next_target_price?.toFixed(2)} (+${activeStock.square_of_9?.next_target_gain}%)`}
                         </span>
                       </div>
 
@@ -1181,23 +1505,71 @@ function SquareOf9WheelWidget({ degree = 0, ring = 1, sq9 = {}, currentPrice = 0
 // ---------------------------------------------------------------------------------
 // Full Interactive W.D. Gann Master Emblem Wheel & Square of 9 Studio
 // ---------------------------------------------------------------------------------
-function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMatrixCell }) {
+function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMatrixCell, onInspectDeepChart, onInspectMarketProfile, onInspectFootprint }) {
   const sq9 = activeStock?.square_of_9 || {};
   const spotPrice = Number(activeStock?.current_price || sq9?.sr_ladder?.current_price || 100);
-  const anchorPrice = Number(sq9?.anchor_price || activeStock?.anchors?.primary_anchor?.anchor_price || spotPrice);
-  const anchorDate = activeStock?.anchors?.primary_anchor?.anchor_date || '';
+  const anchorSets = sq9?.anchor_sets || {};
+  const defaultAnchorPrice = Number(sq9?.anchor_price || activeStock?.anchors?.primary_anchor?.anchor_price || spotPrice);
   const elapsedDays = Number(activeStock?.time_cycles?.elapsed_days || 0);
-  const currentDeg = Number(sq9?.current_degree || 0);
-  const ringLevel = Number(sq9?.ring_level || 1);
 
   const [studioView, setStudioView] = useState('SPLIT'); // 'SPLIT' | 'WHEEL' | 'MATRIX'
+  const [wheelMode, setWheelMode] = useState('SQ9'); // 'SQ9' | 'HEXAGON_24' | 'SQ144'
+  const [anchorKey, setAnchorKey] = useState('ANCHOR_LOW'); // 'ANCHOR_LOW' | 'ANCHOR_HIGH' | 'LAST_SWING' | 'SPOT' | 'CUSTOM'
+  const [customAnchorInput, setCustomAnchorInput] = useState(defaultAnchorPrice.toFixed(2));
+  const [scaleMode, setScaleMode] = useState('AUTO'); // 'AUTO' | '0.1' | '1' | '10' | '100'
+  const [overlayRot, setOverlayRot] = useState(0); // 0..359 rotatable physical transparent overlay
+  const [fullWheel, setFullWheel] = useState(false);
+
   const [showCardinal, setShowCardinal] = useState(true);
   const [showFixed, setShowFixed] = useState(true);
   const [showTrine, setShowTrine] = useState(true);
   const [showSquareBox, setShowSquareBox] = useState(true);
   const [showSolarRing, setShowSolarRing] = useState(true);
+  const [showSwingHits, setShowSwingHits] = useState(true);
   const [protractorDeg, setProtractorDeg] = useState(90);
   const [selectedWheelNode, setSelectedWheelNode] = useState(null);
+
+  useEffect(() => {
+    setCustomAnchorInput(defaultAnchorPrice.toFixed(2));
+    setAnchorKey('ANCHOR_LOW');
+    setOverlayRot(0);
+    setSelectedWheelNode(null);
+  }, [activeStock?.ticker, defaultAnchorPrice]);
+
+  useEffect(() => {
+    if (!fullWheel) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setFullWheel(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullWheel]);
+
+  const autoScale = Number(sq9?.price_scale || (spotPrice < 10 ? 100 : spotPrice < 40 ? 10 : spotPrice > 800 ? 0.1 : 1));
+  const pScale = scaleMode === 'AUTO' ? autoScale : Number(scaleMode);
+
+  const activeAnchorSet = anchorKey !== 'CUSTOM' ? (anchorSets[anchorKey] || anchorSets.ANCHOR_LOW || null) : null;
+  const anchorPrice = anchorKey === 'CUSTOM'
+    ? Math.max(0.5, Number(customAnchorInput) || defaultAnchorPrice)
+    : Number(activeAnchorSet?.anchor_price || defaultAnchorPrice);
+  const anchorDate = anchorKey === 'CUSTOM' ? 'Custom Pivot' : (activeAnchorSet?.anchor_date || activeStock?.anchors?.primary_anchor?.anchor_date || '');
+
+  // Client-side exact Square of 9 degree computation matching backend scale
+  const calcDegFromAnchor = (px, anch) => {
+    const trav = (Math.sqrt(Math.max(0.01, px * pScale)) - Math.sqrt(Math.max(0.01, anch * pScale))) * 180.0;
+    const orb = ((trav % 360) + 360) % 360;
+    return { trav: Number(trav.toFixed(1)), orb: Number(orb.toFixed(1)) };
+  };
+  const calcPriceFromAnchor = (anch, dTheta) => {
+    const rt = Math.sqrt(Math.max(0.01, anch * pScale)) + (dTheta / 180.0);
+    return rt <= 0.05 ? Math.max(0.01, anch * 0.25) : Math.pow(rt, 2) / pScale;
+  };
+
+  const spotDegInfo = scaleMode === 'AUTO' && activeAnchorSet
+    ? { trav: activeAnchorSet.degrees_traveled ?? sq9.degrees_traveled ?? 0, orb: activeAnchorSet.current_degree ?? sq9.current_degree ?? 0 }
+    : calcDegFromAnchor(spotPrice, anchorPrice);
+  const currentDeg = Number(spotDegInfo.orb || 0);
+  const ringLevel = Math.max(1, Math.ceil((Math.sqrt(Math.max(0.01, spotPrice * pScale)) - 1.0) / 2.0));
 
   // Solar Calendar seasonal markers around 360°
   const solarMarkers = [
@@ -1211,30 +1583,66 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
     { deg: 315, label: '315° Cross-Quarter (Feb 4)', short: 'Feb 4 (315°)' },
   ];
 
-  // Dynamic Protractor Calculator math: P(theta) = (sqrt(P) +/- theta/180)^2
-  const rootSpot = Math.sqrt(Math.max(0.1, spotPrice));
-  const rootAnchor = Math.sqrt(Math.max(0.1, anchorPrice));
-  const shift = protractorDeg / 180.0;
-  const calcUpsidePrice = Math.pow(rootSpot + shift, 2);
-  const calcDownsidePrice = Math.pow(Math.max(0.1, rootSpot - shift), 2);
-  const calcAnchorHarmonic = Math.pow(rootAnchor + shift, 2);
+  // Dynamic Protractor Calculator math: P(theta) = (sqrt(P*S) +/- theta/180)^2 / S
+  const calcUpsidePrice = calcPriceFromAnchor(spotPrice, protractorDeg);
+  const calcDownsidePrice = calcPriceFromAnchor(spotPrice, -protractorDeg);
+  const calcAnchorHarmonic = calcPriceFromAnchor(anchorPrice, protractorDeg + overlayRot);
   const calcGainPct = ((calcUpsidePrice - spotPrice) / spotPrice) * 100.0;
   const calcDropPct = ((spotPrice - calcDownsidePrice) / spotPrice) * 100.0;
 
-  // Build harmonic nodes for Outer Ring (Upside Resistance) and Inner Ring (Downside Support)
-  const upsideNodes = (sq9.upside_targets || []).map((t) => ({
-    ...t,
-    orbit: 'UPSIDE_RESISTANCE',
-  }));
-  const downsideNodes = (sq9.downside_supports || []).map((t) => ({
-    ...t,
-    orbit: 'DOWNSIDE_SUPPORT',
-  }));
+  // Build harmonic nodes for Outer Ring & Inner Ring according to Wheel Mode + Anchor + Scale
+  const upsideNodes = useMemo(() => {
+    if (wheelMode === 'HEXAGON_24') {
+      return (sq9.wheel_modes?.HEXAGON_24?.nodes || []).map((t) => ({ ...t, orbit: 'UPSIDE_RESISTANCE', type: 'HEXAGON_24', color: t.deg % 60 === 0 ? '#a855f7' : '#38bdf8' }));
+    }
+    if (wheelMode === 'SQ144') {
+      return (sq9.wheel_modes?.SQ144?.nodes || []).map((t) => ({ ...t, orbit: 'UPSIDE_RESISTANCE', type: 'SQUARE_OF_144', color: '#fbbf24' }));
+    }
+    if (scaleMode === 'AUTO' && activeAnchorSet?.upside_targets?.length) {
+      return activeAnchorSet.upside_targets.map((t) => ({ ...t, orbit: 'UPSIDE_RESISTANCE' }));
+    }
+    if (anchorKey === 'ANCHOR_LOW' && scaleMode === 'AUTO' && (sq9.upside_targets || []).length) {
+      return sq9.upside_targets.map((t) => ({ ...t, orbit: 'UPSIDE_RESISTANCE' }));
+    }
+    return [45, 60, 90, 120, 135, 180, 225, 240, 270, 315, 360].map((d) => {
+      const px = calcPriceFromAnchor(spotPrice, d);
+      return {
+        deg: d,
+        name: `${d}° Harmonic`,
+        price: Number(px.toFixed(2)),
+        gain_pct: Number((((px - spotPrice) / spotPrice) * 100).toFixed(1)),
+        type: d % 90 === 0 ? 'CARDINAL_CROSS' : d % 45 === 0 ? 'FIXED_CROSS' : 'HEXAGON_TRINE',
+        color: d % 90 === 0 ? '#10b981' : d % 45 === 0 ? '#38bdf8' : '#ec4899',
+        orbit: 'UPSIDE_RESISTANCE',
+      };
+    });
+  }, [wheelMode, scaleMode, anchorKey, activeAnchorSet, sq9, spotPrice, pScale]);
+
+  const downsideNodes = useMemo(() => {
+    if (scaleMode === 'AUTO' && activeAnchorSet?.downside_supports?.length) {
+      return activeAnchorSet.downside_supports.map((t) => ({ ...t, orbit: 'DOWNSIDE_SUPPORT' }));
+    }
+    if (anchorKey === 'ANCHOR_LOW' && scaleMode === 'AUTO' && (sq9.downside_supports || []).length) {
+      return sq9.downside_supports.map((t) => ({ ...t, orbit: 'DOWNSIDE_SUPPORT' }));
+    }
+    return [45, 90, 135, 180, 270, 360].map((d) => {
+      const px = calcPriceFromAnchor(spotPrice, -d);
+      return {
+        deg: d,
+        name: `-${d}° Support`,
+        price: Number(px.toFixed(2)),
+        drop_pct: Number((Math.abs((spotPrice - px) / spotPrice) * 100).toFixed(1)),
+        type: 'DOWNSIDE_HARMONIC',
+        color: '#f43f5e',
+        orbit: 'DOWNSIDE_SUPPORT',
+      };
+    });
+  }, [scaleMode, anchorKey, activeAnchorSet, sq9, spotPrice, pScale]);
 
   // SVG Master Wheel Dimensions
-  const W = 500;
+  const W = 520;
   const C = W / 2;
-  const R_SOLAR = 228;
+  const R_SOLAR = 232;
   const R_BEZEL = 198;
   const R_RES_ORBIT = 162;
   const R_SPOT_ORBIT = 122;
@@ -1257,49 +1665,78 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
     return `M ${C} ${C} L ${s.x.toFixed(1)} ${s.y.toFixed(1)} A ${rVal} ${rVal} 0 ${lg} 1 ${e.x.toFixed(1)} ${e.y.toFixed(1)} Z`;
   };
 
-  const timeDeg = ((elapsedDays % 360) + 360) % 360;
-  const phaseDiff = Math.abs(currentDeg - timeDeg);
-  const normPhaseDiff = phaseDiff > 180 ? 360 - phaseDiff : phaseDiff;
-  const isPriceTimeAligned = normPhaseDiff <= 15 || Math.abs(normPhaseDiff - 90) <= 10 || Math.abs(normPhaseDiff - 180) <= 10;
+  const solarDeg = Number(sq9.solar_longitude_deg ?? (((elapsedDays % 360) + 360) % 360));
+  const cycleDeg = Number(sq9.cycle_time_deg ?? (((elapsedDays % 360) + 360) % 360));
+  const ptLock = sq9.price_time_lock || {};
+  const respectProof = sq9.respect_proof || {};
+  const isPriceTimeAligned = Boolean(ptLock.is_locked);
 
   const spotPt = degToPt(currentDeg, R_SPOT_ORBIT);
-  const timePt = degToPt(timeDeg, R_SOLAR);
-  const protractorPt = degToPt(protractorDeg % 360, R_RES_ORBIT);
+  const solarPt = degToPt(solarDeg, R_SOLAR);
+  const cyclePt = degToPt(cycleDeg, R_BEZEL - 4);
+  const protractorPt = degToPt((protractorDeg + overlayRot) % 360, R_RES_ORBIT);
+  const turnDates = sq9.upcoming_turn_dates || [];
+  const histSwings = respectProof.historical_swing_nodes || [];
 
   const sr = sq9.sr_ladder || {};
 
   return (
-    <div className="sq9-matrix-full-view" style={{ gap: '16px' }}>
+    <div
+      className="sq9-matrix-full-view"
+      data-testid="gann-wheel-studio"
+      style={fullWheel ? {
+        position: 'fixed',
+        inset: '14px',
+        zIndex: 9999,
+        background: '#060a15',
+        border: '1px solid rgba(251, 191, 36, 0.45)',
+        borderRadius: '16px',
+        padding: '18px',
+        overflowY: 'auto',
+        boxShadow: '0 24px 70px rgba(0, 0, 0, 0.85)',
+        gap: '16px',
+      } : { gap: '16px' }}
+    >
       {/* Top Studio Control Header */}
       <div className="sq9-matrix-header-card" style={{ padding: '14px 18px', background: 'linear-gradient(145deg, rgba(15, 23, 42, 0.92), rgba(9, 14, 28, 0.96))' }}>
         <div className="matrix-card-left">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#f8fafc' }}>
-              🌀 W.D. Gann Master Emblem Wheel & Square of 9 Harmonic Studio
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0, fontSize: '1.08rem', color: '#f8fafc' }}>
+              🌀 W.D. Gann Master Emblem Wheel v4.0
             </h3>
             <span style={{
-              background: isPriceTimeAligned ? 'rgba(16, 185, 129, 0.18)' : 'rgba(56, 189, 248, 0.15)',
-              border: `1px solid ${isPriceTimeAligned ? '#10b981' : '#38bdf8'}`,
-              color: isPriceTimeAligned ? '#34d399' : '#38bdf8',
-              padding: '2px 10px',
-              borderRadius: '999px',
-              fontSize: '0.72rem',
-              fontWeight: 800
+              background: isPriceTimeAligned ? 'rgba(236, 72, 153, 0.2)' : 'rgba(56, 189, 248, 0.15)',
+              border: `1px solid ${isPriceTimeAligned ? '#ec4899' : '#38bdf8'}`,
+              color: isPriceTimeAligned ? '#f472b6' : '#38bdf8',
+              padding: '2px 9px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800
             }}>
-              {isPriceTimeAligned ? '⚡ PRICE-TIME HARMONIC LOCK' : `${sq9.aspect_label || 'Orbital Spiral'} (${currentDeg.toFixed(1)}°)`}
+              {isPriceTimeAligned ? `⚡ ${ptLock.label}` : `${sq9.aspect_label || 'Orbital Spiral'} (${currentDeg.toFixed(1)}°)`}
             </span>
+            {respectProof.total_swings > 0 && (
+              <span
+                data-testid="wheel-respect-badge"
+                style={{
+                  background: respectProof.respect_score >= 60 ? 'rgba(16,185,129,0.18)' : 'rgba(251,191,36,0.15)',
+                  border: `1px solid ${respectProof.respect_score >= 60 ? '#10b981' : '#fbbf24'}`,
+                  color: respectProof.respect_score >= 60 ? '#34d399' : '#fbbf24',
+                  padding: '2px 9px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800,
+                }}
+              >
+                🎯 Sq9 Respect: {respectProof.respect_score}% ({respectProof.hits_count}/{respectProof.total_swings} swings)
+              </span>
+            )}
           </div>
-          <p style={{ marginTop: '4px', fontSize: '0.8rem', color: '#94a3b8' }}>
-            Anchor Pivot: <strong style={{ color: '#fbbf24' }}>${anchorPrice.toFixed(2)}</strong> ({anchorDate || 'Cycle Origin'}) • Spot: <strong style={{ color: '#38bdf8' }}>${spotPrice.toFixed(2)}</strong> • Total Rotation: <strong style={{ color: '#e2e8f0' }}>{sq9.degrees_traveled || 0}°</strong> (Spiral Ring #{ringLevel}) • Time Elapsed: <strong style={{ color: '#f472b6' }}>{elapsedDays}d ({timeDeg.toFixed(0)}° Solar Orbit)</strong>
+          <p style={{ marginTop: '4px', fontSize: '0.78rem', color: '#94a3b8' }}>
+            Anchor: <strong style={{ color: '#fbbf24' }}>${anchorPrice.toFixed(2)}</strong> ({anchorDate || 'Pivot'}) • Spot: <strong style={{ color: '#38bdf8' }}>${spotPrice.toFixed(2)}</strong> • Scale: <strong style={{ color: '#e2e8f0' }}>{pScale}x</strong> • Solar Longitude: <strong style={{ color: '#f472b6' }}>{solarDeg}°</strong> • Cycle Orbit: <strong style={{ color: '#c084fc' }}>{cycleDeg}° ({elapsedDays}d)</strong>
           </p>
         </div>
 
-        {/* View Mode Switcher */}
+        {/* View Mode + Fullscreen Switcher */}
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           {[
-            { id: 'SPLIT', label: '⚡ Split Studio (Wheel + Matrix)' },
-            { id: 'WHEEL', label: '🌀 Full Gann Wheel' },
-            { id: 'MATRIX', label: '🔢 81-Cell Spiral Grid' },
+            { id: 'SPLIT', label: '⚡ Split Studio' },
+            { id: 'WHEEL', label: '🌀 Full Wheel' },
+            { id: 'MATRIX', label: '🔢 81-Cell Matrix' },
           ].map((m) => (
             <button
               key={m.id}
@@ -1308,16 +1745,132 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                 background: studioView === m.id ? 'rgba(251, 191, 36, 0.2)' : 'rgba(30, 41, 59, 0.7)',
                 border: studioView === m.id ? '1px solid #fbbf24' : '1px solid rgba(148, 163, 184, 0.25)',
                 color: studioView === m.id ? '#fbbf24' : '#cbd5e1',
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '0.76rem',
-                fontWeight: 800,
-                cursor: 'pointer'
+                padding: '6px 11px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer'
               }}
             >
               {m.label}
             </button>
           ))}
+          <button
+            type="button"
+            data-testid="full-wheel-btn"
+            onClick={() => setFullWheel((v) => !v)}
+            style={{
+              background: fullWheel ? 'rgba(244, 63, 94, 0.2)' : 'rgba(56, 189, 248, 0.16)',
+              border: fullWheel ? '1px solid #f43f5e' : '1px solid rgba(56, 189, 248, 0.45)',
+              color: fullWheel ? '#fda4af' : '#7dd3fc',
+              padding: '6px 11px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer'
+            }}
+          >
+            {fullWheel ? '✕ Exit Full' : '⛶ Expand Screen'}
+          </button>
+        </div>
+      </div>
+
+      {/* Phase 2 Control Bar: Wheel Geometry Mode + Anchor Switcher + Scale + Rotatable Overlay */}
+      <div style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+        gap: '10px',
+        background: 'rgba(15, 23, 42, 0.8)',
+        border: '1px solid rgba(251, 191, 36, 0.22)',
+        borderRadius: '10px',
+        padding: '10px 14px',
+      }}>
+        {/* 1. Geometry Mode Switcher */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+          <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 800 }}>WHEEL GEOMETRY MODE:</span>
+          <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+            {[
+              { id: 'SQ9', label: '🌀 Square of 9' },
+              { id: 'HEXAGON_24', label: '⬡ Hexagon / W-24' },
+              { id: 'SQ144', label: '📐 Square of 144' },
+            ].map((wm) => (
+              <button
+                key={wm.id}
+                type="button"
+                onClick={() => { setWheelMode(wm.id); setSelectedWheelNode(null); }}
+                style={{
+                  cursor: 'pointer', fontSize: '0.71rem', fontWeight: 800, padding: '4px 9px', borderRadius: '6px',
+                  background: wheelMode === wm.id ? 'rgba(168, 85, 247, 0.22)' : 'rgba(30,41,59,0.65)',
+                  border: `1px solid ${wheelMode === wm.id ? '#a855f7' : 'rgba(148,163,184,0.22)'}`,
+                  color: wheelMode === wm.id ? '#e9d5ff' : '#cbd5e1',
+                }}
+              >
+                {wm.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 2. Anchor & Price-Tier Scale Switcher */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+          <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 800 }}>PIVOT ANCHOR & SCALE ({pScale}x):</span>
+          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {[
+              { k: 'ANCHOR_LOW', lbl: 'Low' },
+              { k: 'ANCHOR_HIGH', lbl: 'High' },
+              { k: 'LAST_SWING', lbl: 'Swing' },
+              { k: 'SPOT', lbl: 'Spot' },
+              { k: 'CUSTOM', lbl: 'Custom $' },
+            ].map((a) => (
+              <button
+                key={a.k}
+                type="button"
+                onClick={() => setAnchorKey(a.k)}
+                style={{
+                  cursor: 'pointer', fontSize: '0.7rem', fontWeight: 800, padding: '4px 8px', borderRadius: '6px',
+                  background: anchorKey === a.k ? 'rgba(251,191,36,0.22)' : 'rgba(30,41,59,0.65)',
+                  border: `1px solid ${anchorKey === a.k ? '#fbbf24' : 'rgba(148,163,184,0.22)'}`,
+                  color: anchorKey === a.k ? '#fbbf24' : '#cbd5e1',
+                }}
+              >
+                {a.lbl}
+              </button>
+            ))}
+            {anchorKey === 'CUSTOM' && (
+              <input
+                type="number"
+                step="0.5"
+                value={customAnchorInput}
+                onChange={(e) => setCustomAnchorInput(e.target.value)}
+                style={{ width: '74px', padding: '3px 6px', borderRadius: '6px', border: '1px solid #fbbf24', background: '#0f172a', color: '#fbbf24', fontSize: '0.74rem', fontFamily: 'monospace' }}
+              />
+            )}
+            <select
+              value={scaleMode}
+              onChange={(e) => setScaleMode(e.target.value)}
+              style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid rgba(56,189,248,0.35)', background: '#0f172a', color: '#7dd3fc', fontSize: '0.7rem', fontWeight: 700 }}
+            >
+              <option value="AUTO">Scale: Auto ({autoScale}x)</option>
+              <option value="0.1">0.1x</option>
+              <option value="1">1x</option>
+              <option value="10">10x</option>
+              <option value="100">100x</option>
+            </select>
+          </div>
+        </div>
+
+        {/* 3. Rotatable Physical Transparent Overlay Controls */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.68rem', color: '#10b981', fontWeight: 800 }}>↻ ROTATABLE OVERLAY RING: {overlayRot}°</span>
+            <div style={{ display: 'flex', gap: '4px' }}>
+              <button type="button" onClick={() => setOverlayRot(Math.round(currentDeg) % 360)} style={{ cursor: 'pointer', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56,189,248,0.16)', border: '1px solid rgba(56,189,248,0.4)', color: '#7dd3fc', fontWeight: 700 }}>Lock Spot</button>
+              <button type="button" onClick={() => setOverlayRot(Math.round(solarDeg) % 360)} style={{ cursor: 'pointer', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(236,72,153,0.16)', border: '1px solid rgba(236,72,153,0.4)', color: '#f9a8d4', fontWeight: 700 }}>Lock Solar</button>
+              <button type="button" onClick={() => setOverlayRot(0)} style={{ cursor: 'pointer', fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(148,163,184,0.14)', border: '1px solid rgba(148,163,184,0.3)', color: '#cbd5e1', fontWeight: 700 }}>Reset 0°</button>
+            </div>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="359"
+            step="1"
+            value={overlayRot}
+            onChange={(e) => setOverlayRot(Number(e.target.value))}
+            data-testid="wheel-overlay-slider"
+            style={{ width: '100%', accentColor: '#10b981', cursor: 'pointer' }}
+          />
         </div>
       </div>
 
@@ -1334,13 +1887,14 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
         padding: '10px 14px'
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 700 }}>SACRED GEOMETRY OVERLAYS:</span>
+          <span style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 700 }}>OVERLAYS:</span>
           {[
-            { label: '➕ Cardinal Cross (0°/90°/180°/270°)', active: showCardinal, toggle: () => setShowCardinal(!showCardinal), color: '#fbbf24' },
-            { label: '✖ Fixed Cross (45°/135°/225°/315°)', active: showFixed, toggle: () => setShowFixed(!showFixed), color: '#38bdf8' },
-            { label: '✡ Grand Trine (60°/120°/240°)', active: showTrine, toggle: () => setShowTrine(!showTrine), color: '#a855f7' },
-            { label: '◇ Inscribed Square', active: showSquareBox, toggle: () => setShowSquareBox(!showSquareBox), color: '#10b981' },
-            { label: '☀️ Solar Calendar Ring', active: showSolarRing, toggle: () => setShowSolarRing(!showSolarRing), color: '#f472b6' },
+            { label: '➕ Cardinal Cross', active: showCardinal, toggle: () => setShowCardinal(!showCardinal), color: '#fbbf24' },
+            { label: '✖ Fixed Cross', active: showFixed, toggle: () => setShowFixed(!showFixed), color: '#38bdf8' },
+            { label: '✡ Grand Trine', active: showTrine, toggle: () => setShowTrine(!showTrine), color: '#a855f7' },
+            { label: '◇ Rotated Square', active: showSquareBox, toggle: () => setShowSquareBox(!showSquareBox), color: '#10b981' },
+            { label: '☀️ Solar + Turn Dates', active: showSolarRing, toggle: () => setShowSolarRing(!showSolarRing), color: '#f472b6' },
+            { label: '📊 Swing Hits', active: showSwingHits, toggle: () => setShowSwingHits(!showSwingHits), color: '#34d399' },
           ].map((btn, idx) => (
             <button
               key={idx}
@@ -1349,11 +1903,7 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                 background: btn.active ? `${btn.color}22` : 'rgba(30, 41, 59, 0.5)',
                 border: `1px solid ${btn.active ? btn.color : 'rgba(148, 163, 184, 0.2)'}`,
                 color: btn.active ? btn.color : '#64748b',
-                padding: '4px 10px',
-                borderRadius: '6px',
-                fontSize: '0.72rem',
-                fontWeight: 700,
-                cursor: 'pointer'
+                padding: '4px 10px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer'
               }}
             >
               {btn.label}
@@ -1361,7 +1911,6 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
           ))}
         </div>
 
-        {/* Quick Preset Harmonic Degree Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '0.73rem', color: '#cbd5e1', fontWeight: 700 }}>Protractor:</span>
           {[45, 60, 90, 120, 135, 180, 240, 270, 360, 540, 720].map((d) => (
@@ -1372,12 +1921,7 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                 background: protractorDeg === d ? 'rgba(56, 189, 248, 0.25)' : 'rgba(30, 41, 59, 0.65)',
                 border: protractorDeg === d ? '1px solid #38bdf8' : '1px solid rgba(148, 163, 184, 0.2)',
                 color: protractorDeg === d ? '#38bdf8' : '#94a3b8',
-                padding: '3px 7px',
-                borderRadius: '5px',
-                fontSize: '0.7rem',
-                fontFamily: 'monospace',
-                fontWeight: 700,
-                cursor: 'pointer'
+                padding: '3px 7px', borderRadius: '5px', fontSize: '0.7rem', fontFamily: 'monospace', fontWeight: 700, cursor: 'pointer'
               }}
             >
               {d}°
@@ -1393,7 +1937,7 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
         gap: '16px',
         alignItems: 'start'
       }}>
-        {/* LEFT / MAIN PANEL: INTERACTIVE 500x500 W.D. GANN MASTER EMBLEM WHEEL */}
+        {/* LEFT / MAIN PANEL: INTERACTIVE 520x520 W.D. GANN MASTER EMBLEM WHEEL */}
         {(studioView === 'SPLIT' || studioView === 'WHEEL') && (
           <div style={{
             background: 'linear-gradient(160deg, rgba(11, 17, 32, 0.96), rgba(7, 11, 22, 0.99))',
@@ -1404,18 +1948,18 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
             flexDirection: 'column',
             alignItems: 'center'
           }}>
-            <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '0.76rem' }}>
+            <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '0.74rem', flexWrap: 'wrap', gap: '6px' }}>
               <span style={{ color: '#fbbf24', fontWeight: 800 }}>
-                📐 CONCENTRIC HARMONIC RINGS: Outer = Resistance (+Δ°) • Mid = Spot Orbit • Inner = Support (−Δ°)
+                📐 {wheelMode === 'SQ9' ? 'Square of 9 Pivot Rings' : wheelMode === 'HEXAGON_24' ? 'Hexagon / Wheel of 24 (30°)' : 'Square of 144 Box Divs'} • ★ = MP/AVWAP/Wall Confluence
               </span>
-              <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}>Click any node on wheel to inspect</span>
+              <span style={{ color: '#94a3b8', fontSize: '0.71rem' }}>Click any node · ▲▼ = Historical Gann Swings</span>
             </div>
 
             <svg
               viewBox={`0 0 ${W} ${W}`}
               style={{
                 width: '100%',
-                maxWidth: studioView === 'WHEEL' ? '640px' : '500px',
+                maxWidth: studioView === 'WHEEL' ? '640px' : '520px',
                 height: 'auto',
                 overflow: 'visible'
               }}
@@ -1428,19 +1972,30 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                 </radialGradient>
               </defs>
 
-              {/* Outer Solar Calendar Ring */}
+              {/* Outer Astronomical Solar Calendar Ring & Upcoming Gann Turn Dates */}
               {showSolarRing && (
                 <g>
                   <circle cx={C} cy={C} r={R_SOLAR} fill="rgba(15, 23, 42, 0.5)" stroke="rgba(244, 114, 182, 0.35)" strokeWidth="1.2" strokeDasharray="4,3" />
                   {solarMarkers.map((sm) => {
-                    const pt = degToPt(sm.deg, R_SOLAR + 13);
+                    const pt = degToPt(sm.deg, R_SOLAR + 14);
                     const tick1 = degToPt(sm.deg, R_SOLAR - 4);
                     const tick2 = degToPt(sm.deg, R_SOLAR + 4);
                     return (
                       <g key={`solar-${sm.deg}`}>
                         <line x1={tick1.x} y1={tick1.y} x2={tick2.x} y2={tick2.y} stroke="#f472b6" strokeWidth="1.5" />
-                        <text x={pt.x} y={pt.y} fill="#f472b6" fontSize="8.5" fontWeight="700" textAnchor="middle" dominantBaseline="middle">
+                        <text x={pt.x} y={pt.y} fill="#f472b6" fontSize="8.2" fontWeight="700" textAnchor="middle" dominantBaseline="middle">
                           {sm.short}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {turnDates.map((td, ti) => {
+                    const tpt = degToPt(td.solar_deg, R_SOLAR - 9);
+                    return (
+                      <g key={`td-${ti}`}>
+                        <circle cx={tpt.x} cy={tpt.y} r="3.5" fill="#fbbf24" stroke="#0f172a" strokeWidth="1" />
+                        <text x={tpt.x} y={tpt.y - 7} fill="#fde68a" fontSize="6.5" fontWeight="800" textAnchor="middle">
+                          {td.name}:{td.short_date}
                         </text>
                       </g>
                     );
@@ -1464,10 +2019,7 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                 return (
                   <g key={`deg5-${degVal}`}>
                     <line
-                      x1={p1.x}
-                      y1={p1.y}
-                      x2={p2.x}
-                      y2={p2.y}
+                      x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y}
                       stroke={isCard ? '#fbbf24' : isFix ? '#38bdf8' : is15 ? 'rgba(203, 213, 225, 0.55)' : 'rgba(148, 163, 184, 0.22)'}
                       strokeWidth={isCard ? 2 : isFix ? 1.5 : 0.9}
                     />
@@ -1476,11 +2028,8 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                         x={degToPt(degVal, R_BEZEL - 18).x}
                         y={degToPt(degVal, R_BEZEL - 18).y}
                         fill={isCard ? '#fbbf24' : isFix ? '#38bdf8' : '#64748b'}
-                        fontSize={isCard ? '9.5' : '8'}
-                        fontWeight={isCard || isFix ? '800' : '600'}
-                        fontFamily="monospace"
-                        textAnchor="middle"
-                        dominantBaseline="middle"
+                        fontSize={isCard ? '9.5' : '8'} fontWeight={isCard || isFix ? '800' : '600'}
+                        fontFamily="monospace" textAnchor="middle" dominantBaseline="middle"
                       >
                         {degVal}°
                       </text>
@@ -1489,140 +2038,123 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
                 );
               })}
 
-              {/* Sacred Geometry 1: Grand Trine Hexagram (0°-120°-240° and 60°-180°-300°) */}
-              {showTrine && (
-                <g>
-                  <polygon
-                    points={[0, 120, 240].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
-                    fill="rgba(168, 85, 247, 0.04)"
-                    stroke="rgba(168, 85, 247, 0.45)"
-                    strokeWidth="1.3"
-                    strokeDasharray="4,3"
-                  />
-                  <polygon
-                    points={[60, 180, 300].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
-                    fill="rgba(236, 72, 153, 0.03)"
-                    stroke="rgba(236, 72, 153, 0.35)"
-                    strokeWidth="1.2"
-                    strokeDasharray="4,3"
-                  />
-                </g>
-              )}
+              {/* ROTATABLE PHYSICAL TRANSPARENT OVERLAY (Square + Triangle + Fixed/Cardinal Crosses) */}
+              <g transform={`rotate(${overlayRot} ${C} ${C})`}>
+                {showTrine && (
+                  <g>
+                    <polygon
+                      points={[0, 120, 240].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
+                      fill="rgba(168, 85, 247, 0.04)" stroke="rgba(168, 85, 247, 0.48)" strokeWidth="1.3" strokeDasharray="4,3"
+                    />
+                    <polygon
+                      points={[60, 180, 300].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
+                      fill="rgba(236, 72, 153, 0.03)" stroke="rgba(236, 72, 153, 0.35)" strokeWidth="1.2" strokeDasharray="4,3"
+                    />
+                  </g>
+                )}
+                {showSquareBox && (
+                  <g>
+                    <polygon
+                      points={[0, 90, 180, 270].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
+                      fill="rgba(16, 185, 129, 0.04)" stroke="rgba(16, 185, 129, 0.5)" strokeWidth="1.5"
+                    />
+                    <polygon
+                      points={[45, 135, 225, 315].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
+                      fill="none" stroke="rgba(56, 189, 248, 0.3)" strokeWidth="1.1" strokeDasharray="3,3"
+                    />
+                  </g>
+                )}
+                {showFixed && [45, 135, 225, 315].map((d) => {
+                  const p = degToPt(d, R_BEZEL);
+                  return <line key={`fc-${d}`} x1={C} y1={C} x2={p.x} y2={p.y} stroke="rgba(56, 189, 248, 0.4)" strokeWidth="1.2" strokeDasharray="4,3" />;
+                })}
+                {showCardinal && [0, 90, 180, 270].map((d) => {
+                  const p = degToPt(d, R_BEZEL);
+                  return <line key={`cc-${d}`} x1={C} y1={C} x2={p.x} y2={p.y} stroke="rgba(251, 191, 36, 0.65)" strokeWidth="1.8" />;
+                })}
+              </g>
 
-              {/* Sacred Geometry 2: Inscribed Gann Squares (Cardinal & Fixed 45° Rotated Square) */}
-              {showSquareBox && (
-                <g>
-                  <polygon
-                    points={[0, 90, 180, 270].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
-                    fill="rgba(16, 185, 129, 0.03)"
-                    stroke="rgba(16, 185, 129, 0.42)"
-                    strokeWidth="1.3"
-                  />
-                  <polygon
-                    points={[45, 135, 225, 315].map((d) => `${degToPt(d, R_RES_ORBIT).x.toFixed(1)},${degToPt(d, R_RES_ORBIT).y.toFixed(1)}`).join(' ')}
-                    fill="none"
-                    stroke="rgba(56, 189, 248, 0.28)"
-                    strokeWidth="1.1"
-                    strokeDasharray="3,3"
-                  />
-                </g>
-              )}
-
-              {/* Sacred Geometry 3: Fixed Cross (45° / 135° / 225° / 315°) */}
-              {showFixed && [45, 135, 225, 315].map((d) => {
-                const p = degToPt(d, R_BEZEL);
-                return <line key={`fc-${d}`} x1={C} y1={C} x2={p.x} y2={p.y} stroke="rgba(56, 189, 248, 0.38)" strokeWidth="1.2" strokeDasharray="4,3" />;
-              })}
-
-              {/* Sacred Geometry 4: Cardinal Cross (0° / 90° / 180° / 270°) */}
-              {showCardinal && [0, 90, 180, 270].map((d) => {
-                const p = degToPt(d, R_BEZEL);
-                return <line key={`cc-${d}`} x1={C} y1={C} x2={p.x} y2={p.y} stroke="rgba(251, 191, 36, 0.65)" strokeWidth="1.8" />;
-              })}
-
-              {/* Swept Orbital Progress Sector from 0° to Current Degree */}
+              {/* Swept Orbital Progress Sector */}
               <path d={buildSweep(currentDeg, R_SPOT_ORBIT)} fill="rgba(56, 189, 248, 0.14)" />
 
-              {/* Protractor Custom Angle Ray */}
-              <line
-                x1={C}
-                y1={C}
-                x2={protractorPt.x}
-                y2={protractorPt.y}
-                stroke="#fbbf24"
-                strokeWidth="1.5"
-                strokeDasharray="3,3"
-              />
+              {/* Protractor Ray */}
+              <line x1={C} y1={C} x2={protractorPt.x} y2={protractorPt.y} stroke="#fbbf24" strokeWidth="1.5" strokeDasharray="3,3" />
               <circle cx={protractorPt.x} cy={protractorPt.y} r="5" fill="#fbbf24" stroke="#0f172a" strokeWidth="1.5" />
 
-              {/* OUTER ORBIT NODES: Upside Harmonic Resistance Targets (+45° to +360°) */}
-              {upsideNodes.map((node) => {
-                const pt = degToPt(node.deg % 360, R_RES_ORBIT);
-                const isSel = selectedWheelNode && selectedWheelNode.deg === node.deg && selectedWheelNode.orbit === node.orbit;
+              {/* Historical Gann Swing Dots on Spot Orbit (Visual Proof of Respect) */}
+              {showSwingHits && histSwings.map((sw, si) => {
+                const sPt = degToPt(sw.orbit_deg, R_SPOT_ORBIT + (sw.type === 'HIGH' ? 8 : -8));
                 return (
-                  <g
-                    key={`up-${node.deg}`}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => setSelectedWheelNode(node)}
-                  >
+                  <g key={`hsw-${si}`}>
                     <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={isSel ? 17 : 14}
-                      fill="rgba(15, 23, 42, 0.94)"
-                      stroke={node.has_confluence ? '#fbbf24' : node.color || '#10b981'}
-                      strokeWidth={isSel ? 2.4 : 1.5}
+                      cx={sPt.x} cy={sPt.y} r={sw.is_hit ? 4.2 : 3}
+                      fill={sw.type === 'HIGH' ? '#f43f5e' : '#10b981'}
+                      stroke={sw.is_hit ? '#fbbf24' : '#0f172a'}
+                      strokeWidth={sw.is_hit ? 1.4 : 0.8}
+                      opacity={sw.is_hit ? 0.95 : 0.55}
                     />
-                    <text x={pt.x} y={pt.y - 3} fill="#f8fafc" fontSize="7.5" fontWeight="800" fontFamily="monospace" textAnchor="middle">
-                      ${Number(node.price).toFixed(0)}
+                  </g>
+                );
+              })}
+
+              {/* OUTER ORBIT NODES: Upside Harmonic Resistance Targets */}
+              {upsideNodes.map((node, ni) => {
+                const pt = degToPt(node.deg % 360, R_RES_ORBIT);
+                const isSel = selectedWheelNode && selectedWheelNode.deg === node.deg && selectedWheelNode.orbit === node.orbit && selectedWheelNode.price === node.price;
+                return (
+                  <g key={`up-${node.deg}-${ni}`} style={{ cursor: 'pointer' }} onClick={() => setSelectedWheelNode(node)}>
+                    {node.has_confluence && (
+                      <circle cx={pt.x} cy={pt.y} r={isSel ? 20 : 17} fill="none" stroke="rgba(251, 191, 36, 0.7)" strokeWidth="1.3" strokeDasharray="2,2" />
+                    )}
+                    <circle
+                      cx={pt.x} cy={pt.y} r={isSel ? 16 : 13.5}
+                      fill="rgba(15, 23, 42, 0.95)"
+                      stroke={node.has_confluence ? '#fbbf24' : node.color || '#10b981'}
+                      strokeWidth={isSel ? 2.5 : 1.5}
+                    />
+                    <text x={pt.x} y={pt.y - 3} fill="#f8fafc" fontSize="7.4" fontWeight="800" fontFamily="monospace" textAnchor="middle">
+                      ${Number(node.price).toFixed(spotPrice < 20 ? 1 : 0)}
                     </text>
-                    <text x={pt.x} y={pt.y + 6} fill={node.color || '#10b981'} fontSize="6.5" fontWeight="700" textAnchor="middle">
+                    <text x={pt.x} y={pt.y + 6} fill={node.color || '#10b981'} fontSize="6.3" fontWeight="700" textAnchor="middle">
                       +{node.deg}°{node.has_confluence ? '★' : ''}
                     </text>
                   </g>
                 );
               })}
 
-              {/* INNER ORBIT NODES: Downside Harmonic Supports (-45° to -270°) */}
-              {downsideNodes.filter((n) => [45, 90, 135, 180, 270, 360].includes(n.deg)).map((node) => {
+              {/* INNER ORBIT NODES: Downside Harmonic Supports */}
+              {downsideNodes.slice(0, 6).map((node, ni) => {
                 const pt = degToPt(node.deg % 360, R_SUP_ORBIT);
-                const isSel = selectedWheelNode && selectedWheelNode.deg === node.deg && selectedWheelNode.orbit === node.orbit;
+                const isSel = selectedWheelNode && selectedWheelNode.deg === node.deg && selectedWheelNode.orbit === node.orbit && selectedWheelNode.price === node.price;
                 return (
-                  <g
-                    key={`dn-${node.deg}`}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => setSelectedWheelNode(node)}
-                  >
+                  <g key={`dn-${node.deg}-${ni}`} style={{ cursor: 'pointer' }} onClick={() => setSelectedWheelNode(node)}>
                     <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={isSel ? 15 : 12.5}
-                      fill="rgba(15, 23, 42, 0.94)"
-                      stroke="#f43f5e"
-                      strokeWidth={isSel ? 2.2 : 1.2}
+                      cx={pt.x} cy={pt.y} r={isSel ? 15 : 12.5}
+                      fill="rgba(15, 23, 42, 0.94)" stroke={node.has_confluence ? '#fbbf24' : '#f43f5e'} strokeWidth={isSel ? 2.2 : 1.2}
                     />
                     <text x={pt.x} y={pt.y - 2} fill="#fda4af" fontSize="7" fontWeight="800" fontFamily="monospace" textAnchor="middle">
-                      ${Number(node.price).toFixed(0)}
+                      ${Number(node.price).toFixed(spotPrice < 20 ? 1 : 0)}
                     </text>
                     <text x={pt.x} y={pt.y + 6} fill="#f43f5e" fontSize="6" fontWeight="700" textAnchor="middle">
-                      -{node.deg}°
+                      -{node.deg}°{node.has_confluence ? '★' : ''}
                     </text>
                   </g>
                 );
               })}
 
-              {/* Solar Time Vector on Outer Ring */}
+              {/* Astronomical Solar Pointer (Outer Solar Ring) & Cycle Elapsed Pointer (Bezel) */}
               {showSolarRing && (
                 <g>
-                  <line x1={C} y1={C} x2={timePt.x} y2={timePt.y} stroke="rgba(236, 72, 153, 0.55)" strokeWidth="1.5" strokeDasharray="2,3" />
-                  <circle cx={timePt.x} cy={timePt.y} r="7" fill="#ec4899" stroke="#f8fafc" strokeWidth="1.5" />
-                  <text x={timePt.x} y={timePt.y - 11} fill="#f472b6" fontSize="8" fontWeight="800" textAnchor="middle">
-                    TIME ({timeDeg.toFixed(0)}°)
+                  <line x1={C} y1={C} x2={solarPt.x} y2={solarPt.y} stroke="rgba(236, 72, 153, 0.55)" strokeWidth="1.5" strokeDasharray="2,3" />
+                  <circle cx={solarPt.x} cy={solarPt.y} r="7" fill="#ec4899" stroke="#f8fafc" strokeWidth="1.5" />
+                  <text x={solarPt.x} y={solarPt.y - 11} fill="#f472b6" fontSize="7.8" fontWeight="800" textAnchor="middle">
+                    SOLAR ({solarDeg.toFixed(0)}°)
                   </text>
+                  <circle cx={cyclePt.x} cy={cyclePt.y} r="5.5" fill="#a855f7" stroke="#f8fafc" strokeWidth="1.2" />
                 </g>
               )}
 
-              {/* Live Current Spot Price Vector & Glowing Beacon */}
+              {/* Live Current Spot Price Vector & Beacon */}
               <line x1={C} y1={C} x2={spotPt.x} y2={spotPt.y} stroke="#38bdf8" strokeWidth="3" />
               <circle cx={spotPt.x} cy={spotPt.y} r="13" fill="rgba(56, 189, 248, 0.25)" />
               <circle cx={spotPt.x} cy={spotPt.y} r="7" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
@@ -1633,44 +2165,69 @@ function GannMasterWheelStudio({ activeStock, selectedMatrixCell, setSelectedMat
 
               {/* Center Hub Emblem */}
               <circle cx={C} cy={C} r={R_CORE} fill="rgba(9, 14, 28, 0.98)" stroke="#fbbf24" strokeWidth="2" />
-              <text x={C} y={C - 11} fill="#fbbf24" fontSize="8" fontWeight="800" textAnchor="middle">
-                ANCHOR 0°
+              <text x={C} y={C - 11} fill="#fbbf24" fontSize="7.5" fontWeight="800" textAnchor="middle">
+                {anchorKey === 'SPOT' ? 'SPOT' : 'PIVOT'} 0°
               </text>
               <text x={C} y={C + 2} fill="#f8fafc" fontSize="11" fontWeight="900" fontFamily="monospace" textAnchor="middle">
                 ${anchorPrice.toFixed(1)}
               </text>
-              <text x={C} y={C + 14} fill="#38bdf8" fontSize="8" fontWeight="700" fontFamily="monospace" textAnchor="middle">
+              <text x={C} y={C + 14} fill="#38bdf8" fontSize="7.8" fontWeight="700" fontFamily="monospace" textAnchor="middle">
                 {currentDeg.toFixed(1)}° • R#{ringLevel}
               </text>
             </svg>
 
-            {/* Selected Wheel Node Inspector Banner */}
+            {/* Selected Wheel Node Inspector Banner + Confluence Badges + Deep-Links */}
             {selectedWheelNode && (
-              <div style={{
-                width: '100%',
-                marginTop: '10px',
-                background: 'rgba(30, 41, 59, 0.78)',
-                border: `1px solid ${selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? '#10b981' : '#f43f5e'}`,
-                borderRadius: '10px',
-                padding: '10px 14px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '8px',
-                fontSize: '0.78rem'
-              }}>
-                <div>
-                  <strong style={{ color: '#f8fafc' }}>
-                    {selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? '🟢 Upside Resistance Node' : '🔻 Downside Support Node'}: {selectedWheelNode.name}
-                  </strong>
-                  <span style={{ marginLeft: '8px', color: '#94a3b8' }}>({selectedWheelNode.type})</span>
+              <div
+                data-testid="wheel-node-inspector"
+                style={{
+                  width: '100%',
+                  marginTop: '10px',
+                  background: 'rgba(30, 41, 59, 0.85)',
+                  border: `1px solid ${selectedWheelNode.has_confluence ? '#fbbf24' : selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? '#10b981' : '#f43f5e'}`,
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  fontSize: '0.78rem'
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div>
+                    <strong style={{ color: '#f8fafc' }}>
+                      {selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? '🟢 Resistance Node' : '🔻 Support Node'}: {selectedWheelNode.name}
+                    </strong>
+                    <span style={{ marginLeft: '8px', color: '#94a3b8' }}>({selectedWheelNode.type})</span>
+                  </div>
+                  {(selectedWheelNode.confluence_badges || []).length > 0 && (
+                    <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                      {selectedWheelNode.confluence_badges.map((cb, ci) => (
+                        <span key={ci} style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(251,191,36,0.18)', color: '#fde68a', border: '1px solid rgba(251,191,36,0.45)', fontWeight: 700 }}>
+                          🔥 {cb}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div style={{ fontFamily: 'monospace', fontWeight: 800, color: '#fbbf24', fontSize: '0.9rem' }}>
-                  ${Number(selectedWheelNode.price).toFixed(2)}{' '}
-                  <span style={{ color: selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? '#10b981' : '#f43f5e', fontSize: '0.78rem' }}>
-                    ({selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? `+${selectedWheelNode.gain_pct}%` : `-${selectedWheelNode.drop_pct}%`})
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ fontFamily: 'monospace', fontWeight: 800, color: '#fbbf24', fontSize: '0.92rem' }}>
+                    ${Number(selectedWheelNode.price).toFixed(2)}{' '}
+                    <span style={{ color: selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? '#10b981' : '#f43f5e', fontSize: '0.78rem' }}>
+                      ({selectedWheelNode.orbit === 'UPSIDE_RESISTANCE' ? `+${selectedWheelNode.gain_pct}%` : `-${selectedWheelNode.drop_pct}%`})
+                    </span>
+                  </div>
+                  {onInspectMarketProfile && (
+                    <button type="button" onClick={() => onInspectMarketProfile(activeStock.ticker)} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: '5px', fontSize: '0.7rem', fontWeight: 800, border: '1px solid rgba(56,189,248,0.45)', background: 'rgba(15,23,42,0.9)', color: '#7dd3fc' }}>MP</button>
+                  )}
+                  {onInspectFootprint && (
+                    <button type="button" onClick={() => onInspectFootprint(activeStock.ticker)} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: '5px', fontSize: '0.7rem', fontWeight: 800, border: '1px solid rgba(16,185,129,0.45)', background: 'rgba(15,23,42,0.9)', color: '#6ee7b7' }}>FP</button>
+                  )}
+                  {onInspectDeepChart && (
+                    <button type="button" onClick={() => onInspectDeepChart(activeStock.ticker)} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: '5px', fontSize: '0.7rem', fontWeight: 800, border: '1px solid rgba(251,191,36,0.45)', background: 'rgba(15,23,42,0.9)', color: '#fde68a' }}>Chart</button>
+                  )}
                 </div>
               </div>
             )}
@@ -2707,6 +3264,13 @@ function GannInfoGuideModal({ onClose }) {
                   <h4 style={{ color: '#f59e0b', margin: '0 0 0.3rem 0' }}>3. Square of 9 Confluence Reversal 🎯</h4>
                   <p style={{ fontSize: '0.85rem', margin: 0 }}>
                     Occurs when price touches a major Sq9 Cardinal Cross level (e.g. 180° or 360°) at the exact same time a Gann Time Cycle (e.g. 90 days) expires. High probability trend change!
+                  </p>
+                </div>
+
+                <div style={{ background: 'rgba(168, 85, 247, 0.1)', borderLeft: '4px solid #a855f7', padding: '0.8rem 1rem', borderRadius: '0 8px 8px 0' }}>
+                  <h4 style={{ color: '#c084fc', margin: '0 0 0.3rem 0' }}>4. Wheel v4.0: Pivot-Anchored Respect, Dual Solar Lock & 500-Stock OOS Calibration 🧪</h4>
+                  <p style={{ fontSize: '0.85rem', margin: 0 }}>
+                    Switch anchors between Major Low, Major High, Last Swing, Live Spot, or Custom Price; rotate the physical geometric ring overlay to test 90°/120° turns; inspect Historical Swing Respect (%); and verify MP/AVWAP/Wall confluence across 500 walk-forward backtested equities.
                   </p>
                 </div>
               </div>

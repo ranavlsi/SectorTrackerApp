@@ -182,8 +182,225 @@ def fetch_dynamic_holdings():
             
     return dynamic_map, list(all_stocks)
 
+def _load_holdings_cached(force_refresh=False):
+    """Returns 24h cached ETF holdings map + flat symbol list, falling back to yfinance/FALLBACK_HOLDINGS."""
+    cache_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, "sector_holdings_cache.json")
+    if not force_refresh and os.path.exists(cache_path):
+        try:
+            import time as _time
+            if (_time.time() - os.path.getmtime(cache_path)) < 86400:
+                with open(cache_path, "r") as f:
+                    cached = json.load(f)
+                if isinstance(cached, dict) and len(cached) >= len(ETFS) - 2:
+                    all_s = sorted({s for lst in cached.values() for s in lst if s})
+                    return cached, all_s
+        except Exception:
+            pass
+    dmap, all_s = fetch_dynamic_holdings()
+    try:
+        with open(cache_path, "w") as f:
+            json.dump(dmap, f)
+    except Exception:
+        pass
+    return dmap, all_s
+
+
+def _load_intraday_live_latest(tickers):
+    """Reads latest RTH Close & Timestamp per ticker from intraday_live.parquet in 1 DuckDB query."""
+    live_pq = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "intraday_live.parquet")
+    if not os.path.exists(live_pq) or not tickers:
+        return {}, None
+    clean = sorted({str(t).upper().strip() for t in tickers if t})
+    try:
+        import duckdb
+        con = duckdb.connect()
+        placeholders = ",".join(["?"] * len(clean))
+        rows = con.execute(f"""
+            WITH latest_sess AS (SELECT SUBSTR(MAX(Timestamp), 1, 10) AS sdate FROM '{live_pq}'),
+            ranked AS (
+                SELECT Ticker, Open, High, Low, Close, Volume, Timestamp,
+                       ROW_NUMBER() OVER (PARTITION BY Ticker ORDER BY Timestamp DESC) AS rn
+                FROM '{live_pq}'
+                WHERE SUBSTR(Timestamp, 1, 10) = (SELECT sdate FROM latest_sess)
+                  AND Ticker IN ({placeholders})
+            )
+            SELECT Ticker, Close, High, Low, Open, Volume, Timestamp
+            FROM ranked WHERE rn = 1
+        """, clean).fetchall()
+        con.close()
+        out = {}
+        latest_ts = None
+        for tk, cl, hi, lo, op, vol, ts in rows:
+            if tk and cl is not None and float(cl) > 0:
+                dt_norm = pd.to_datetime(str(ts)[:10])
+                out[str(tk).upper()] = {
+                    "date": dt_norm,
+                    "open": float(op or cl),
+                    "high": float(hi or cl),
+                    "low": float(lo or cl),
+                    "close": float(cl),
+                    "volume": float(vol or 0),
+                    "timestamp": str(ts),
+                }
+                if latest_ts is None or str(ts) > latest_ts:
+                    latest_ts = str(ts)
+        return out, latest_ts
+    except Exception:
+        return {}, None
+
+
+def _overlay_live_on_ohlcv(df_hist, live_rec):
+    if df_hist is None or df_hist.empty or not live_rec:
+        return df_hist, False
+    dt_live = live_rec["date"]
+    last_dt = pd.to_datetime(df_hist.index[-1]).normalize()
+    if dt_live < last_dt:
+        return df_hist, False
+    out = df_hist.copy()
+    row_vals = {
+        "Open": live_rec["open"],
+        "High": live_rec["high"],
+        "Low": live_rec["low"],
+        "Close": live_rec["close"],
+        "Volume": live_rec["volume"],
+    }
+    if dt_live == last_dt:
+        for col, val in row_vals.items():
+            if col in out.columns:
+                out.iloc[-1, out.columns.get_loc(col)] = val
+    else:
+        new_row = pd.DataFrame([row_vals], index=[dt_live])
+        out = pd.concat([out, new_row])
+    return out, True
+
+
+def _load_breadth_sync_map():
+    """Loads latest internal-breadth coordinates & divergences from public/rrg_sma_data.json."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(base_dir, "public", "rrg_sma_data.json")
+    out = {}
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path, "r") as f:
+            raw = json.load(f)
+        variants = raw.get("variants") or {}
+        for vkey in ("daily__sectors__relative__ew", "daily__themes__relative__ew", "daily__all_rrg__relative__ew"):
+            ranked = (variants.get(vkey) or {}).get("ranked") or []
+            for r in ranked:
+                etf = str(r.get("etf") or "").upper().strip()
+                if not etf:
+                    continue
+                if etf not in out:
+                    out[etf] = {
+                        "breadth_quad": r.get("quadrant"),
+                        "breadth_x": r.get("x"),
+                        "breadth_y": r.get("y"),
+                        "pct_50": r.get("pct_50"),
+                        "pct_200": r.get("pct_200"),
+                        "div_state": r.get("div_state"),
+                        "div_label": r.get("div_label"),
+                        "mtf_badge": r.get("mtf_badge"),
+                        "crossing_target": r.get("crossing_target"),
+                        "crossing_eta_days": r.get("crossing_eta_days"),
+                    }
+    except Exception:
+        pass
+    return out
+
+
+def _load_earnings_guard_map():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "stage_fundamentals_cache.json")
+    out = {}
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path, "r") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            for tk, rec in raw.items():
+                if isinstance(rec, dict) and rec.get("days_to_earnings") is not None:
+                    dte = int(rec["days_to_earnings"])
+                    out[str(tk).upper()] = {
+                        "days_to_earnings": dte,
+                        "next_earnings_date": rec.get("next_earnings_date"),
+                        "earnings_risk_flag": bool(0 <= dte <= 7),
+                    }
+    except Exception:
+        pass
+    return out
+
+
+def _compute_projection_eta(trail):
+    """Computes 3-bar projected coordinates (proj_x, proj_y) & quadrant crossing ETA from latest trail."""
+    if not trail or len(trail) < 3:
+        last = trail[-1] if trail else {"x": 100.0, "y": 100.0}
+        return {"proj_x": last["x"], "proj_y": last["y"], "vx": 0.0, "vy": 0.0, "crossing_target": None, "crossing_eta_days": None}
+
+    pts = trail[-4:]
+    vx = (float(pts[-1]["x"]) - float(pts[0]["x"])) / max(1, len(pts) - 1)
+    vy = (float(pts[-1]["y"]) - float(pts[0]["y"])) / max(1, len(pts) - 1)
+    cx = float(pts[-1]["x"])
+    cy = float(pts[-1]["y"])
+    proj_x = round(cx + vx * 3.0, 2)
+    proj_y = round(cy + vy * 3.0, 2)
+
+    crossing_target = None
+    eta = None
+    cands = []
+    if cx < 100.0 and vx > 0.15:
+        d = (100.0 - cx) / vx
+        if 0.2 <= d <= 10.0:
+            cands.append((d, "Leading" if (cy + vy * d) >= 100.0 else "Weakening"))
+    elif cx >= 100.0 and vx < -0.15:
+        d = (cx - 100.0) / abs(vx)
+        if 0.2 <= d <= 10.0:
+            cands.append((d, "Improving" if (cy + vy * d) >= 100.0 else "Lagging"))
+    if cy < 100.0 and vy > 0.15:
+        d = (100.0 - cy) / vy
+        if 0.2 <= d <= 10.0:
+            cands.append((d, "Leading" if (cx + vx * d) >= 100.0 else "Improving"))
+    elif cy >= 100.0 and vy < -0.15:
+        d = (cy - 100.0) / abs(vy)
+        if 0.2 <= d <= 10.0:
+            cands.append((d, "Weakening" if (cx + vx * d) >= 100.0 else "Lagging"))
+
+    if cands:
+        cands.sort(key=lambda z: z[0])
+        eta = max(1, int(round(cands[0][0])))
+        crossing_target = cands[0][1]
+
+    return {
+        "proj_x": proj_x,
+        "proj_y": proj_y,
+        "vx": round(vx, 2),
+        "vy": round(vy, 2),
+        "crossing_target": crossing_target,
+        "crossing_eta_days": eta,
+    }
+
+
+def _sanitize_json(obj):
+    import math as _math
+    import numpy as _np
+    if isinstance(obj, (bool, _np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, _np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, _np.floating)):
+        v = float(obj)
+        return None if (_math.isnan(v) or _math.isinf(v)) else v
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def _load_parquet_daily_ohlcv(tickers):
-    """Offline/resilient fallback loader from DuckDB daily_ohlcv.parquet."""
+    """Offline/resilient loader from DuckDB daily_ohlcv.parquet (5Y window)."""
     pq = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "daily_ohlcv.parquet")
     if not os.path.exists(pq) or not tickers:
         return {}
@@ -219,19 +436,25 @@ def _extract_series(df_multi, ticker, col="Close"):
     return pd.Series(dtype=float)
 
 
-def generate_data():
+def generate_data(force_holdings=False):
+    import time as _time
     import numpy as np
+    t0 = _time.time()
     from rrg_emerging_calibrator import (
         CALIBRATION_PATH,
         calc_smoothed_jdk_rrg,
         evaluate_sector_mtf_emerging,
         load_deployed_calibration,
     )
+    try:
+        from brg.confluence import load_cross_engine_map, compute_atr_extension_and_plan
+    except Exception:
+        load_cross_engine_map = lambda: {}
+        compute_atr_extension_and_plan = None
 
     calib_cfg = load_deployed_calibration()
     smooth_cfg = calib_cfg.get("jdk_smoothing", {})
     sector_cfg = calib_cfg.get("sector_mtf", {})
-    stock_cfg = calib_cfg.get("mtf_stock_pick", {})
 
     calib_meta = {}
     if os.path.exists(CALIBRATION_PATH):
@@ -241,33 +464,58 @@ def generate_data():
         except Exception:
             calib_meta = {}
 
-    tickers = list(ETFS.keys()) + ['SPY']
-    print("Fetching historical sector data for Multi-Timeframe RRG (calibrated EMA-smoothed JdK)...")
-    try:
-        df = yf.download(tickers, period='5y', interval='1d', group_by='ticker', progress=False)
-    except Exception:
-        df = pd.DataFrame()
+    bench_tickers = ['SPY', 'RSP', 'QQQ', 'IWM']
+    etf_and_bench = list(ETFS.keys()) + bench_tickers
+    dynamic_holdings_map, all_underlying = _load_holdings_cached(force_refresh=force_holdings)
+    all_symbols = sorted(set(etf_and_bench + all_underlying))
+
+    print(f"Loading 5Y daily OHLCV (DuckDB Lakehouse + Live Intraday overlay) for {len(all_symbols)} symbols...")
+    parquet_all = _load_parquet_daily_ohlcv(all_symbols)
+    missing_syms = [s for s in all_symbols if s not in parquet_all or len(parquet_all[s]) < 260]
+
+    df = pd.DataFrame()
+    if missing_syms:
+        try:
+            df = yf.download(missing_syms, period='5y', interval='1d', group_by='ticker', progress=False)
+        except Exception:
+            df = pd.DataFrame()
 
     try:
-        df_intra = yf.download(tickers, period='5d', interval='15m', group_by='ticker', progress=False)
+        df_intra = yf.download(etf_and_bench, period='5d', interval='15m', group_by='ticker', progress=False)
     except Exception:
         df_intra = pd.DataFrame()
 
-    parquet_etfs = _load_parquet_daily_ohlcv(tickers)
+    live_latest_map, live_ts = _load_intraday_live_latest(all_symbols)
+    live_updated_count = 0
 
-    def get_etf_close(sym):
-        s = _extract_series(df, sym, "Close")
-        if len(s) >= 260:
-            s.index = pd.to_datetime(s.index).tz_localize(None)
-            return s
-        if sym in parquet_etfs and len(parquet_etfs[sym]) >= 260:
-            return parquet_etfs[sym]["Close"].dropna()
-        return s
+    def get_ohlcv_df(sym):
+        nonlocal live_updated_count
+        sym_u = sym.upper()
+        base = parquet_all.get(sym_u)
+        if base is None or len(base) < 200:
+            s_c = _extract_series(df, sym_u, "Close")
+            if len(s_c) >= 60:
+                s_c.index = pd.to_datetime(s_c.index).tz_localize(None)
+                base = pd.DataFrame({
+                    "Open": _extract_series(df, sym_u, "Open").reindex(s_c.index).ffill(),
+                    "High": _extract_series(df, sym_u, "High").reindex(s_c.index).ffill(),
+                    "Low": _extract_series(df, sym_u, "Low").reindex(s_c.index).ffill(),
+                    "Close": s_c,
+                    "Volume": _extract_series(df, sym_u, "Volume").reindex(s_c.index).fillna(0.0),
+                })
+        if base is not None and sym_u in live_latest_map:
+            base, did_ov = _overlay_live_on_ohlcv(base, live_latest_map[sym_u])
+            if did_ov:
+                live_updated_count += 1
+        return base
 
-    spy_close = get_etf_close('SPY')
+    etf_ohlcv_map = {s: get_ohlcv_df(s) for s in etf_and_bench}
+    etf_close_map = {s: (d["Close"].dropna() if d is not None and not d.empty else pd.Series(dtype=float)) for s, d in etf_ohlcv_map.items()}
+
+    spy_close = etf_close_map.get('SPY', pd.Series(dtype=float))
     if len(spy_close) < 260:
         print("Error fetching S&P 500 baseline data.")
-        return
+        return None
 
     spy_sma50 = spy_close.rolling(50).mean()
     spy_sma200 = spy_close.rolling(200).mean()
@@ -288,14 +536,24 @@ def generate_data():
     else:
         market_meter = {"status": "Neutral", "color": "#94a3b8", "desc": "Market is chopping sideways without clear direction."}
 
+    breadth_sync_map = _load_breadth_sync_map()
+    cross_engine_map = load_cross_engine_map()
+    earnings_map = _load_earnings_guard_map()
+
     data_payload = {
         "market_meter": market_meter,
+        "live_intraday": {
+            "active": bool(live_updated_count > 0),
+            "updated_count": int(live_updated_count),
+            "timestamp": live_ts,
+        },
         "rrg": {
             'intraday': [],
             "daily": [],
             "weekly": [],
             "monthly": []
         },
+        "benchmarks": {b: {"daily": [], "weekly": [], "monthly": []} for b in bench_tickers},
         "analysis": "",
         "calibration_summary": {
             "unique_stocks_tested": calib_meta.get("unique_stocks_tested", 0),
@@ -310,30 +568,13 @@ def generate_data():
         "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
 
-    dynamic_holdings_map, all_underlying = fetch_dynamic_holdings()
-    print(f"Fetching 2-year history for {len(all_underlying)} dynamic underlying stocks...")
-    try:
-        stocks_df = yf.download(all_underlying, period='2y', interval='1d', group_by='ticker', progress=False)
-    except Exception:
-        stocks_df = pd.DataFrame()
-    parquet_stocks = _load_parquet_daily_ohlcv(all_underlying)
-
-    # Pre-build ETF close dict for sector-relative RS computations
-    etf_close_map = {e: get_etf_close(e) for e in ETFS.keys()}
-
     stock_analysis = {}
     for ticker in all_underlying:
-        t_open = _extract_series(stocks_df, ticker, "Open")
-        t_high = _extract_series(stocks_df, ticker, "High")
-        t_low = _extract_series(stocks_df, ticker, "Low")
-        t_close = _extract_series(stocks_df, ticker, "Close")
-        t_vol = _extract_series(stocks_df, ticker, "Volume")
-
-        if len(t_close) < 200 and ticker in parquet_stocks:
-            pg = parquet_stocks[ticker]
-            t_open, t_high, t_low, t_close, t_vol = pg["Open"], pg["High"], pg["Low"], pg["Close"], pg["Volume"]
-        else:
-            t_close.index = pd.to_datetime(t_close.index).tz_localize(None)
+        st_df = get_ohlcv_df(ticker)
+        if st_df is None or st_df.empty:
+            stock_analysis[ticker] = {"perf": 0, "stage": "Unknown", "momentum_text": "Unknown", "momentum_color": "neutral", "rs_spy_1mo": 0, "dist_200sma": 0}
+            continue
+        t_open, t_high, t_low, t_close, t_vol = st_df["Open"], st_df["High"], st_df["Low"], st_df["Close"], st_df["Volume"]
 
         if len(t_close) >= 200:
             try:
@@ -375,6 +616,16 @@ def generate_data():
                 else:
                     ud_vol_20d = 1.0
 
+                dist50_val = round(float(((curr_c / s50_c) - 1.0) * 100.0), 2)
+                ext_flag = "EXTENDED" if dist50_val > 20.0 else ("IDEAL" if 0.0 <= dist50_val <= 12.0 else "NORMAL")
+                ext_plan = (
+                    compute_atr_extension_and_plan(t_close, high_s=t_high, low_s=t_low, ma20_val=float(t_close.rolling(20).mean().iloc[-1]), ma50_val=s50_c)
+                    if compute_atr_extension_and_plan is not None
+                    else {"atr_ext_20": None, "ext_guard": "HEALTHY", "trade_plan": {}}
+                )
+                cm = cross_engine_map.get(ticker.upper(), {})
+                eg = earnings_map.get(ticker.upper(), {})
+
                 stock_analysis[ticker] = {
                     "price": round(curr_c, 2),
                     "perf": round(float(perf), 2),
@@ -384,7 +635,7 @@ def generate_data():
                     "rs_spy_1mo": round(float(rs_spy_1m), 2),
                     "rs_spy_3mo": round(float(rs_spy_3m), 2),
                     "dist_200sma": round(float(((curr_c / s200_c) - 1.0) * 100.0), 2),
-                    "dist_50sma": round(float(((curr_c / s50_c) - 1.0) * 100.0), 2),
+                    "dist_50sma": dist50_val,
                     "dist_21ema": round(float(((curr_c / e21_c) - 1.0) * 100.0), 2),
                     "above_50sma": bool(curr_c > s50_c),
                     "sma50_rising": bool(s50_c > s50_prev),
@@ -393,6 +644,16 @@ def generate_data():
                     "avg_vol_20d": int(avg_vol_20d),
                     "avg_dollar_vol_m": round(avg_dv_m, 1),
                     "is_liquid": bool(is_liquid),
+                    "ext_flag": ext_flag,
+                    "atr_ext_20": ext_plan.get("atr_ext_20"),
+                    "ext_guard": ext_plan.get("ext_guard"),
+                    "trade_plan": ext_plan.get("trade_plan"),
+                    "confluence_badges": cm.get("badges", []),
+                    "confluence_count": int(cm.get("confluence_count", 0)),
+                    "call_wall": cm.get("call_wall"),
+                    "put_wall": cm.get("put_wall"),
+                    "days_to_earnings": eg.get("days_to_earnings"),
+                    "earnings_risk_flag": bool(eg.get("earnings_risk_flag")),
                     "_close": t_close,
                 }
             except Exception:
@@ -509,34 +770,67 @@ def generate_data():
         w_trail = build_trail(w_ratio, w_mom)
         m_trail = build_trail(m_ratio, m_mom)
 
+        b_sync = breadth_sync_map.get(ticker)
         base_obj = {
             "ticker": ticker,
             "name": name,
             "mtf_emerging": mtf_emerging,
+            "breadth_sync": b_sync,
             "top_stocks": top_stocks
         }
 
         if len(i_trail) > 0:
-            i_obj = base_obj.copy(); i_obj["trail"] = i_trail
+            i_obj = base_obj.copy(); i_obj["trail"] = i_trail; i_obj["projection"] = _compute_projection_eta(i_trail)
             data_payload["rrg"]["intraday"].append(i_obj)
         if len(d_trail) > 0:
-            d_obj = base_obj.copy(); d_obj["trail"] = d_trail
+            d_obj = base_obj.copy(); d_obj["trail"] = d_trail; d_obj["projection"] = _compute_projection_eta(d_trail)
             data_payload["rrg"]["daily"].append(d_obj)
         if len(w_trail) > 0:
-            w_obj = base_obj.copy(); w_obj["trail"] = w_trail
+            w_obj = base_obj.copy(); w_obj["trail"] = w_trail; w_obj["projection"] = _compute_projection_eta(w_trail)
             data_payload["rrg"]["weekly"].append(w_obj)
         if len(m_trail) > 0:
-            m_obj = base_obj.copy(); m_obj["trail"] = m_trail
+            m_obj = base_obj.copy(); m_obj["trail"] = m_trail; m_obj["projection"] = _compute_projection_eta(m_trail)
             data_payload["rrg"]["monthly"].append(m_obj)
 
+        # Compute multi-benchmark slim trails (RSP / QQQ / IWM) + mirror SPY for instant client switching
+        for bm in bench_tickers:
+            if bm == 'SPY':
+                if d_trail:
+                    data_payload["benchmarks"]["SPY"]["daily"].append({"ticker": ticker, "name": name, "trail": d_trail, "projection": _compute_projection_eta(d_trail)})
+                if w_trail:
+                    data_payload["benchmarks"]["SPY"]["weekly"].append({"ticker": ticker, "name": name, "trail": w_trail, "projection": _compute_projection_eta(w_trail)})
+                if m_trail:
+                    data_payload["benchmarks"]["SPY"]["monthly"].append({"ticker": ticker, "name": name, "trail": m_trail, "projection": _compute_projection_eta(m_trail)})
+            else:
+                bm_close = etf_close_map.get(bm, pd.Series(dtype=float))
+                if len(bm_close) >= 260:
+                    bm_al = bm_close.reindex(t_close.index).ffill()
+                    rs_bm = (t_close / bm_al).dropna()
+                    if len(rs_bm) >= 220:
+                        bd_r, bd_m = calc_smoothed_jdk_rrg(rs_bm, smooth_cfg.get("daily_norm", 14), smooth_cfg.get("daily_rs_ema", 2), smooth_cfg.get("daily_mom_ema", 2), smooth_cfg.get("daily_mom_norm", 14))
+                        bw_r, bw_m = calc_smoothed_jdk_rrg(rs_bm, smooth_cfg.get("weekly_norm", 65), smooth_cfg.get("weekly_rs_ema", 4), smooth_cfg.get("weekly_mom_ema", 3), smooth_cfg.get("weekly_mom_norm", 35))
+                        bm_r, bm_m = calc_smoothed_jdk_rrg(rs_bm, smooth_cfg.get("monthly_norm", 200), smooth_cfg.get("monthly_rs_ema", 8), smooth_cfg.get("monthly_mom_ema", 4), smooth_cfg.get("monthly_mom_norm", 65))
+                        bd_t = build_trail(bd_r, bd_m)
+                        bw_t = build_trail(bw_r, bw_m)
+                        bm_t = build_trail(bm_r, bm_m)
+                        if bd_t:
+                            data_payload["benchmarks"][bm]["daily"].append({"ticker": ticker, "name": name, "trail": bd_t, "projection": _compute_projection_eta(bd_t)})
+                        if bw_t:
+                            data_payload["benchmarks"][bm]["weekly"].append({"ticker": ticker, "name": name, "trail": bw_t, "projection": _compute_projection_eta(bw_t)})
+                        if bm_t:
+                            data_payload["benchmarks"][bm]["monthly"].append({"ticker": ticker, "name": name, "trail": bm_t, "projection": _compute_projection_eta(bm_t)})
+
     data_payload["analysis"] = generate_super_app_playbook(data_payload["rrg"])
+    data_payload["generation_sec"] = round(_time.time() - t0, 2)
+    data_payload = _sanitize_json(data_payload)
 
     output_file = '/Users/amitkumar/Desktop/SectorTrackerApp/public/sector_flow.json'
 
     with open(output_file, 'w') as f:
         json.dump(data_payload, f)
 
-    print(f"Successfully generated Calibrated Expert Stage Analysis payload to {output_file}")
+    print(f"Successfully generated Calibrated Expert Stage Analysis payload to {output_file} in {data_payload['generation_sec']}s")
+    return data_payload
 
 if __name__ == "__main__":
     generate_data()

@@ -25,6 +25,15 @@ from divergence_reversal_scanner import evaluate_divergence_reversal
 from deepvue_launchpad_scanner import evaluate_deepvue_launchpad
 from chop_incubation_scanner import scan_chop_incubation_leaders
 from emerging_leader_engine import run_emerging_leader_scanner, evaluate_emerging_leader_setup
+try:
+    from ipo_leader_engine import run_ipo_leader_scanner
+except Exception:
+    run_ipo_leader_scanner = None
+
+try:
+    from gap_finder_engine import run_gap_finder_scanner
+except Exception:
+    run_gap_finder_scanner = None
 
 warnings.filterwarnings('ignore')
 
@@ -164,7 +173,9 @@ def check_cup_and_handle(df, is_monthly=False):
 
 import duckdb
 
-def run_screener(custom_universe=None):
+def run_screener(custom_universe=None, save_results=None):
+    if save_results is None:
+        save_results = (custom_universe is None)
     LAKEHOUSE_PATH = '/Users/amitkumar/Desktop/SectorTrackerApp/backend/data/daily_ohlcv.parquet'
     
     lakehouse_mode = os.path.exists(LAKEHOUSE_PATH)
@@ -244,6 +255,8 @@ def run_screener(custom_universe=None):
         "fresh_52w_high": [],
         "all_time_high": [],
         "ipo_avwap": [],
+        "ipo_leaders": [],
+        "gap_finder": [],
         "bullish_candlestick": [],
         "bearish_candlestick": [],
         "early_stage_2": [],
@@ -379,6 +392,51 @@ def run_screener(custom_universe=None):
                 if len(earnings_candidates) < 60:
                     earnings_candidates.append(ticker)
         except Exception as e:
+            pass
+
+        # 12.5 Universal Takeout (Pre-ADR Coiling & Breakout Scanner)
+        try:
+            adr_14_ut = float(((high.iloc[-14:] - low.iloc[-14:]) / close.iloc[-14:]).mean())
+            if adr_14_ut >= 0.012 and len(close) >= 200:
+                sma200_ut = close.rolling(200).mean().iloc[-1]
+                sma50_ut = close.rolling(50).mean().iloc[-1]
+                if curr_c > sma50_ut and sma50_ut > sma200_ut:
+                    weekly_df_ut = ticker_df.resample('W').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
+                    if len(weekly_df_ut) >= 3:
+                        low_2 = weekly_df_ut['Low'].iloc[-3]
+                        low_1 = weekly_df_ut['Low'].iloc[-2]
+                        low_0 = weekly_df_ut['Low'].iloc[-1]
+                        high_2 = weekly_df_ut['High'].iloc[-3]
+                        high_1 = weekly_df_ut['High'].iloc[-2]
+                        takeout_high = max(high_1, high_2)
+                        curr_val = weekly_df_ut['Close'].iloc[-1]
+                        curr_high = weekly_df_ut['High'].iloc[-1]
+                        is_flat_top = (high_1 <= high_2 * 1.015) and (high_1 >= high_2 * 0.90)
+                        if low_0 > low_1 and low_1 > low_2 and is_flat_top and takeout_high > 0:
+                            if curr_high > takeout_high and curr_c > takeout_high:
+                                adv_50 = vol.rolling(50).mean().iloc[-1]
+                                vol_mult = float(vol.iloc[-1] / max(1.0, adv_50))
+                                if vol.iloc[-1] >= adv_50 * 1.35:
+                                    results["universal_takeout"].append({
+                                        "ticker": ticker,
+                                        "metric": f"Takeout Confirmed @ ${takeout_high:.2f} (Vol {vol_mult:.1f}x)",
+                                        "score": 150.0,
+                                    })
+                                else:
+                                    results["universal_takeout"].append({
+                                        "ticker": ticker,
+                                        "metric": f"Takeout Confirmed @ ${takeout_high:.2f} (Close Hold)",
+                                        "score": 120.0,
+                                    })
+                            elif curr_high <= takeout_high:
+                                distance = ((takeout_high - curr_val) / takeout_high) * 100.0
+                                if 0.0 <= distance < 10.0:
+                                    results["universal_takeout"].append({
+                                        "ticker": ticker,
+                                        "metric": f"Coiling: {distance:.1f}% to Takeout (${takeout_high:.2f})",
+                                        "score": round(max(50.0, 100.0 - distance * 5.0), 1),
+                                    })
+        except Exception:
             pass
 
         # 3. Volatility Filter: Average Daily Range (ADR) > 2.5%
@@ -980,41 +1038,6 @@ def run_screener(custom_universe=None):
             if check_cup_and_handle(weekly_df, is_monthly=False):
                 results["weekly_cup_handle"].append({"ticker": ticker, "metric": "Weekly Cup & Handle"})
                 
-            # 12.5 Universal Takeout (Upgraded)
-            if len(weekly_df) >= 3 and len(close) >= 200:
-                sma200 = close.rolling(200).mean().iloc[-1]
-                sma50 = close.rolling(50).mean().iloc[-1]
-                
-                # Context Filter: Must be in a structural Stage 2 Uptrend
-                if curr_c > sma50 and sma50 > sma200:
-                    low_2 = weekly_df['Low'].iloc[-3]
-                    low_1 = weekly_df['Low'].iloc[-2]
-                    low_0 = weekly_df['Low'].iloc[-1]
-                    high_2 = weekly_df['High'].iloc[-3]
-                    high_1 = weekly_df['High'].iloc[-2]
-                    takeout_high = max(high_1, high_2) # Target the structural peak of the coil
-                    curr_val = weekly_df['Close'].iloc[-1]
-                    curr_high = weekly_df['High'].iloc[-1]
-                    
-                    # Wedge & Volatility Filter: The recent high (high_1) must compress under the prior peak (high_2) to form a true coil/handle.
-                    # It cannot just be making massive new highs (which is an uptrend, not a coil). We allow a tiny 1.5% overshoot.
-                    is_flat_top = (high_1 <= high_2 * 1.015) and (high_1 >= high_2 * 0.90)
-                    
-                    # Universal Condition: Sequential Higher Lows + Flat Top
-                    if low_0 > low_1 and low_1 > low_2 and is_flat_top:
-                        if curr_high > takeout_high:
-                            # Breakout confirmation: Current daily close must HOLD above the takeout level
-                            if curr_c > takeout_high:
-                                # Volume Filter: Breakout must occur on >1.5x average daily volume
-                                adv_50 = vol.rolling(50).mean().iloc[-1]
-                                if vol.iloc[-1] >= adv_50 * 1.5:
-                                    results["universal_takeout"].append({"ticker": ticker, "metric": f"Takeout Confirmed @ ${takeout_high:.2f} (Vol Surge)"})
-                        else:
-                            # Awaiting Takeout: Only show if within 10%
-                            distance = ((takeout_high - curr_val) / takeout_high) * 100
-                            if distance < 10.0:
-                                results["universal_takeout"].append({"ticker": ticker, "metric": f"Coiling: {distance:.1f}% to Takeout"})
-                
             # Resample to Monthly
             monthly_df = ticker_df.resample('ME').agg({'Open':'first', 'High':'max', 'Low':'min', 'Close':'last', 'Volume':'sum'}).dropna()
             if check_cup_and_handle(monthly_df, is_monthly=True):
@@ -1187,6 +1210,30 @@ def run_screener(custom_universe=None):
         print(f"Added {len(results['emerging_leaders'])} Emerging Market Leaders.")
     except Exception as e:
         print(f"Failed to scan emerging market leaders: {e}")
+
+    # -----------------------------------
+    # 4-PILLAR INSTITUTIONAL IPO LEADERS
+    # -----------------------------------
+    try:
+        if run_ipo_leader_scanner is not None:
+            print("Post-Scan Optimization: Running 4-Pillar Institutional IPO Leaders scan...")
+            ipo_results = run_ipo_leader_scanner(save_json=True)
+            results["ipo_leaders"] = ipo_results
+            print(f"Added {len(results['ipo_leaders'])} IPO Leaders.")
+    except Exception as e:
+        print(f"Failed to scan IPO leaders: {e}")
+
+    # -----------------------------------
+    # GAP FINDER (>=7% GAP FILL & IMPENDING)
+    # -----------------------------------
+    try:
+        if run_gap_finder_scanner is not None:
+            print("Post-Scan Optimization: Running Gap Finder (>=7% Gaps) scan...")
+            gap_results = run_gap_finder_scanner(save_json=True)
+            results["gap_finder"] = gap_results
+            print(f"Added {len(results['gap_finder'])} Gap Finder setups.")
+    except Exception as e:
+        print(f"Failed to scan Gap Finder: {e}")
         
     # -----------------------------------
     # POST-SCAN MARKET CAP ENFORCEMENT
@@ -1222,7 +1269,7 @@ def run_screener(custom_universe=None):
     for key in results:
         # 1. Filter out anything that mathematically failed the 1B market cap check
         # EXCEPT for Qullamaggie, Emerging Leaders, and DeepVue Launchpad setups (which have their own dedicated mid-cap/small-cap rules)
-        if "qullamaggie" in key.lower() or "emerging_leaders" in key.lower() or "deepvue_launchpad" in key.lower():
+        if "qullamaggie" in key.lower() or "emerging_leaders" in key.lower() or "deepvue_launchpad" in key.lower() or "ipo_leaders" in key.lower() or "gap_finder" in key.lower():
             filtered_mcap = results[key]
         else:
             filtered_mcap = [r for r in results[key] if r["ticker"] in valid_market_caps]
@@ -1251,16 +1298,22 @@ def run_screener(custom_universe=None):
         "status": "LIVE"
     }
 
-    with open('/Users/amitkumar/Desktop/SectorTrackerApp/public/screener_results.json', 'w') as f:
-        json.dump(results, f, indent=2)
-        
-    print(f"Screener complete! Results saved to public/screener_results.json")
+    if save_results:
+        out_path = '/Users/amitkumar/Desktop/SectorTrackerApp/public/screener_results.json'
+        tmp_path = out_path + '.tmp'
+        with open(tmp_path, 'w') as f:
+            json.dump(results, f, indent=2)
+        os.replace(tmp_path, out_path)
 
-    try:
-        from expert_screener_enricher import enrich_all_expert_screeners
-        enrich_all_expert_screeners()
-    except Exception as enrich_err:
-        print(f"Warning: expert_screener_enricher skipped: {enrich_err}")
+        print("Screener complete! Results saved to public/screener_results.json")
+
+        try:
+            from expert_screener_enricher import enrich_all_expert_screeners
+            enrich_all_expert_screeners()
+        except Exception as enrich_err:
+            print(f"Warning: expert_screener_enricher skipped: {enrich_err}")
+    else:
+        print("[Screener Engine] custom_universe run complete (in-memory only; public/screener_results.json preserved).")
     
     # Telegram disabled per policy (only Intraday Radar, Morning Briefing, Premarket, Macro & Finance News)
     return results

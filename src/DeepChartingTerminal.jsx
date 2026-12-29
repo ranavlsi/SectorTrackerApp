@@ -2588,6 +2588,7 @@ export default function DeepChartingTerminal({
                     const sc = pbpeData.scores || {};
                     const tel = pbpeData.key_telemetry || {};
                     const guid = pbpeData.execution_guidance || {};
+                    const amt = pbpeData.amt_context || null;
                     const pillarRows = [
                       { label: 'A: Structural Compression', val: sc.pillar_a_structural ?? 0, max: 30, col: '#38bdf8' },
                       { label: 'B: Volume & CVD Absorption', val: sc.pillar_b_microstructure ?? 0, max: 35, col: '#a78bfa' },
@@ -2686,7 +2687,12 @@ export default function DeepChartingTerminal({
                             { k: 'TOUCHES / WICKS', v: `${tel.touch_count ?? 0}x · ${tel.wick_ratio_trend || '—'}` },
                             { k: 'PULLBACK / ATR14', v: `${tel.pullback_compression_atr ?? 0}x (${tel.higher_lows_confirmed ? 'HL ✓' : 'No HL'})` },
                             { k: 'REJ VOL TREND', v: tel.rejection_vol_trend || '—' },
-                            { k: 'POC MIGRATION', v: `$${tel.poc_price ?? 0} (${tel.poc_shift || '—'})` },
+                            {
+                              k: 'POC MIGRATION',
+                              v: tel.poc_early
+                                ? `$${tel.poc_early} ➔ $${tel.poc_price ?? 0} (${(tel.poc_shift_pct ?? 0) >= 0 ? '+' : ''}${tel.poc_shift_pct ?? 0}%)`
+                                : `$${tel.poc_price ?? 0} (${tel.poc_shift || '—'})`,
+                            },
                             { k: 'CVD ABSORPTION*', v: tel.cvd_divergence || 'NEUTRAL' },
                             { k: 'DEALER GEX', v: `${tel.gex_regime || 'N/A'}${tel.call_wall ? ` (CW $${tel.call_wall})` : ''}` },
                             { k: 'IV SKEW Δ / CALL%', v: `${tel.skew_delta_25d ?? '—'} / ${tel.call_vol_pct ?? '—'}%` },
@@ -2700,6 +2706,132 @@ export default function DeepChartingTerminal({
                             </div>
                           ))}
                         </div>
+
+                        {/* AMT Value Area & POC Migration Panel */}
+                        {amt && (
+                          <div
+                            style={{
+                              background: 'rgba(15,23,42,0.72)',
+                              border: amt.tpo_conflict
+                                ? '1px solid rgba(244,63,94,0.55)'
+                                : '1px solid rgba(56,189,248,0.24)',
+                              borderRadius: '8px',
+                              padding: '0.55rem',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '0.4rem',
+                              fontFamily: 'monospace',
+                            }}
+                          >
+                            {(() => {
+                              const vaState = String(amt.va_migration_state || 'VA_BALANCED_COIL');
+                              const isUp = vaState.includes('HIGHER');
+                              const isDn = vaState.includes('LOWER');
+                              const vaColor = isUp ? (vaState === 'VA_MIGRATING_HIGHER' ? '#10b981' : '#38bdf8') : isDn ? '#f43f5e' : '#94a3b8';
+                              const vaIcon = vaState === 'VA_MIGRATING_HIGHER' ? '📈' : isUp ? '📐' : isDn ? '⬇️' : '⚖️';
+                              const stepArrow = isDn || pbpePivotType === 'SUPPORT' ? '↓' : '↑';
+                              const vaText = `${vaIcon} ${vaState.replace('VA_', '').replace(/_/g, ' ')}${(amt.va_consec_steps || 0) > 0 ? ` (${amt.va_consec_steps}${stepArrow})` : ''}`;
+                              const vaWindowLbl = String(amt.va_window_label || (pbpeTf === '1D' ? 'PREV 5D -> 5D' : 'EARLY -> RECENT')).replace('->', '➔');
+                              const ve = amt.va_early || {};
+                              const vr = amt.va_recent || {};
+                              const pocD = Number(amt.poc_delta_pct || 0);
+                              const pocShPct = Number(amt.poc_shift_pct || 0);
+                              return (
+                                <>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                                    <span style={{ fontSize: '0.64rem', fontWeight: 800, color: '#cbd5e1' }}>
+                                      📐 VALUE AREA & POC MIGRATION
+                                    </span>
+                                    <span
+                                      style={{
+                                        fontSize: '0.59rem',
+                                        fontWeight: 900,
+                                        padding: '2px 6px',
+                                        borderRadius: '4px',
+                                        background: `${vaColor}20`,
+                                        border: `1px solid ${vaColor}55`,
+                                        color: vaColor,
+                                      }}
+                                    >
+                                      {vaText}
+                                    </span>
+                                  </div>
+
+                                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.35rem', fontSize: '0.62rem' }}>
+                                    <div style={{ background: 'rgba(2,6,23,0.65)', padding: '4px 6px', borderRadius: '5px', border: '1px solid rgba(148,163,184,0.1)' }}>
+                                      <div style={{ fontSize: '0.52rem', color: '#64748b' }}>VA SHIFT ({vaWindowLbl})</div>
+                                      <div style={{ color: '#e2e8f0', fontWeight: 700 }}>
+                                        ${ve.val ?? '—'}–${ve.vah ?? '—'} ➔ <span style={{ color: vaColor }}>${vr.val ?? '—'}–${vr.vah ?? '—'}</span>
+                                      </div>
+                                    </div>
+                                    <div style={{ background: 'rgba(2,6,23,0.65)', padding: '4px 6px', borderRadius: '5px', border: '1px solid rgba(148,163,184,0.1)' }}>
+                                      <div style={{ fontSize: '0.52rem', color: '#64748b' }}>POC MIGRATION & POSITION</div>
+                                      <div style={{ color: '#fbbf24', fontWeight: 700 }}>
+                                        ${amt.poc_early ?? 0} ➔ ${amt.poc_price ?? 0} ({pocShPct >= 0 ? '+' : ''}{pocShPct}%) · {(amt.price_vs_va || '').replace(/_/g, ' ')}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', fontSize: '0.59rem' }}>
+                                    <span style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.3)', color: '#7dd3fc' }}>
+                                      {(amt.profile_shape || 'D_SHAPE').replace('_', '-')}
+                                    </span>
+                                    <span style={{ padding: '1px 5px', borderRadius: '4px', background: pocD >= 0 ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)', border: `1px solid ${pocD >= 0 ? 'rgba(16,185,129,0.35)' : 'rgba(244,63,94,0.35)'}`, color: pocD >= 0 ? '#34d399' : '#fda4af' }}>
+                                      POC Δ {pocD >= 0 ? '+' : ''}{pocD}%
+                                    </span>
+                                    {amt.overhead_hvn_wall && (
+                                      <span style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(245,158,11,0.16)', border: '1px solid rgba(245,158,11,0.45)', color: '#fde68a' }}>
+                                        ⚠️ HVN Wall ${amt.overhead_hvn_wall.price} ({amt.overhead_hvn_wall.dist_pct >= 0 ? '+' : ''}{amt.overhead_hvn_wall.dist_pct}%)
+                                      </span>
+                                    )}
+                                    {amt.nearest_nvpoc && (
+                                      <span style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(236,72,153,0.14)', border: '1px solid rgba(236,72,153,0.4)', color: '#f9a8d4' }}>
+                                        🧲 nVPOC ${amt.nearest_nvpoc.price} ({amt.nearest_nvpoc.dist_pct >= 0 ? '+' : ''}{amt.nearest_nvpoc.dist_pct}%)
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {(amt.tpo_day_type || amt.tpo_conflict || amt.session_va_vs_prev) && (
+                                    <div
+                                      style={{
+                                        padding: '4px 6px',
+                                        borderRadius: '5px',
+                                        fontSize: '0.6rem',
+                                        background: amt.tpo_conflict ? 'rgba(244,63,94,0.16)' : 'rgba(2,6,23,0.7)',
+                                        border: amt.tpo_conflict ? '1px solid rgba(244,63,94,0.5)' : '1px solid rgba(251,191,36,0.3)',
+                                        color: amt.tpo_conflict ? '#fda4af' : '#fde68a',
+                                      }}
+                                    >
+                                      {amt.tpo_conflict ? (
+                                        <strong>
+                                          ⚠ {amt.tpo_conflict_reason || 'INTRADAY TPO CONFLICT'} (-10% PBPE)
+                                        </strong>
+                                      ) : (
+                                        <span>
+                                          {amt.tpo_day_type ? (
+                                            <>
+                                              TPO: <strong>{amt.tpo_day_type.replace(/_/g, ' ')}</strong> • Intra POC:{' '}
+                                              <strong>{amt.tpo_intraday_poc_migration?.replace('_', ' ') || 'FLAT'}</strong>
+                                              {amt.tpo_eighty_pct_rule && amt.tpo_eighty_pct_rule !== 'NONE'
+                                                ? ` • 80% ${amt.tpo_eighty_pct_rule.replace('_', ' ')}`
+                                                : ''}
+                                              {amt.session_va_vs_prev ? ' • ' : ''}
+                                            </>
+                                          ) : null}
+                                          {amt.session_va_vs_prev ? (
+                                            <>
+                                              Today VA: <strong>{String(amt.session_va_vs_prev).replace(/_/g, ' ')}</strong>
+                                            </>
+                                          ) : null}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </div>
+                        )}
 
                         {/* Execution Guidance, R:R Target Ladder & RTH Gate */}
                         <div

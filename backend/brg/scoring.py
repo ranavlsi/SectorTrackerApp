@@ -144,3 +144,49 @@ def normalize_brg_axes(group_df, bench_df, cfg, mode="relative"):
     res["bear_div"] = bear_div.fillna(False)
     res["bull_div"] = bull_div.fillna(False)
     return res
+
+
+def compute_price_rrg_axes(group_index, bench_index, cfg, mode="relative"):
+    """
+    Classic Price RS-Ratio & RS-Momentum (centered at 100.0) for each group
+    to expose Breadth-vs-Price divergence (Stealth Accumulation vs Hollow Mega-Cap Rallies).
+    """
+    sc = cfg["scoring"]
+    norm_w = int(sc.get("norm_window", 252))
+    mom_w = int(sc.get("mom_window", 10))
+    ema_span = max(2, int(sc.get("ema_smooth", 4)))
+    z_scale = float(sc.get("z_scale", 2.0))
+    min_p = max(20, min(60, norm_w // 4))
+
+    g_px = pd.Series(group_index, dtype=float).ffill().clip(lower=1e-4)
+    if mode == "relative" and bench_index is not None:
+        b_px = pd.Series(bench_index, dtype=float).reindex(g_px.index).ffill().clip(lower=1e-4)
+        rel_px = (g_px / b_px) * 100.0
+    else:
+        rel_px = g_px
+
+    rs_base = (rel_px / rel_px.rolling(norm_w, min_periods=min_p).mean().clip(lower=1e-4) - 1.0) * 100.0
+    mx = rs_base.rolling(norm_w, min_periods=min_p).mean()
+    sx = rs_base.rolling(norm_w, min_periods=min_p).std().clip(lower=1.0)
+    raw_x = 100.0 + ((rs_base - mx) / sx).clip(-5.0, 5.0) * z_scale
+    px_x = raw_x.ewm(span=ema_span, adjust=False).mean().fillna(100.0).clip(88.0, 112.0)
+
+    d_px = px_x - px_x.shift(mom_w)
+    my = d_px.rolling(norm_w, min_periods=min_p).mean()
+    sy = d_px.rolling(norm_w, min_periods=min_p).std().clip(lower=0.20)
+    raw_y = 100.0 + ((d_px - my) / sy).clip(-5.0, 5.0) * z_scale
+    px_y = raw_y.ewm(span=ema_span, adjust=False).mean().fillna(100.0).clip(88.0, 112.0)
+
+    p_quad = np.where(
+        px_x >= 100.0,
+        np.where(px_y >= 100.0, "Leading", "Weakening"),
+        np.where(px_y >= 100.0, "Improving", "Lagging"),
+    )
+    return pd.DataFrame(
+        {
+            "price_x": px_x.round(2),
+            "price_y": px_y.round(2),
+            "price_quadrant": p_quad,
+        },
+        index=g_px.index,
+    )

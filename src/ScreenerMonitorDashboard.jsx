@@ -718,7 +718,11 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
                     <div className="radar-tele-box">
                       <span className="radar-tele-lbl">Pivot Proximity</span>
                       <span className="radar-tele-val cyan">
-                        {stock.dist_to_pivot_pct <= 0 ? 'AT PIVOT' : `${stock.dist_to_pivot_pct}% away`}
+                        {stock.dist_to_pivot_pct < -0.05
+                          ? `+${Math.abs(stock.dist_to_pivot_pct).toFixed(2)}% above`
+                          : Math.abs(stock.dist_to_pivot_pct || 0) <= 0.05
+                          ? 'AT PIVOT'
+                          : `${stock.dist_to_pivot_pct}% away`}
                       </span>
                       <span className="radar-tele-sub">
                         Pivot: ${stock.pivot_price?.toFixed(2)} · SL: ${stock.stop_loss?.toFixed(2)}
@@ -1255,10 +1259,14 @@ RS Rating: ${stock.rs_rating || 85} | 30D Alpha: ${stock.alpha_30d_pct || 0}% | 
                         <td>
                           <span
                             className={`monitor-pivot-dist ${
-                              stock.dist_to_pivot_pct <= 0.8 ? 'striking' : stock.dist_to_pivot_pct <= 2.0 ? 'near' : 'far'
+                              Math.abs(stock.dist_to_pivot_pct || 0) <= 0.8 ? 'striking' : stock.dist_to_pivot_pct <= 2.0 ? 'near' : 'far'
                             }`}
                           >
-                            {stock.dist_to_pivot_pct <= 0 ? '0.0%' : `${stock.dist_to_pivot_pct}%`}
+                            {stock.dist_to_pivot_pct < -0.05
+                              ? `+${Math.abs(stock.dist_to_pivot_pct).toFixed(2)}%`
+                              : Math.abs(stock.dist_to_pivot_pct || 0) <= 0.05
+                              ? 'AT PIVOT'
+                              : `${stock.dist_to_pivot_pct}%`}
                           </span>
                         </td>
 

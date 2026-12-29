@@ -43,7 +43,7 @@ OPTIONS_DB_PATH = os.path.join(BASE_DIR, "data", "options_intelligence.db")
 MCAP_CACHE_PATH = os.path.join(BASE_DIR, "data", "market_cap_cache.json")
 OUTPUT_FILE = os.path.join(PUBLIC_DIR, "squeeze_results.json")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MIN_PRICE = 10.0
 MIN_AVG_VOL_20 = 1_000_000
 MIN_DOLLAR_VOL_20 = 25_000_000
@@ -398,6 +398,12 @@ def compute_vectorized_indicators(df: pd.DataFrame, spy_close_aligned: np.ndarra
     vcp_ratio = atr5 / np.maximum(atr20, 1e-4)
     avg_vol_20 = s_v.rolling(20).mean().to_numpy(dtype=float)
     vol50 = s_v.rolling(50, min_periods=20).mean().to_numpy(dtype=float)
+    vol_avg_3d = s_v.rolling(3, min_periods=1).mean().to_numpy(dtype=float)
+    vol_avg_5d = s_v.rolling(5, min_periods=2).mean().to_numpy(dtype=float)
+    vol_dryup_3d_ratio = vol_avg_3d / np.maximum(vol50, 1.0)
+    vol_dryup_5d_ratio = vol_avg_5d / np.maximum(vol50, 1.0)
+    pre_fire_vdu_5d = np.roll(vol_dryup_5d_ratio, 1)
+    pre_fire_vdu_5d[0] = vol_dryup_5d_ratio[0]
 
     # Trailing 10D VDU count & 30D Up/Down vol ratio
     is_vdu_bar = (v <= vol50 * 0.70).astype(float)
@@ -481,6 +487,9 @@ def compute_vectorized_indicators(df: pd.DataFrame, spy_close_aligned: np.ndarra
         "hvr": hvr,
         "avg_vol_20": avg_vol_20,
         "vol50": vol50,
+        "vol_dryup_3d_ratio": vol_dryup_3d_ratio,
+        "vol_dryup_5d_ratio": vol_dryup_5d_ratio,
+        "pre_fire_vdu_5d": pre_fire_vdu_5d,
         "vdu_days_10d": vdu_days_10d,
         "ud_ratio": ud_ratio,
         "emv_14": emv_14,
@@ -780,8 +789,44 @@ def score_bar_candidate(
     )
     p_mom = max(12.0, min(100.0, p_mom))
 
-    # Pillar 3: Volume & Institutional Footprint [0..100] (U/D Vol + RVOL + CLV + Pocket Pivot)
+    # Pillar 3: Volume & Institutional Footprint [0..100] (U/D Vol + State-Aware VDU/Expansion + CLV + Pocket Pivot)
     rvol = curr_v / max(avg_v, 1.0)
+    vol50_t = float(ind["vol50"][t])
+    vdu3 = float(ind["vol_dryup_3d_ratio"][t])
+    vdu5 = float(ind["vol_dryup_5d_ratio"][t])
+    pre_vdu5 = float(ind["pre_fire_vdu_5d"][t])
+    vdu_cnt10 = float(ind["vdu_days_10d"][t])
+    is_vdu_t = (curr_v / max(vol50_t, 1.0)) <= 0.70
+
+    if not fire_today and not recent_fire:
+        # While coiling: reward controlled Volume Dry-Up (0.72..0.92x 50D, Train PF 1.54),
+        # keep dead/abandoned tape (<0.72x) neutral-moderate, and penalize high-volume churn (>1.15x or RVOL > 1.45)
+        if 0.72 <= vdu5 <= 0.92:
+            base_dry = 92.0
+        elif 0.92 < vdu5 <= 1.05:
+            base_dry = 64.0
+        elif vdu5 < 0.72:
+            base_dry = 56.0
+        elif vdu5 <= 1.18:
+            base_dry = 50.0
+        else:
+            base_dry = 38.0
+        if rvol > 1.45:
+            base_dry -= min(14.0, (rvol - 1.45) * 12.0)
+        vdu_bonus = 6.0 if (vdu_cnt10 >= 2 and 0.70 <= vdu5 <= 0.95) else 0.0
+        vol_profile_pts = max(25.0, min(100.0, base_dry + vdu_bonus))
+    else:
+        # When firing: reward healthy expansion out of a controlled dry-up coil;
+        # strongly penalize dead-volume fakeout fires (vdu5 < 0.72) and climax blow-offs (vdu5 > 1.25)
+        if vdu5 < 0.72:
+            vol_profile_pts = 34.0
+        elif vdu5 > 1.25 or rvol > 2.3:
+            vol_profile_pts = 46.0
+        else:
+            exp_pts = 78.0 if (0.75 <= vdu5 <= 1.15 and rvol >= 0.85) else 62.0
+            pre_dry_adj = 10.0 if (0.72 <= pre_vdu5 <= 0.92) else (4.0 if pre_vdu5 < 0.72 else (-6.0 if pre_vdu5 > 1.20 else 0.0))
+            vol_profile_pts = max(25.0, min(100.0, exp_pts + pre_dry_adj))
+
     ud_r = float(ind["ud_ratio"][t])
     emv_t = float(ind["emv_14"][t])
     h_t, l_t = float(ind["h"][t]), float(ind["l"][t])
@@ -818,10 +863,9 @@ def score_bar_candidate(
         dir_emv = emv_t < 0
 
     ud_pts = max(25.0, min(100.0, 35.0 + (dir_ud - 0.80) * 68.0))
-    rvol_pts = max(35.0, min(100.0, 42.0 + min(rvol, 2.2) * 28.0))
     clv_pts = max(22.0, min(100.0, 30.0 + dir_clv * 68.0))
     pp_pts = 84.0 if act_cnt >= 2 else (70.0 if act_cnt == 1 else 48.0)
-    p_foot = min(100.0, 0.44 * ud_pts + 0.30 * rvol_pts + 0.18 * clv_pts + 0.08 * pp_pts)
+    p_foot = min(100.0, 0.42 * ud_pts + 0.32 * vol_profile_pts + 0.18 * clv_pts + 0.08 * pp_pts)
 
     # Pillar 4: Real Options Gamma & IV Compression [0..100]
     opt_active = bool(opt_info and opt_info.get("options_available"))
@@ -878,6 +922,155 @@ def score_bar_candidate(
         "rvol": rvol,
         "clv": clv,
     }
+
+
+def detect_mini_base_under_pivot(ind: dict, t: int, direction: str, entry_pivot: float) -> dict:
+    """Detect a tight 2D-10D (2 days to 2 weeks) mini-base / cheat shelf coiling beneath main pivot."""
+    empty = {
+        "detected": False,
+        "days": 0,
+        "tier": "NONE",
+        "label": "",
+        "quality_score": 0,
+        "sub_high": None,
+        "sub_low": None,
+        "main_pivot": round(float(entry_pivot), 2),
+        "early_pivot": None,
+        "tight_stop": None,
+        "tight_risk_pct": None,
+        "dist_below_main_pivot_pct": None,
+        "depth_pct": None,
+        "vol_dryup_ratio": None,
+        "start_idx_30d": None,
+        "start_idx_60d": None,
+    }
+    if t < 15:
+        return empty
+
+    c_arr = ind["c"]
+    h_arr = ind["h"]
+    l_arr = ind["l"]
+    v_arr = ind["v"]
+    curr_price = float(c_arr[t])
+    atr14_t = max(float(ind["atr14"][t]), curr_price * 0.005, 1e-4)
+    vol50_t = max(float(ind["vol50"][t]), 1.0)
+    if curr_price <= 0:
+        return empty
+
+    best = None
+    best_rank = -1.0
+    n30 = min(30, ind["n"])
+    n60 = min(60, ind["n"])
+
+    for L in range(10, 1, -1):
+        s_idx = t - L + 1
+        if s_idx < 5:
+            continue
+        sub_h_slice = h_arr[s_idx : t + 1]
+        sub_l_slice = l_arr[s_idx : t + 1]
+        sub_v_slice = v_arr[s_idx : t + 1]
+        sub_high = float(np.max(sub_h_slice))
+        sub_low = float(np.min(sub_l_slice))
+        sub_range = sub_high - sub_low
+        if sub_range <= 1e-4:
+            continue
+
+        depth_pct = (sub_range / curr_price) * 100.0
+        atr_mult = sub_range / atr14_t
+        max_depth_cap = min(12.0, max(3.5, (atr14_t / curr_price) * 100.0 * 2.8))
+        max_atr_mult = 2.4 if L <= 5 else 3.2
+        if depth_pct > max_depth_cap or atr_mult > max_atr_mult:
+            continue
+
+        avg_bar_spread = float(np.mean(sub_h_slice - sub_l_slice))
+        if avg_bar_spread > 1.30 * atr14_t:
+            continue
+
+        prior_s = max(0, t - 59)
+        prior_e = max(prior_s + 1, s_idx)
+
+        if direction == "BULLISH":
+            prior_hi_60 = float(np.max(h_arr[prior_s:prior_e]))
+            main_pivot = round(max(float(entry_pivot), prior_hi_60), 2)
+            # Must consolidate under or kissing underside of main pivot (<= 12% beneath rim)
+            if sub_high > main_pivot * 1.005 or curr_price > main_pivot * 1.002:
+                continue
+            dist_below_pct = ((main_pivot - curr_price) / max(main_pivot, 1e-4)) * 100.0
+            rim_gap_pct = ((main_pivot - sub_high) / max(main_pivot, 1e-4)) * 100.0
+            if rim_gap_pct > 12.0 or dist_below_pct > 14.0 or dist_below_pct < -0.2:
+                continue
+            close_in_sub = (curr_price - sub_low) / sub_range
+            if close_in_sub < 0.35:
+                continue
+            early_pivot = round(max(curr_price * 1.002, sub_high), 2)
+            tight_stop = round(min(early_pivot * 0.988, max(early_pivot * 0.94, sub_low * 0.997)), 2)
+            tight_risk_pct = ((early_pivot - tight_stop) / max(early_pivot, 1e-4)) * 100.0
+        else:
+            prior_lo_60 = float(np.min(l_arr[prior_s:prior_e]))
+            main_pivot = round(min(float(entry_pivot), prior_lo_60), 2)
+            if sub_low < main_pivot * 0.995 or curr_price < main_pivot * 0.998:
+                continue
+            dist_below_pct = ((curr_price - main_pivot) / max(main_pivot, 1e-4)) * 100.0
+            rim_gap_pct = ((sub_low - main_pivot) / max(main_pivot, 1e-4)) * 100.0
+            if rim_gap_pct > 12.0 or dist_below_pct > 14.0 or dist_below_pct < -0.2:
+                continue
+            close_in_sub = (sub_high - curr_price) / sub_range
+            if close_in_sub < 0.35:
+                continue
+            early_pivot = round(min(curr_price * 0.998, sub_low), 2)
+            tight_stop = round(max(early_pivot * 1.012, min(early_pivot * 1.06, sub_high * 1.003)), 2)
+            tight_risk_pct = ((tight_stop - early_pivot) / max(early_pivot, 1e-4)) * 100.0
+
+        if tight_risk_pct < 0.6 or tight_risk_pct > 7.5:
+            continue
+
+        sub_avg_vol = float(np.mean(sub_v_slice))
+        vol_dryup_ratio = sub_avg_vol / vol50_t
+        if vol_dryup_ratio > 1.12:
+            continue
+
+        # Score components (0 - 100)
+        tight_pts = max(0.0, min(35.0, 35.0 * (1.0 - (atr_mult / 3.4))))
+        dry_pts = max(0.0, min(25.0, 25.0 * ((1.15 - min(vol_dryup_ratio, 1.15)) / 0.55)))
+        close_pts = max(0.0, min(20.0, 20.0 * ((close_in_sub - 0.25) / 0.75)))
+        prox_pts = 20.0 if 0.0 <= dist_below_pct <= 5.5 else max(6.0, 20.0 - (dist_below_pct - 5.5) * 1.5)
+        quality_score = int(round(min(100.0, tight_pts + dry_pts + close_pts + prox_pts)))
+        if quality_score < 52:
+            continue
+
+        rank_val = float(quality_score) + (2.0 if 3 <= L <= 8 else 0.0)
+        if rank_val > best_rank:
+            best_rank = rank_val
+            if L <= 4:
+                tier = "MICRO_FLAG"
+                lbl = f"{L}D Micro Flag"
+            elif dist_below_pct <= 4.5:
+                tier = "CHEAT_SHELF"
+                lbl = f"{L}D Cheat Shelf"
+            else:
+                tier = "LOW_CHEAT_BASE"
+                lbl = f"{L}D Low Cheat Base"
+
+            best = {
+                "detected": True,
+                "days": int(L),
+                "tier": tier,
+                "label": lbl,
+                "quality_score": quality_score,
+                "sub_high": round(sub_high, 2),
+                "sub_low": round(sub_low, 2),
+                "main_pivot": main_pivot,
+                "early_pivot": early_pivot,
+                "tight_stop": tight_stop,
+                "tight_risk_pct": round(tight_risk_pct, 2),
+                "dist_below_main_pivot_pct": round(max(0.0, dist_below_pct), 2),
+                "depth_pct": round(depth_pct, 2),
+                "vol_dryup_ratio": round(vol_dryup_ratio, 2),
+                "start_idx_30d": int(max(0, n30 - L)),
+                "start_idx_60d": int(max(0, n60 - L)),
+            }
+
+    return best if best is not None else empty
 
 
 def evaluate_apex_squeeze_v4(
@@ -1058,7 +1251,52 @@ def evaluate_apex_squeeze_v4(
     )
 
     is_vdu = (curr_v / max(float(ind["vol50"][t]), 1.0)) <= 0.70
+    vdu3 = round(float(ind["vol_dryup_3d_ratio"][t]), 2)
+    vdu5 = round(float(ind["vol_dryup_5d_ratio"][t]), 2)
+    pre_vdu5 = round(float(ind["pre_fire_vdu_5d"][t]), 2)
+    vdu_pct = round((vdu5 - 1.0) * 100.0, 1)
+    vdu_days = int(ind["vdu_days_10d"][t])
+    rvol20 = round(ev["rvol"], 2)
+
+    if (fire_today or recent_fire) and pre_vdu5 <= 0.88 and rvol20 >= 1.10:
+        vdu_status = "DRY_THEN_FIRE"
+        vdu_label = "💧→🚀 Dry-Up + Surge"
+        vdu_color = "#10b981"
+        is_vol_drying = True
+        vdu_desc = f"Textbook breakout volume: prior 5D coil dried to {pre_vdu5:.2f}x 50D vol ({vdu_days}/10 VDU days), now expanding at {rvol20:.2f}x RVOL."
+    elif (fire_today or recent_fire) and vdu5 < 0.72 and rvol20 < 0.95:
+        vdu_status = "DEAD_VOL_FIRE"
+        vdu_label = "⚠️ Dead-Vol Fire"
+        vdu_color = "#f59e0b"
+        is_vol_drying = False
+        vdu_desc = f"Low-conviction release: firing on thin 5D volume ({vdu5:.2f}x 50D; today {rvol20:.2f}x RVOL) — watch for false breakout without institutional participation."
+    elif vdu5 <= 0.72 or (is_vdu and vdu3 <= 0.82 and vdu_days >= 3):
+        vdu_status = "STRONG_VDU"
+        vdu_label = "💧 Strong VDU"
+        vdu_color = "#38bdf8"
+        is_vol_drying = True
+        vdu_desc = f"Supply exhausted: 5D avg volume is {abs(vdu_pct):.0f}% below 50D baseline ({vdu5:.2f}x; 3D {vdu3:.2f}x) with {vdu_days} VDU bars in 10 sessions."
+    elif (not fire_today and not recent_fire) and (vdu5 > 1.15 or vdu3 > 1.25):
+        vdu_status = "CHURNING"
+        vdu_label = "⚠️ High Churn"
+        vdu_color = "#f59e0b"
+        is_vol_drying = False
+        vdu_desc = f"Volume NOT drying up: 5D avg volume is {vdu5:.2f}x 50D baseline (3D {vdu3:.2f}x) while still coiling — watch for supply churn."
+    elif vdu5 <= 0.88 or vdu3 <= 0.80 or (vdu_days >= 3 and vdu5 <= 1.00):
+        vdu_status = "DRYING"
+        vdu_label = "💧 Vol Drying"
+        vdu_color = "#22d3ee"
+        is_vol_drying = True
+        vdu_desc = f"Volume contracting into coil: 5D avg is {vdu5:.2f}x 50D baseline (3D {vdu3:.2f}x, {vdu_days}/10 VDU days)."
+    else:
+        vdu_status = "NORMAL"
+        vdu_label = "⚖️ Normal Vol"
+        vdu_color = "#94a3b8"
+        is_vol_drying = False
+        vdu_desc = f"Volume near 50D baseline (5D {vdu5:.2f}x · 3D {vdu3:.2f}x · {vdu_days}/10 VDU days)."
+
     act_pp = ev["pp_cnt"] if direction == "BULLISH" else ev["dist_cnt"]
+    mini_base = detect_mini_base_under_pivot(ind, t, direction, entry_pivot)
 
     return {
         "ticker": sym,
@@ -1098,7 +1336,16 @@ def evaluate_apex_squeeze_v4(
         "ud_ratio": round(float(ind["ud_ratio"][t]), 2),
         "clv": round(ev["clv"], 2),
         "is_vdu": bool(is_vdu),
-        "vdu_days_10d": int(ind["vdu_days_10d"][t]),
+        "vdu_days_10d": vdu_days,
+        "vol_dryup_3d_ratio": vdu3,
+        "vol_dryup_5d_ratio": vdu5,
+        "vol_dryup_pct": vdu_pct,
+        "pre_fire_vdu_5d": pre_vdu5,
+        "vdu_status": vdu_status,
+        "vdu_label": vdu_label,
+        "vdu_color": vdu_color,
+        "vdu_desc": vdu_desc,
+        "is_vol_drying": bool(is_vol_drying),
         "is_pocket_pivot": bool(act_pp > 0),
         "pocket_pivots_10d": int(ev["pp_cnt"]),
         "dist_days_10d": int(ev["dist_cnt"]),
@@ -1126,6 +1373,8 @@ def evaluate_apex_squeeze_v4(
         **seas_prof,
         "confluence_engines": confluence_engines,
         "confluence_count": len(confluence_engines),
+        "has_mini_base": bool(mini_base["detected"]),
+        "mini_base": mini_base,
         "movement_30d": {
             "return_5d_pct": ret_5d,
             "return_10d_pct": ret_10d,
@@ -1215,6 +1464,7 @@ def run_apex_squeeze_engine(write_output: bool = True) -> dict:
     firing_list = [x for x in all_squeezes if x["fire_today"] or x["recent_fire"] or x["trade_plan"]["dist_to_pivot_pct"] <= 1.5]
     high_sq_list = [x for x in all_squeezes if x["ttm_tier"] == "HIGH_SQUEEZE"]
     neg_gex_list = [x for x in all_squeezes if x["options_available"] and (x["net_gex"] or 0.0) < 0.0]
+    mini_base_list = [x for x in all_squeezes if x.get("has_mini_base")]
 
     sectors = sorted(set(x["sector"] for x in all_squeezes if x.get("sector")))
     elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
@@ -1227,7 +1477,10 @@ def run_apex_squeeze_engine(write_output: bool = True) -> dict:
         "firing_now_count": len(firing_list),
         "neg_gex_gamma_count": len(neg_gex_list),
         "blue_dot_squeezes": sum(1 for x in all_squeezes if x["is_blue_dot"]),
+        "mini_base_count": len(mini_base_list),
         "vdu_pocket_pivots": sum(1 for x in all_squeezes if x["is_vdu"] or x["is_pocket_pivot"]),
+        "vol_drying_count": sum(1 for x in all_squeezes if x.get("is_vol_drying")),
+        "strong_vdu_count": sum(1 for x in all_squeezes if x.get("vdu_status") in ("STRONG_VDU", "DRY_THEN_FIRE")),
         "options_matched_count": sum(1 for x in all_squeezes if x["options_available"]),
         "avg_compression_score": round(float(np.mean([x["composite_score"] for x in all_squeezes])) if all_squeezes else 0.0, 1),
     }

@@ -1303,45 +1303,91 @@ def _compute_patterns(
                     trough_idxs.append(k)
 
             swings = []
+            last_used_end = -1
             for pk in peak_idxs:
+                if pk <= last_used_end:
+                    continue
                 post_tr = [t for t in trough_idxs if t > pk]
                 if post_tr:
                     tr_idx = post_tr[0]
-                    p_hi = float(highs_arr[pk])
+                    # Expand peak forward only within [pk..tr_idx-1] so true segment high is captured
+                    seg_pk_rel = int(np.argmax(highs_arr[pk:tr_idx])) if tr_idx > pk else 0
+                    true_pk = pk + seg_pk_rel
+                    p_hi = float(highs_arr[true_pk])
                     p_lo = float(lows_arr[tr_idx])
                     depth_pct = round((p_hi - p_lo) / p_hi * 100.0, 1) if p_hi > 0 else 0.0
-                    if 2.0 <= depth_pct <= 40.0:
+                    if 2.0 <= depth_pct <= 40.0 and tr_idx > true_pk:
                         swings.append(
                             {
-                                "start_date": sub_df["date_str"].iloc[pk],
+                                "start_idx": int(true_pk),
+                                "end_idx": int(tr_idx),
+                                "start_date": sub_df["date_str"].iloc[true_pk],
                                 "start_price": round(p_hi, 2),
                                 "end_date": sub_df["date_str"].iloc[tr_idx],
                                 "end_price": round(p_lo, 2),
                                 "depth_pct": depth_pct,
                             }
                         )
-            if swings:
+                        last_used_end = tr_idx
+
+            if len(swings) >= 2:
                 colors = ["#ef4444", "#f59e0b", "#10b981", "#38bdf8"]
-                valid_waves = []
-                last_depth = 999.0
-                wave_num = 1
-                for s in swings:
-                    if s["depth_pct"] <= last_depth * 1.08 and wave_num <= 4:
-                        valid_waves.append(
-                            {
-                                "name": f"T{wave_num} Contraction",
-                                "start_date": s["start_date"],
-                                "start_price": s["start_price"],
-                                "end_date": s["end_date"],
-                                "end_price": s["end_price"],
-                                "depth_pct": s["depth_pct"],
-                                "color": colors[wave_num - 1],
-                            }
-                        )
-                        last_depth = s["depth_pct"]
-                        wave_num += 1
-                vcp_waves = valid_waves[-3:]
-                if vcp_waves:
+                best_chain = []
+                for start_i in range(len(swings)):
+                    cand = [swings[start_i]]
+                    for nxt_j in range(start_i + 1, len(swings)):
+                        prev_w = cand[-1]
+                        nxt_w = swings[nxt_j]
+                        if nxt_w["start_idx"] <= prev_w["end_idx"]:
+                            continue
+                        prev_hi, prev_lo = prev_w["start_price"], prev_w["end_price"]
+                        nxt_hi, nxt_lo = nxt_w["start_price"], nxt_w["end_price"]
+                        # Strict nested containment: subsequent H/L strictly inside preceding H/L + amplitude/depth contraction
+                        if nxt_hi > prev_hi or nxt_lo < prev_lo:
+                            continue
+                        if nxt_w["depth_pct"] > prev_w["depth_pct"] * 0.90:
+                            continue
+                        if (nxt_hi - nxt_lo) >= (prev_hi - prev_lo):
+                            continue
+                        # Intra-wave containment between prev trough and nxt trough
+                        mid_hi = highs_arr[prev_w["end_idx"] : nxt_w["end_idx"] + 1]
+                        mid_lo = lows_arr[prev_w["end_idx"] : nxt_w["end_idx"] + 1]
+                        if round(float(np.max(mid_hi)), 2) > prev_hi or round(float(np.min(mid_lo)), 2) < prev_lo:
+                            continue
+                        cand.append(nxt_w)
+                        if len(cand) >= 4:
+                            break
+                    # Check duration, right-edge containment & active-base recency (reject stale broken-out bases)
+                    if len(cand) >= 2:
+                        if (cand[0]["end_idx"] - cand[0]["start_idx"]) < 2:
+                            continue
+                        fin_end_idx = cand[-1]["end_idx"]
+                        fin_lo = cand[-1]["end_price"]
+                        if fin_end_idx < sn and float(np.min(lows_arr[fin_end_idx:])) < fin_lo * 0.998:
+                            continue
+                        t1_start_idx = cand[0]["start_idx"]
+                        t1_hi = cand[0]["start_price"]
+                        if t1_start_idx < sn and float(np.max(highs_arr[t1_start_idx:])) > t1_hi * 1.05:
+                            continue
+                        max_stale_bars = 18 if timeframe != "1W" else 10
+                        if (sn - 1 - fin_end_idx) > max_stale_bars:
+                            continue
+                        if len(cand) > len(best_chain) or (len(cand) == len(best_chain) and best_chain and cand[-1]["end_idx"] > best_chain[-1]["end_idx"]):
+                            best_chain = cand
+
+                if len(best_chain) >= 2:
+                    vcp_waves = [
+                        {
+                            "name": f"T{w_i + 1} Contraction",
+                            "start_date": w["start_date"],
+                            "start_price": w["start_price"],
+                            "end_date": w["end_date"],
+                            "end_price": w["end_price"],
+                            "depth_pct": w["depth_pct"],
+                            "color": colors[min(w_i, len(colors) - 1)],
+                        }
+                        for w_i, w in enumerate(best_chain)
+                    ]
                     vcp_pivot_price = vcp_waves[-1]["start_price"]
 
         if is_broken_downtrend:

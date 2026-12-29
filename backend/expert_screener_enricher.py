@@ -165,6 +165,74 @@ def _sync_sibling_scanners(screener_results: Dict[str, Any]) -> Dict[str, List[s
             })
         screener_results["emerging_leaders"] = items
 
+    # 4b. IPO Leaders (Non-ETF $500M+ Post-IPO Stage 2 & AVWAP Leaders)
+    ipo_l = _load_json("ipo_leaders.json")
+    if isinstance(ipo_l, dict) and isinstance(ipo_l.get("leaders"), list):
+        items = []
+        for l_row in ipo_l["leaders"]:
+            tk = str(l_row.get("ticker", "")).upper().strip()
+            if not tk:
+                continue
+            items.append({
+                "ticker": tk,
+                "metric": str(l_row.get("metric") or ""),
+                "score": float(l_row.get("score") or 75),
+                "price": l_row.get("price"),
+                "ipo_date": l_row.get("ipo_date"),
+                "trading_days_old": l_row.get("trading_days_old"),
+                "ipo_age_label": l_row.get("ipo_age_label"),
+                "setup_type": l_row.get("setup_type"),
+                "setup_color": l_row.get("setup_color"),
+                "pct_from_ipo_ath": l_row.get("pct_from_ipo_ath"),
+                "vs_ipo_avwap_pct": l_row.get("vs_ipo_avwap_pct"),
+                "rs_vs_spy_pct": l_row.get("rs_vs_spy_pct"),
+                "is_rs_new_high": bool(l_row.get("is_rs_new_high", False)),
+                "up_down_vol_ratio": l_row.get("up_down_vol_ratio"),
+                "has_pocket_pivot": bool(l_row.get("has_pocket_pivot", False)),
+                "entry_pivot": l_row.get("entry_pivot"),
+                "stop_loss": l_row.get("stop_loss"),
+                "risk_pct": l_row.get("risk_pct"),
+            })
+        screener_results["ipo_leaders"] = items
+
+    # 4c. Gap Finder (>=7% Gap Filled / Impending Fill / Approaching Unfilled Gap)
+    gf_data = _load_json("gap_finder.json")
+    if isinstance(gf_data, dict) and isinstance(gf_data.get("results"), list):
+        items = []
+        for g_row in gf_data["results"]:
+            tk = str(g_row.get("ticker", "")).upper().strip()
+            if not tk:
+                continue
+            items.append({
+                "ticker": tk,
+                "metric": str(g_row.get("metric") or ""),
+                "score": float(g_row.get("score") or 75),
+                "price": g_row.get("price"),
+                "gap_pct": g_row.get("gap_pct"),
+                "abs_gap_pct": g_row.get("abs_gap_pct"),
+                "gap_direction": g_row.get("gap_direction"),
+                "gap_status": g_row.get("gap_status"),
+                "gap_status_label": g_row.get("gap_status_label"),
+                "gap_status_color": g_row.get("gap_status_color"),
+                "fill_recency": g_row.get("fill_recency"),
+                "gap_date": g_row.get("gap_date"),
+                "gap_age_days": g_row.get("gap_age_days"),
+                "gap_origin": g_row.get("gap_origin"),
+                "gap_edge": g_row.get("gap_edge"),
+                "gap_mid": g_row.get("gap_mid"),
+                "pct_filled": g_row.get("pct_filled"),
+                "dist_to_gap_edge_pct": g_row.get("dist_to_gap_edge_pct"),
+                "dist_to_fill_pct": g_row.get("dist_to_fill_pct"),
+                "gap_day_rvol": g_row.get("gap_day_rvol"),
+                "recent_rvol": g_row.get("recent_rvol"),
+                "entry_pivot": g_row.get("entry_pivot"),
+                "stop_loss": g_row.get("stop_loss"),
+                "risk_pct": g_row.get("risk_pct"),
+                "target_1": g_row.get("target_1"),
+                "target_2": g_row.get("target_2"),
+            })
+        screener_results["gap_finder"] = items
+
     # 5. Wick Supply Absorption
     wa = _load_json("wick_absorption_results.json")
     if isinstance(wa, dict) and isinstance(wa.get("results"), list):

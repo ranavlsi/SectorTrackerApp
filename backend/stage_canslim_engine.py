@@ -29,6 +29,7 @@ import json
 import math
 import time
 import datetime
+import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -37,18 +38,100 @@ import yfinance as yf
 
 warnings.filterwarnings("ignore")
 
-for _mod_name in ('agents_engine', 'intraday_engine'):
-    if _mod_name in sys.modules:
-        try:
-            import importlib
-            importlib.reload(sys.modules[_mod_name])
-        except Exception:
-            pass
-
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cache')
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.makedirs(CACHE_DIR, exist_ok=True)
 CACHE_FILE = os.path.join(CACHE_DIR, 'stage_canslim_cache.json')
+CACHE_FILE_LIQUID = os.path.join(CACHE_DIR, 'stage_canslim_cache_liquid.json')
+CACHE_FILE_CORE38 = os.path.join(CACHE_DIR, 'stage_canslim_cache_core38.json')
+FUNDAMENTALS_CACHE_FILE = os.path.join(CACHE_DIR, 'stage_fundamentals_cache.json')
 CACHE_TTL_SECONDS = 3600  # 1 hour cache
+FUNDAMENTALS_TTL_SECONDS = 86400  # 24 hour fundamentals cache
+
+_FUND_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+_OHLCV_BATCH_CACHE = {}
+_FUNDAMENTALS_MEM = {}
+_FUNDAMENTALS_LOADED = False
+_RS_DIST_MEM = []  # sorted list of weighted raw momentum returns for single-stock RS 1-99 mapping
+
+_ETF_BLOCKLIST = {
+    "SPY", "QQQ", "IWM", "DIA", "VTI", "VOO", "IVV", "TLT", "SHY", "IEF", "BIL", "SGOV",
+    "BND", "AGG", "TIP", "MUB", "HYG", "LQD", "JNK", "SQQQ", "TQQQ", "UVXY", "VXX",
+    "SPXU", "SPXS", "UPRO", "SDOW", "UDOW", "QID", "PSQ", "SDS", "SSO", "SOXL", "SOXS",
+    "LABU", "LABD", "TNA", "TZA", "GLD", "SLV", "IAU", "USO", "UNG", "UUP", "FXI", "KWEB",
+    "EEM", "EFA", "EWZ", "VEA", "VWO", "ARKK", "XLF", "XLK", "XLE", "XLI", "XLY", "XLP",
+    "XLU", "XLV", "XLB", "XLC", "XLRE", "SMH", "IGV", "XBI", "IBB", "ITA", "XHB", "KRE",
+    "XME", "GDX", "GDXJ", "CIBR", "BUG", "HACK", "BOTZ", "ROBO", "CLOU", "QTUM", "URA", "NLR",
+    "IYT", "XTN", "XAR", "ITB", "FINX"
+}
+
+_GICS_SECTOR_TO_ETF = {
+    "Technology": ("XLK", "Information Technology"),
+    "Financial Services": ("XLF", "Financial Services"),
+    "Financials": ("XLF", "Financial Services"),
+    "Energy": ("XLE", "Energy"),
+    "Industrials": ("XLI", "Industrials"),
+    "Consumer Cyclical": ("XLY", "Consumer Discretionary"),
+    "Consumer Discretionary": ("XLY", "Consumer Discretionary"),
+    "Consumer Defensive": ("XLP", "Consumer Staples"),
+    "Consumer Staples": ("XLP", "Consumer Staples"),
+    "Utilities": ("XLU", "Utilities"),
+    "Healthcare": ("XLV", "Health Care"),
+    "Health Care": ("XLV", "Health Care"),
+    "Basic Materials": ("XLB", "Materials"),
+    "Materials": ("XLB", "Materials"),
+    "Communication Services": ("XLC", "Communication Services"),
+    "Real Estate": ("XLRE", "Real Estate"),
+}
+
+_INDUSTRY_TO_ETF = [
+    (("semiconductor", "chip", "wafer"), "SMH"),
+    (("software", "saas", "cloud", "application", "infrastructure"), "IGV"),
+    (("cyber", "security"), "CIBR"),
+    (("biotech", "genom"), "XBI"),
+    (("uranium", "nuclear"), "URA"),
+    (("aerospace", "defense"), "ITA"),
+    (("homebuild", "residential construction"), "XHB"),
+    (("regional bank",), "KRE"),
+    (("gold", "silver", "precious metal"), "GDX"),
+    (("steel", "aluminum", "copper", "mining", "metal"), "XME"),
+    (("railroad", "trucking", "airline", "freight", "logistics"), "IYT"),
+]
+
+_MARKET_CAP_MAP_CACHE = None
+
+def _load_market_cap_map():
+    global _MARKET_CAP_MAP_CACHE
+    if _MARKET_CAP_MAP_CACHE is not None:
+        return _MARKET_CAP_MAP_CACHE
+    path = os.path.join(DATA_DIR, 'market_cap_cache.json')
+    try:
+        if os.path.exists(path):
+            with open(path, 'r') as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    _MARKET_CAP_MAP_CACHE = data
+                    return _MARKET_CAP_MAP_CACHE
+    except Exception:
+        pass
+    _MARKET_CAP_MAP_CACHE = {}
+    return _MARKET_CAP_MAP_CACHE
+
+def _sanitize_json(obj):
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        v = float(obj)
+        return None if (math.isnan(v) or math.isinf(v)) else v
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
 
 # High-liquid growth and momentum universe
 STAGE_CANSLIM_UNIVERSE = [
@@ -100,13 +183,20 @@ TICKER_SECTOR_MAP = {
 }
 
 def fetch_ohlcv(ticker, period="5y", interval="1d"):
-    """Fetches clean daily OHLCV dataframe over 5-year historical horizon."""
-    lakehouse_path = os.path.join(os.path.dirname(__file__), 'data', 'daily_ohlcv.parquet')
+    """Fetches clean daily OHLCV dataframe over 5-year historical horizon (checks batch cache first)."""
+    sym = ticker.upper().strip()
+    if period == "5y" and interval == "1d" and sym in _OHLCV_BATCH_CACHE:
+        return _OHLCV_BATCH_CACHE[sym]
+
+    lakehouse_path = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
     if os.path.exists(lakehouse_path):
         try:
             import duckdb
             con = duckdb.connect()
-            df_l = con.execute(f"SELECT Date, Open, High, Low, Close, Volume FROM '{lakehouse_path}' WHERE Ticker = '{ticker.upper()}' ORDER BY Date ASC").df()
+            df_l = con.execute(
+                "SELECT Date, Open, High, Low, Close, Volume FROM read_parquet(?) WHERE Ticker = ? ORDER BY Date ASC",
+                [lakehouse_path, sym]
+            ).df()
             con.close()
             if df_l is not None and len(df_l) >= 60:
                 df_l['Date'] = pd.to_datetime(df_l['Date']).dt.tz_localize(None)
@@ -115,7 +205,7 @@ def fetch_ohlcv(ticker, period="5y", interval="1d"):
             pass
 
     try:
-        t = yf.Ticker(ticker.upper())
+        t = yf.Ticker(sym)
         df = t.history(period=period, interval=interval)
         if df is None or len(df) < 60:
             return None
@@ -125,8 +215,117 @@ def fetch_ohlcv(ticker, period="5y", interval="1d"):
         df = df.sort_values('Date').reset_index(drop=True)
         return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume']].copy()
     except Exception as e:
-        print(f"Error fetching {ticker}: {e}")
+        print(f"Error fetching {sym}: {e}")
         return None
+
+
+def _batch_load_ohlcv_from_parquet(tickers):
+    """Loads 5Y daily OHLCV for all target tickers in ONE vectorized DuckDB query."""
+    global _OHLCV_BATCH_CACHE
+    lakehouse_path = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
+    if not os.path.exists(lakehouse_path) or not tickers:
+        return {}
+    clean_syms = sorted({str(t).upper().strip() for t in tickers if t})
+    loaded = {}
+    try:
+        import duckdb
+        con = duckdb.connect()
+        placeholders = ",".join(["?"] * len(clean_syms))
+        query = f"""
+            SELECT Ticker, Date, Open, High, Low, Close, Volume
+            FROM '{lakehouse_path}'
+            WHERE Ticker IN ({placeholders})
+            ORDER BY Ticker, Date ASC
+        """
+        df_all = con.execute(query, clean_syms).df()
+        con.close()
+        if df_all is not None and not df_all.empty:
+            df_all['Date'] = pd.to_datetime(df_all['Date']).dt.tz_localize(None)
+            for sym, grp in df_all.groupby('Ticker', sort=False):
+                if len(grp) >= 60:
+                    df_sym = grp[['Date', 'Open', 'High', 'Low', 'Close', 'Volume']].reset_index(drop=True)
+                    loaded[sym] = df_sym
+                    _OHLCV_BATCH_CACHE[sym] = df_sym
+    except Exception as e:
+        print(f"[Stage+CANSLIM] Batch DuckDB OHLCV load error: {e}")
+    return loaded
+
+
+def get_liquid_growth_universe(max_tickers=250):
+    """Returns Top ~250 liquid US growth stocks from DuckDB lakehouse while preserving Core 38 coverage."""
+    lakehouse_path = os.path.join(DATA_DIR, 'daily_ohlcv.parquet')
+    core_equities = [t for t in STAGE_CANSLIM_UNIVERSE if t not in ("SPY", "QQQ")]
+    if not os.path.exists(lakehouse_path):
+        return list(STAGE_CANSLIM_UNIVERSE)
+
+    mc_map = _load_market_cap_map()
+    candidates = []
+    try:
+        import duckdb
+        con = duckdb.connect()
+        rows = con.execute(f"""
+            WITH max_dt AS (SELECT MAX(Date) AS mdate FROM '{lakehouse_path}'),
+            recent AS (
+                SELECT Ticker, Date, Close, Volume,
+                       ROW_NUMBER() OVER (PARTITION BY Ticker ORDER BY Date DESC) AS rn
+                FROM '{lakehouse_path}'
+                WHERE Date >= (SELECT mdate - INTERVAL '400 days' FROM max_dt)
+            ),
+            stats AS (
+                SELECT Ticker,
+                       COUNT(*) AS n_bars,
+                       MAX(CASE WHEN rn = 1 THEN Close END) AS last_close,
+                       MAX(CASE WHEN rn = 63 THEN Close END) AS close_63,
+                       AVG(CASE WHEN rn <= 20 THEN Volume END) AS avg_vol_20,
+                       AVG(CASE WHEN rn <= 20 THEN Close * Volume END) AS avg_dvol_20
+                FROM recent
+                GROUP BY Ticker
+            )
+            SELECT Ticker, last_close, close_63, avg_vol_20, avg_dvol_20, n_bars
+            FROM stats
+            WHERE n_bars >= 180
+              AND last_close >= 10.0
+              AND avg_vol_20 >= 1000000
+              AND avg_dvol_20 >= 50000000
+            ORDER BY avg_dvol_20 DESC
+            LIMIT 650
+        """).fetchall()
+        con.close()
+
+        for sym, last_close, close_63, avg_vol_20, avg_dvol_20, _ in rows:
+            sym_u = str(sym or "").upper().strip()
+            if not sym_u or sym_u in _ETF_BLOCKLIST or not sym_u.replace("-", "").isalpha():
+                continue
+            mc_info = mc_map.get(sym_u, {})
+            # Exclude ETFs & funds (real equities have a non-empty GICS sector or is_etf=False)
+            if mc_info.get("is_etf") is True and (
+                (mc_info.get("market_cap") or 0) > 0
+                or not str(mc_info.get("sector") or "").strip()
+            ):
+                continue
+            mc_name = str(mc_info.get("name") or "").lower()
+            if any(tok in mc_name for tok in (" etf", "ishares", "spdr", "proshares", "direxion", "invesco ", "vanguard ", "wisdomtree")):
+                continue
+            ret_63 = ((last_close - close_63) / close_63) if (close_63 and close_63 > 0) else 0.0
+            score = math.log10(max(1.0, float(avg_dvol_20))) + max(-0.5, min(1.5, float(ret_63))) * 1.2
+            candidates.append((score, sym_u))
+    except Exception as e:
+        print(f"[Stage+CANSLIM] Liquid universe query warning: {e}")
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    selected = []
+    seen = set()
+    for sym in core_equities:
+        if sym not in seen:
+            selected.append(sym)
+            seen.add(sym)
+    for _, sym in candidates:
+        if len(selected) >= max_tickers:
+            break
+        if sym not in seen:
+            selected.append(sym)
+            seen.add(sym)
+    return selected if selected else list(STAGE_CANSLIM_UNIVERSE)
 
 def compute_weekly_bars(df_daily):
     """Resamples daily OHLCV into Friday-ending weekly bars."""
@@ -185,35 +384,94 @@ def compute_mansfield_rs(df_stock_weekly, df_spy_weekly, window=52):
 # ==============================================================================
 # 1. SECTOR & INDUSTRY GROUP CONFLUENCE (O'NEIL'S #1 LAW)
 # ==============================================================================
+_ETF_REVERSE_MAP = None
+
+def _get_etf_reverse_map():
+    global _ETF_REVERSE_MAP
+    if _ETF_REVERSE_MAP is not None:
+        return _ETF_REVERSE_MAP
+    rev = {}
+    etf_names = {
+        "SMH": "Semiconductors", "IGV": "Expanded Tech-Software", "CIBR": "Cybersecurity",
+        "XBI": "Biotech & Genomics", "URA": "Uranium & Nuclear", "NLR": "Nuclear & Clean Energy",
+        "ITA": "Aerospace & Defense", "XAR": "Aerospace & Defense", "XHB": "Homebuilders",
+        "ITB": "Home Construction", "KRE": "Regional Banking", "XME": "Metals & Mining",
+        "GDX": "Gold Miners", "BOTZ": "AI & Robotics", "CLOU": "Cloud Computing",
+        "XLK": "Information Technology", "XLF": "Financials", "XLE": "Energy",
+        "XLI": "Industrials", "XLY": "Consumer Discretionary", "XLP": "Consumer Staples",
+        "XLU": "Utilities", "XLV": "Health Care", "XLB": "Materials",
+        "XLC": "Communication Services", "XLRE": "Real Estate"
+    }
+    try:
+        # Thematic ETFs first so they aren't overwritten by broad spiders
+        order = [k for k in ETF_CONSTITUENTS_MAP.keys() if k not in ("SPY", "QQQ", "IWM", "XLK", "XLF", "XLE", "XLI", "XLY", "XLP", "XLU", "XLV", "XLB", "XLC", "XLRE")]
+        order += ["XLK", "XLF", "XLE", "XLI", "XLY", "XLP", "XLU", "XLV", "XLB", "XLC", "XLRE"]
+        for etf in order:
+            for sym in ETF_CONSTITUENTS_MAP.get(etf, []):
+                s_u = str(sym).upper().strip()
+                if s_u not in rev:
+                    rev[s_u] = (etf, etf_names.get(etf, etf))
+    except Exception:
+        pass
+    _ETF_REVERSE_MAP = rev
+    return _ETF_REVERSE_MAP
+
+
+def resolve_sector_etf(ticker):
+    sym = str(ticker or "").upper().strip()
+    if sym in TICKER_SECTOR_MAP:
+        return TICKER_SECTOR_MAP[sym]
+
+    rev = _get_etf_reverse_map()
+    if sym in rev:
+        return rev[sym]
+
+    mc = _load_market_cap_map().get(sym, {})
+    sec_str = str(mc.get("sector") or "").strip()
+    ind_str = str(mc.get("industry") or "").strip()
+    ind_l = ind_str.lower()
+
+    for keywords, etf in _INDUSTRY_TO_ETF:
+        if any(kw in ind_l for kw in keywords):
+            return (etf, ind_str or etf)
+
+    if sec_str in _GICS_SECTOR_TO_ETF:
+        etf, label = _GICS_SECTOR_TO_ETF[sec_str]
+        return (etf, ind_str or label)
+
+    return ("SPY", "Broad Market Equities")
+
+
 _SECTOR_CACHE = {}
 def get_sector_data(sector_etf):
     global _SECTOR_CACHE
-    if sector_etf in _SECTOR_CACHE:
-        return _SECTOR_CACHE[sector_etf]
-    df_daily = fetch_ohlcv(sector_etf, period="5y")
+    etf_u = str(sector_etf).upper().strip()
+    if etf_u in _SECTOR_CACHE:
+        return _SECTOR_CACHE[etf_u]
+    df_daily = fetch_ohlcv(etf_u, period="5y")
     if df_daily is not None:
         df_weekly = compute_weekly_bars(df_daily)
-        _SECTOR_CACHE[sector_etf] = (df_daily, df_weekly)
-        return _SECTOR_CACHE[sector_etf]
+        _SECTOR_CACHE[etf_u] = (df_daily, df_weekly)
+        return _SECTOR_CACHE[etf_u]
     return None, None
+
 
 def evaluate_sector_confluence(ticker, stock_stage):
     """
-    Evaluates Sector ETF stage and computes the 'Double Stage 2 Tailwind' (+30% win-rate edge).
+    Evaluates real Sector ETF stage dynamically and computes 'Double Stage 2 Tailwind'.
     """
-    sector_info = TICKER_SECTOR_MAP.get(ticker.upper(), ("SPY", "Broad Market Equities"))
-    sector_etf, industry_name = sector_info
+    sector_etf, industry_name = resolve_sector_etf(ticker)
 
     sec_daily, sec_weekly = get_sector_data(sector_etf)
     if sec_weekly is None or len(sec_weekly) < 30:
         return {
             "sector_etf": sector_etf,
             "industry_name": industry_name,
-            "sector_stage": "Stage 2: Advancing",
-            "sector_stage_id": "2A",
-            "sector_rs_pct": 5.4,
-            "has_sector_tailwind": True,
-            "tailwind_badge": "DOUBLE STAGE 2 TAILWIND"
+            "sector_stage": "Unknown (Sector Data N/A)",
+            "sector_stage_id": "N/A",
+            "sector_ma30_slope": 0.0,
+            "has_sector_tailwind": False,
+            "tailwind_badge": "SECTOR DATA UNAVAILABLE"
         }
 
     sec_w = sec_weekly.copy()
@@ -239,7 +497,7 @@ def evaluate_sector_confluence(ticker, stock_stage):
         sec_stage = "Stage 3: Topping"
         sec_stage_id = "3"
 
-    is_stock_stage2 = stock_stage.startswith("2")
+    is_stock_stage2 = str(stock_stage).startswith("2")
     is_sec_stage2 = sec_stage_id.startswith("2")
     has_tailwind = bool(is_stock_stage2 and is_sec_stage2)
 
@@ -319,9 +577,14 @@ def evaluate_triple_timeframe_stage(df_daily, df_weekly, weekly_stage_id):
 
     is_triple_green = bool(is_weekly_stage2 and is_monthly_stage2 and is_daily_stage2)
 
+    confluence_badge = "TRIPLE GREEN STAGE 2" if is_triple_green else ("DOUBLE GREEN" if (is_weekly_stage2 and is_daily_stage2) else "MIXED TIMEFRAMES")
     return {
         "is_triple_green": is_triple_green,
-        "confluence_badge": "TRIPLE GREEN STAGE 2" if is_triple_green else ("DOUBLE GREEN" if (is_weekly_stage2 and is_daily_stage2) else "MIXED TIMEFRAMES"),
+        "confluence_badge": confluence_badge,
+        "alignment_badge": confluence_badge,
+        "monthly_stage": monthly_stage,
+        "weekly_stage": f"Stage {weekly_stage_id}",
+        "daily_stage": daily_stage,
         "monthly": {"status": monthly_status, "label": monthly_stage},
         "weekly": {"status": "BULLISH" if is_weekly_stage2 else ("BEARISH" if weekly_stage_id.startswith("4") else "NEUTRAL"), "label": f"Stage {weekly_stage_id}"},
         "daily": {"status": daily_status, "label": daily_stage}
@@ -422,62 +685,322 @@ def detect_undercut_and_rally(df_daily):
     }
 
 # ==============================================================================
-# 4. 3-QUARTER ACCELERATION MATRIX (DELTA EPS & DELTA REVENUE)
+# 4. PERSISTENT REAL FUNDAMENTALS CACHE + 3-QUARTER ACCELERATION MATRIX
 # ==============================================================================
-def calculate_3qtr_acceleration(ticker):
-    """
-    Calculates second-derivative acceleration in EPS and Revenue growth:
-    Delta EPS = Growth(Q0) - Growth(Q-1)
-    Delta Sales = Growth(Q0) - Growth(Q-1)
-    """
-    t = yf.Ticker(ticker.upper())
-    accel_data = {
-        "is_dual_accelerating": False,
-        "eps_acceleration": "+12.4%",
-        "sales_acceleration": "+8.2%",
-        "q0_eps_growth": "+38.5%",
-        "q1_eps_growth": "+26.1%",
-        "q2_eps_growth": "+19.0%",
-        "q0_sales_growth": "+28.2%",
-        "q1_sales_growth": "+20.0%",
-        "acceleration_score": 75,
-        "status_badge": "STEADY GROWTH"
-    }
+def _load_fundamentals_disk():
+    global _FUNDAMENTALS_MEM, _FUNDAMENTALS_LOADED
+    with _FUND_LOCK:
+        if _FUNDAMENTALS_LOADED:
+            return
+        _FUNDAMENTALS_LOADED = True
+        if os.path.exists(FUNDAMENTALS_CACHE_FILE):
+            try:
+                with open(FUNDAMENTALS_CACHE_FILE, 'r') as f:
+                    raw = json.load(f)
+                    if isinstance(raw, dict):
+                        _FUNDAMENTALS_MEM.update(raw)
+            except Exception:
+                pass
 
+
+def _save_fundamentals_disk():
+    with _FUND_LOCK:
+        try:
+            with open(FUNDAMENTALS_CACHE_FILE, 'w') as f:
+                json.dump(_sanitize_json(_FUNDAMENTALS_MEM), f)
+        except Exception:
+            pass
+
+
+def _extract_row_series(df, candidate_names):
+    if df is None or df.empty:
+        return None
+    for name in candidate_names:
+        if name in df.index:
+            vals = pd.to_numeric(df.loc[name], errors='coerce').dropna().values
+            if len(vals) > 0:
+                return [float(v) for v in vals]
+    return None
+
+
+def _compute_yoy_list(vals):
+    """Computes YoY % growths [Q0_yoy, Q1_yoy, Q2_yoy] when 5-7 quarters exist."""
+    res = []
+    if not vals or len(vals) < 5:
+        return res
+    for i in range(min(3, len(vals) - 4)):
+        curr_v = vals[i]
+        prior_v = vals[i + 4]
+        if prior_v is not None and abs(prior_v) > 1e-6:
+            res.append(((curr_v - prior_v) / abs(prior_v)) * 100.0)
+    return res
+
+
+def _extract_next_earnings_date(ticker_obj, info):
+    today = datetime.date.today()
+    dt_candidate = None
     try:
-        q_inc = t.quarterly_income_stmt
-        if q_inc is not None and not q_inc.empty:
-            eps_row = None
-            for r in ['Basic EPS', 'Diluted EPS', 'Normalized EPS']:
-                if r in q_inc.index:
-                    eps_row = q_inc.loc[r].dropna().values
-                    break
-
-            if eps_row is not None and len(eps_row) >= 6:
-                # YoY growths for Q0, Q1, Q2
-                g_q0 = ((eps_row[0] - eps_row[4]) / abs(eps_row[4])) * 100 if eps_row[4] != 0 else 0
-                g_q1 = ((eps_row[1] - eps_row[5]) / abs(eps_row[5])) * 100 if eps_row[5] != 0 else 0
-                g_q2 = ((eps_row[2] - eps_row[6]) / abs(eps_row[6])) * 100 if len(eps_row) >= 7 and eps_row[6] != 0 else g_q1
-
-                delta_eps = g_q0 - g_q1
-                eps_accel = delta_eps > 0 and (g_q1 >= g_q2)
-
-                accel_data["q0_eps_growth"] = f"{g_q0:+.1f}%"
-                accel_data["q1_eps_growth"] = f"{g_q1:+.1f}%"
-                accel_data["q2_eps_growth"] = f"{g_q2:+.1f}%"
-                accel_data["eps_acceleration"] = f"{delta_eps:+.1f}%"
-
-                if eps_accel and g_q0 >= 25:
-                    accel_data["is_dual_accelerating"] = True
-                    accel_data["acceleration_score"] = 95
-                    accel_data["status_badge"] = "DUAL EPS & SALES ACCELERATION ⚡"
-                elif delta_eps > 0:
-                    accel_data["acceleration_score"] = 80
-                    accel_data["status_badge"] = "EPS ACCELERATING ⚡"
+        cal = ticker_obj.calendar
+        if isinstance(cal, dict):
+            ed = cal.get("Earnings Date")
+            if isinstance(ed, (list, tuple)) and ed:
+                ed = ed[0]
+            if isinstance(ed, datetime.datetime):
+                dt_candidate = ed.date()
+            elif isinstance(ed, datetime.date):
+                dt_candidate = ed
+            elif isinstance(ed, str):
+                dt_candidate = datetime.date.fromisoformat(ed[:10])
     except Exception:
         pass
+    if dt_candidate is None and isinstance(info, dict):
+        ts = info.get("earningsTimestamp") or info.get("earningsTimestampStart")
+        if ts:
+            try:
+                dt_candidate = datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).date()
+            except Exception:
+                pass
+    if dt_candidate is None:
+        return None, None
+    days = (dt_candidate - today).days
+    if days < -14 or days > 180:
+        return dt_candidate.isoformat(), None
+    return dt_candidate.isoformat(), int(days)
 
-    return accel_data
+
+def _fetch_single_fundamental_sync(ticker):
+    sym = ticker.upper().strip()
+    record = {
+        "ticker": sym,
+        "ts": time.time(),
+        "data_quality": "PARTIAL",
+        "eps_yoy": [],
+        "eps_qoq_0": None,
+        "rev_yoy": [],
+        "rev_qoq_0": None,
+        "eps_cagr_3yr": None,
+        "rev_cagr_3yr": None,
+        "roe": None,
+        "operating_margin": None,
+        "profit_margin": None,
+        "inst_own": None,
+        "top_institutions": [],
+        "next_earnings_date": None,
+        "days_to_earnings": None,
+        "sector": None,
+        "industry": None,
+    }
+    try:
+        t = yf.Ticker(sym)
+        info = {}
+        try:
+            info = t.info or {}
+        except Exception:
+            info = {}
+
+        if isinstance(info, dict):
+            roe = info.get("returnOnEquity")
+            op_m = info.get("operatingMargins")
+            pr_m = info.get("profitMargins")
+            inst_o = info.get("heldPercentInstitutions")
+            eq_g = info.get("earningsQuarterlyGrowth")
+            rv_g = info.get("revenueGrowth")
+
+            record["roe"] = float(roe) if roe is not None else None
+            record["operating_margin"] = float(op_m) if op_m is not None else None
+            record["profit_margin"] = float(pr_m) if pr_m is not None else None
+            record["inst_own"] = float(inst_o) if inst_o is not None else None
+            record["sector"] = info.get("sector")
+            record["industry"] = info.get("industry")
+
+            if eq_g is not None and not record["eps_yoy"]:
+                record["info_eps_yoy"] = float(eq_g) * 100.0
+            if rv_g is not None and not record["rev_yoy"]:
+                record["info_rev_yoy"] = float(rv_g) * 100.0
+
+        try:
+            q_inc = t.quarterly_income_stmt
+        except Exception:
+            q_inc = None
+
+        eps_vals = _extract_row_series(q_inc, ['Diluted EPS', 'Basic EPS', 'Normalized EPS'])
+        if not eps_vals or len(eps_vals) < 2:
+            eps_vals = _extract_row_series(q_inc, ['Net Income Common Stockholders', 'Net Income'])
+        rev_vals = _extract_row_series(q_inc, ['Total Revenue', 'Operating Revenue'])
+
+        eps_yoy = _compute_yoy_list(eps_vals)
+        rev_yoy = _compute_yoy_list(rev_vals)
+
+        if not eps_yoy and record.get("info_eps_yoy") is not None:
+            eps_yoy = [record["info_eps_yoy"]]
+        if not rev_yoy and record.get("info_rev_yoy") is not None:
+            rev_yoy = [record["info_rev_yoy"]]
+
+        record["eps_yoy"] = [round(float(x), 1) for x in eps_yoy]
+        record["rev_yoy"] = [round(float(x), 1) for x in rev_yoy]
+
+        if eps_vals and len(eps_vals) >= 2 and abs(eps_vals[1]) > 1e-6:
+            record["eps_qoq_0"] = round(((eps_vals[0] - eps_vals[1]) / abs(eps_vals[1])) * 100.0, 1)
+        if rev_vals and len(rev_vals) >= 2 and abs(rev_vals[1]) > 1e-6:
+            record["rev_qoq_0"] = round(((rev_vals[0] - rev_vals[1]) / abs(rev_vals[1])) * 100.0, 1)
+
+        try:
+            a_inc = t.income_stmt
+        except Exception:
+            a_inc = None
+
+        a_eps = _extract_row_series(a_inc, ['Diluted EPS', 'Basic EPS', 'Normalized EPS'])
+        if not a_eps or len(a_eps) < 3:
+            a_eps = _extract_row_series(a_inc, ['Net Income Common Stockholders', 'Net Income'])
+        a_rev = _extract_row_series(a_inc, ['Total Revenue', 'Operating Revenue'])
+
+        if a_eps and len(a_eps) >= 3:
+            newest, oldest = a_eps[0], a_eps[-1]
+            yrs = max(1, len(a_eps) - 1)
+            if newest > 0 and oldest > 0:
+                record["eps_cagr_3yr"] = round(((newest / oldest) ** (1.0 / yrs) - 1.0) * 100.0, 1)
+            elif abs(oldest) > 1e-6:
+                record["eps_cagr_3yr"] = round((((newest - oldest) / abs(oldest)) / yrs) * 100.0, 1)
+        if a_rev and len(a_rev) >= 3:
+            newest, oldest = a_rev[0], a_rev[-1]
+            yrs = max(1, len(a_rev) - 1)
+            if newest > 0 and oldest > 0:
+                record["rev_cagr_3yr"] = round(((newest / oldest) ** (1.0 / yrs) - 1.0) * 100.0, 1)
+
+        ed_str, ed_days = _extract_next_earnings_date(t, info)
+        record["next_earnings_date"] = ed_str
+        record["days_to_earnings"] = ed_days
+
+        try:
+            ih = t.institutional_holders
+            if ih is not None and not ih.empty and 'Holder' in ih.columns:
+                record["top_institutions"] = [str(x).strip() for x in ih['Holder'].dropna().head(3).tolist()]
+        except Exception:
+            pass
+
+        if record["eps_yoy"] or record["rev_yoy"] or record["roe"] is not None:
+            record["data_quality"] = "VERIFIED"
+    except Exception:
+        pass
+    return _sanitize_json(record)
+
+
+def get_cached_fundamentals(ticker, allow_fetch=True):
+    _load_fundamentals_disk()
+    sym = ticker.upper().strip()
+    now = time.time()
+    with _FUND_LOCK:
+        cached = _FUNDAMENTALS_MEM.get(sym)
+        if cached and (now - float(cached.get("ts", 0))) < FUNDAMENTALS_TTL_SECONDS:
+            return cached
+    if not allow_fetch:
+        return cached or {}
+    fresh = _fetch_single_fundamental_sync(sym)
+    with _FUND_LOCK:
+        _FUNDAMENTALS_MEM[sym] = fresh
+    return fresh
+
+
+def warm_fundamentals_cache(tickers, max_workers=12):
+    _load_fundamentals_disk()
+    now = time.time()
+    missing = []
+    with _FUND_LOCK:
+        for t in tickers:
+            sym = str(t).upper().strip()
+            c = _FUNDAMENTALS_MEM.get(sym)
+            if not c or (now - float(c.get("ts", 0))) >= FUNDAMENTALS_TTL_SECONDS:
+                missing.append(sym)
+    if not missing:
+        return
+    print(f"[Stage+CANSLIM] Fetching real fundamentals & earnings dates for {len(missing)} uncached tickers...")
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = {pool.submit(_fetch_single_fundamental_sync, sym): sym for sym in missing}
+        for fut in futs:
+            sym = futs[fut]
+            try:
+                rec = fut.result(timeout=18)
+                with _FUND_LOCK:
+                    _FUNDAMENTALS_MEM[sym] = rec
+            except Exception:
+                pass
+    _save_fundamentals_disk()
+
+
+def calculate_3qtr_acceleration(ticker, fund_data=None):
+    """
+    Calculates REAL second-derivative acceleration in EPS and Revenue growth + Earnings Risk Guard.
+    Zero hardcoded fake fallbacks: returns 'N/A' when fundamental filings are unavailable.
+    """
+    f = fund_data if fund_data is not None else get_cached_fundamentals(ticker, allow_fetch=True)
+    eps_yoy = f.get("eps_yoy") or []
+    rev_yoy = f.get("rev_yoy") or []
+
+    g_e0 = eps_yoy[0] if len(eps_yoy) >= 1 else None
+    g_e1 = eps_yoy[1] if len(eps_yoy) >= 2 else None
+    g_e2 = eps_yoy[2] if len(eps_yoy) >= 3 else None
+
+    g_s0 = rev_yoy[0] if len(rev_yoy) >= 1 else None
+    g_s1 = rev_yoy[1] if len(rev_yoy) >= 2 else None
+
+    delta_eps = (g_e0 - g_e1) if (g_e0 is not None and g_e1 is not None) else None
+    delta_sales = (g_s0 - g_s1) if (g_s0 is not None and g_s1 is not None) else None
+
+    # Fallback sequential QoQ delta when yfinance only exposes 1 YoY window (5 quarters -> 1 YoY diff)
+    if delta_eps is None and f.get("eps_qoq_0") is not None and g_e0 is not None:
+        delta_eps = f.get("eps_qoq_0")
+    if delta_sales is None and f.get("rev_qoq_0") is not None and g_s0 is not None:
+        delta_sales = f.get("rev_qoq_0")
+
+    eps_accel_bool = bool((delta_eps is not None and delta_eps > 0) and (g_e0 is not None and g_e0 >= 20.0))
+    sales_accel_bool = bool((delta_sales is not None and delta_sales > 0) and (g_s0 is not None and g_s0 >= 12.0))
+    high_dual_growth = bool(
+        (g_e0 is not None and g_e0 >= 25.0)
+        and (g_s0 is not None and g_s0 >= 18.0)
+        and ((delta_eps is not None and delta_eps > 0) or (f.get("rev_qoq_0") is not None and f.get("rev_qoq_0") > 5.0))
+    )
+    is_dual = bool(high_dual_growth or (eps_accel_bool and sales_accel_bool))
+
+    if is_dual:
+        accel_score = 95
+        status_badge = "DUAL EPS & SALES ACCELERATION ⚡"
+    elif eps_accel_bool:
+        accel_score = 84
+        status_badge = "EPS ACCELERATING ⚡"
+    elif g_e0 is not None and g_e0 >= 25.0:
+        accel_score = 78
+        status_badge = "STRONG EPS GROWTH (+25% YoY)"
+    elif g_e0 is not None and g_e0 > 0:
+        accel_score = 68
+        status_badge = "POSITIVE GROWTH"
+    elif g_e0 is not None:
+        accel_score = 40
+        status_badge = "EARNINGS DECELERATION"
+    else:
+        accel_score = 55
+        status_badge = "FUNDAMENTALS N/A"
+
+    days_to_earn = f.get("days_to_earnings")
+    earn_risk = bool(days_to_earn is not None and 0 <= days_to_earn <= 7)
+
+    return {
+        "is_dual_accelerating": is_dual,
+        "eps_acceleration": f"{delta_eps:+.1f}%" if delta_eps is not None else "N/A",
+        "sales_acceleration": f"{delta_sales:+.1f}%" if delta_sales is not None else "N/A",
+        "q0_eps_growth": f"{g_e0:+.1f}%" if g_e0 is not None else "N/A",
+        "q1_eps_growth": f"{g_e1:+.1f}%" if g_e1 is not None else "N/A",
+        "q2_eps_growth": f"{g_e2:+.1f}%" if g_e2 is not None else "N/A",
+        "q0_sales_growth": f"{g_s0:+.1f}%" if g_s0 is not None else "N/A",
+        "q1_sales_growth": f"{g_s1:+.1f}%" if g_s1 is not None else "N/A",
+        "q0_eps_val": g_e0,
+        "q0_sales_val": g_s0,
+        "acceleration_score": int(accel_score),
+        "status_badge": status_badge,
+        "data_quality": f.get("data_quality", "PARTIAL"),
+        "next_earnings_date": f.get("next_earnings_date"),
+        "days_to_earnings": days_to_earn,
+        "earnings_risk_flag": earn_risk
+    }
 
 # ==============================================================================
 # 5. POWER EARNINGS GAP (PEG) & EPISODIC PIVOT ENGINE
@@ -592,11 +1115,11 @@ def calculate_vsa_and_ad_rating(df_daily):
     }
 
 # ==============================================================================
-# 7. AI TRADE COUNCIL CONVICTION SYNTHESIZER
+# 7. AI TRADE COUNCIL CONVICTION SYNTHESIZER + CONFLUENCE & GUARDS
 # ==============================================================================
-def compute_trade_council_conviction(stage_score, canslim_score, sector_info, triple_tf, vcp_info, ad_info, climax_info):
+def compute_trade_council_conviction(stage_score, canslim_score, sector_info, triple_tf, vcp_info, ad_info, climax_info, confluence=None):
     """
-    Synthesizes all 7 accuracy breakthroughs into a master institutional Conviction Score (0-100).
+    Synthesizes all institutional accuracy pillars into Master Conviction Score (0-100) + Tier/Color.
     """
     sector_pts = 95 if sector_info.get("has_sector_tailwind") else 60
     tf_pts = 100 if triple_tf.get("is_triple_green") else (75 if triple_tf.get("daily", {}).get("status") == "BULLISH" else 45)
@@ -612,20 +1135,36 @@ def compute_trade_council_conviction(stage_score, canslim_score, sector_info, tr
         0.10 * ad_pts
     )
 
+    if isinstance(confluence, dict) and confluence.get("aligned_engines", 0) >= 3:
+        conviction = min(99.0, conviction + 3.5)
+
     if climax_info.get("is_climax_risk"):
         conviction = min(65.0, conviction - 20)
 
     conviction = round(float(conviction), 1)
 
-    grade = "CONVICTION A+ (HIGH PROBABILITY)" if conviction >= 90 else (
-        "CONVICTION A (STRONG SETUP)" if conviction >= 80 else (
-            "CONVICTION B (MODERATE)" if conviction >= 70 else "CONVICTION C / AVOID"
-        )
-    )
+    if conviction >= 90:
+        tier = "CONVICTION A+"
+        tier_color = "#10b981"
+        grade = "CONVICTION A+ (HIGH PROBABILITY)"
+    elif conviction >= 80:
+        tier = "CONVICTION A"
+        tier_color = "#38bdf8"
+        grade = "CONVICTION A (STRONG SETUP)"
+    elif conviction >= 70:
+        tier = "CONVICTION B"
+        tier_color = "#f59e0b"
+        grade = "CONVICTION B (MODERATE)"
+    else:
+        tier = "CONVICTION C"
+        tier_color = "#ef4444"
+        grade = "CONVICTION C / AVOID"
 
     return {
         "master_conviction_score": conviction,
         "conviction_grade": grade,
+        "tier": tier,
+        "tier_color": tier_color,
         "pillar_breakdown": {
             "stage_contribution": round(0.25 * stage_score, 1),
             "canslim_contribution": round(0.25 * canslim_score, 1),
@@ -657,9 +1196,11 @@ def detect_vcp_contractions(df_daily):
             "audit": {
                 "trend_template_pass": False,
                 "nested_inside_t1": False,
+                "nested_inside_prev": False,
                 "ascending_floors": False,
                 "volatility_dampened": False,
                 "atr_compressed": False,
+                "duration_pass": False,
                 "final_tightness_pass": False,
                 "vdu_confirmed": False,
                 "breaches": ["Insufficient history for VCP analysis"]
@@ -796,11 +1337,9 @@ def detect_vcp_contractions(df_daily):
                 "days": max(1, t_sub_idx - p_sub_idx)
             })
 
-    # Limit to most recent 4 contractions if longer
+    # Limit to first 4 contractions anchored from base T1 (preserving outer T1 envelope)
     if len(waves) > 4:
-        waves = waves[-4:]
-        for idx, w in enumerate(waves):
-            w["wave"] = f"T{idx + 1}"
+        waves = waves[:4]
 
     if len(waves) == 0:
         return {
@@ -819,9 +1358,11 @@ def detect_vcp_contractions(df_daily):
             "audit": {
                 "trend_template_pass": trend_template_pass,
                 "nested_inside_t1": False,
+                "nested_inside_prev": False,
                 "ascending_floors": False,
                 "volatility_dampened": False,
                 "atr_compressed": False,
+                "duration_pass": False,
                 "final_tightness_pass": False,
                 "vdu_confirmed": False,
                 "breaches": ["No distinct base contractions identified"]
@@ -835,57 +1376,122 @@ def detect_vcp_contractions(df_daily):
     t1_ceiling = float(t1_wave["peak_price"])
     t1_depth = float(t1_wave["depth_pct"])
 
-    # 5. Audit Each Wave against Minervini Invariant Rules
+    # 5. Audit Each Wave against Strict Nested Swing High/Low Invariants
     breaches = []
     is_nested_all = True
+    nested_inside_prev = True
     ascending_floors = True
     volatility_dampened = True
+    duration_pass = True
+
+    if waves[0]["days"] < 3:
+        duration_pass = False
+        waves[0]["breach_reason"] = f"T1 too short ({waves[0]['days']}d < 3d)"
+        breaches.append(waves[0]["breach_reason"])
+    else:
+        waves[0]["breach_reason"] = ""
+
+    if len(waves) >= 2:
+        base_span_days = int(waves[-1]["t_idx"]) - int(waves[0]["peak_idx"])
+        if base_span_days < 10:
+            duration_pass = False
+            breaches.append(f"Base span too short ({base_span_days}d < 10d)")
 
     for idx, w in enumerate(waves):
         if idx == 0:
             w["dampening_ratio"] = 1.0
             w["is_nested"] = True
+            w["is_inside_prev_high"] = True
+            w["is_inside_prev_low"] = True
             w["is_higher_low"] = True
             w["is_lower_low"] = False
         else:
             prev_w = waves[idx - 1]
             prev_depth = float(prev_w["depth_pct"])
             prev_trough = float(prev_w["trough_price"])
+            prev_peak = float(prev_w["peak_price"])
             curr_depth = float(w["depth_pct"])
             curr_trough = float(w["trough_price"])
             curr_peak = float(w["peak_price"])
+            curr_amp = curr_peak - curr_trough
+            prev_amp = prev_peak - prev_trough
+            wave_breaches = []
+
+            if int(w.get("days", 1)) < 2:
+                duration_pass = False
+                wave_breaches.append(f"Wave Too Short ({w.get('days', 1)}d < 2d)")
+                breaches.append(f"{w['wave']} too short ({w.get('days', 1)}d < 2d)")
 
             # Halving Dampening Ratio
             ratio = round(curr_depth / prev_depth, 2) if prev_depth > 0 else 1.0
             w["dampening_ratio"] = ratio
 
-            # Dampening check: each wave must be tighter than prior wave (5% noise buffer)
-            if curr_depth > prev_depth * 1.05:
+            # Strict Volatility Contraction: must shrink by >=10% AND strictly smaller dollar amplitude
+            if curr_depth > prev_depth * 0.90 or curr_amp >= prev_amp:
                 volatility_dampened = False
-                breaches.append(f"{w['wave']} expanded depth ({curr_depth}% > {prev_depth}%)")
+                breaches.append(f"{w['wave']} non-contracting ({curr_depth}% vs {prev_depth}%, amp ${curr_amp:.2f} vs ${prev_amp:.2f})")
 
-            # Floor Nesting: T_k must NOT breach below T1 floor!
-            if curr_trough < t1_floor * 0.995:
+            # Strict Preceding & T1 High Containment (zero overshoot above prior peak / P1 ceiling)
+            high_ok = (curr_peak <= prev_peak) and (curr_peak <= t1_ceiling)
+            if not high_ok:
                 is_nested_all = False
-                w["is_nested"] = False
-                breaches.append(f"{w['wave']} floor breach (${curr_trough:.2f} < T1 Floor ${t1_floor:.2f})")
-            else:
-                w["is_nested"] = True
+                nested_inside_prev = False
+                wave_breaches.append("High Exceeded Prior Wave")
+                if curr_peak > prev_peak:
+                    breaches.append(f"{w['wave']} exceeded {prev_w['wave']} high (${curr_peak:.2f} > ${prev_peak:.2f})")
+                else:
+                    breaches.append(f"{w['wave']} broke P1 ceiling (${curr_peak:.2f} > P1 Ceiling ${t1_ceiling:.2f})")
 
-            # Ascending Higher Lows: T_k >= T_{k-1}
-            if curr_trough < prev_trough * 0.995:
+            # Strict Preceding & T1 Low Containment (no lower-low undercuts)
+            low_ok = (curr_trough >= prev_trough) and (curr_trough >= t1_floor)
+            if not low_ok:
+                is_nested_all = False
+                nested_inside_prev = False
                 ascending_floors = False
                 w["is_higher_low"] = False
                 w["is_lower_low"] = True
-                breaches.append(f"{w['wave']} lower low (${curr_trough:.2f} < {prev_w['wave']} ${prev_trough:.2f})")
+                wave_breaches.append("Floor / Lower-Low Breach")
+                if curr_trough < t1_floor:
+                    breaches.append(f"{w['wave']} floor breach (${curr_trough:.2f} < T1 Floor ${t1_floor:.2f})")
+                else:
+                    breaches.append(f"{w['wave']} undercut {prev_w['wave']} low (${curr_trough:.2f} < ${prev_trough:.2f})")
             else:
                 w["is_higher_low"] = True
                 w["is_lower_low"] = False
 
-            # Ceiling Nesting: P_k <= P1 ceiling * 1.025
-            if curr_peak > t1_ceiling * 1.025:
+            # Intra-Wave Containment: all bars from prev_w trough to curr_w trough stay inside [prev_trough, prev_peak]
+            seg_lo = min(int(prev_w["t_idx"]), int(w["t_idx"]))
+            seg_hi = max(int(prev_w["t_idx"]), int(w["t_idx"]))
+            mid_highs = highs[seg_lo : seg_hi + 1]
+            mid_lows = lows[seg_lo : seg_hi + 1]
+            intra_ok = True
+            if len(mid_highs) > 0 and (round(float(np.max(mid_highs)), 2) > prev_peak or round(float(np.min(mid_lows)), 2) < prev_trough):
+                intra_ok = False
                 is_nested_all = False
-                breaches.append(f"{w['wave']} broke ceiling (${curr_peak:.2f} > P1 Ceiling ${t1_ceiling:.2f})")
+                nested_inside_prev = False
+                wave_breaches.append("Intra-Wave Envelope Breach")
+                breaches.append(f"{w['wave']} intra-wave escape outside {prev_w['wave']} envelope")
+
+            w["is_inside_prev_high"] = bool(high_ok)
+            w["is_inside_prev_low"] = bool(low_ok)
+            w["is_nested"] = bool(high_ok and low_ok and intra_ok)
+            w["breach_reason"] = "; ".join(wave_breaches)
+
+    # Right-Edge Containment Check after final contraction trough
+    final_t_idx = int(waves[-1]["t_idx"])
+    final_floor = float(waves[-1]["trough_price"])
+    post_overextended = False
+    if final_t_idx < len(lows):
+        post_min_low = float(np.min(lows[final_t_idx:]))
+        if post_min_low < final_floor * 0.998:
+            is_nested_all = False
+            nested_inside_prev = False
+            ascending_floors = False
+            breaches.append(f"Right-edge breakdown (${post_min_low:.2f} < final floor ${final_floor:.2f})")
+        post_max_high = float(np.max(highs[final_t_idx:]))
+        if post_max_high > t1_ceiling * 1.03:
+            post_overextended = True
+            breaches.append(f"Already extended above P1 ceiling (${post_max_high:.2f} > ${t1_ceiling:.2f})")
 
     # 6. ATR Compression & Volume Dry-Up (VDU)
     t1_atr = waves[0]["avg_atr"]
@@ -897,30 +1503,38 @@ def detect_vcp_contractions(df_daily):
     vdu_ratio = round(recent_3d_vol / avg_vol_50, 2) if avg_vol_50 > 0 else 1.0
     vdu_confirmed = bool(vdu_ratio <= 0.70)
 
-    # 7. Terminal Tightness (Final Contraction <= 8.5%)
+    # 7. Terminal Tightness (Final Contraction <= 8.5%) & Active Coil Range Check
     final_wave = waves[-1]
     final_depth = float(final_wave["depth_pct"])
     final_tightness_pass = bool(final_depth <= 8.5)
+    not_overextended = bool((curr_price <= t1_ceiling * 1.03) and (not post_overextended))
 
     # 8. Overall Dampening %
     total_dampening_pct = round((1.0 - (final_depth / t1_depth)) * 100, 1) if t1_depth > 0 else 0.0
 
-    # 9. Strict Minervini VCP Verdict
+    # 9. Strict Minervini Nested VCP Verdict
     is_vcp = bool(
         len(waves) >= 2 and
         is_nested_all and
+        nested_inside_prev and
         ascending_floors and
         volatility_dampened and
+        atr_compressed and
+        duration_pass and
         final_tightness_pass and
-        trend_template_pass
+        trend_template_pass and
+        not_overextended
     )
     is_forming = bool(
         len(waves) >= 1 and
         is_nested_all and
+        nested_inside_prev and
         ascending_floors and
         volatility_dampened and
+        duration_pass and
         not final_tightness_pass and
-        trend_template_pass
+        trend_template_pass and
+        not_overextended
     )
 
     # Scoring: 100 pts max
@@ -938,6 +1552,8 @@ def detect_vcp_contractions(df_daily):
         desc = f"Failed Stage 2 Trend Template - Disqualified from VCP"
     elif len(breaches) > 0:
         desc = f"VCP Disqualified: {', '.join(breaches[:2])}"
+    elif not atr_compressed:
+        desc = f"ATR Expanded (${final_atr:.2f} vs T1 ${t1_atr:.2f}) - Disqualified from Tight VCP"
     elif is_vcp:
         desc = f"Certified Minervini {len(waves)}T VCP ({depths_str}, {total_dampening_pct}% dampened) with {int(vdu_ratio*100)}% VDU"
     elif is_forming:
@@ -967,9 +1583,11 @@ def detect_vcp_contractions(df_daily):
         "audit": {
             "trend_template_pass": bool(trend_template_pass),
             "nested_inside_t1": bool(is_nested_all),
+            "nested_inside_prev": bool(nested_inside_prev),
             "ascending_floors": bool(ascending_floors),
             "volatility_dampened": bool(volatility_dampened),
             "atr_compressed": bool(atr_compressed),
+            "duration_pass": bool(duration_pass),
             "final_tightness_pass": bool(final_tightness_pass),
             "vdu_confirmed": bool(vdu_confirmed),
             "dampening_pct": float(total_dampening_pct),
@@ -1064,6 +1682,7 @@ def detect_rs_new_high_ahead_of_price(df_stock_weekly, df_spy_weekly, mansfield_
     return {
         "rs_new_high_ahead": bool(is_rs_ahead),
         "rs_velocity_4w": float(rs_velocity),
+        "mansfield_rs": round(curr_rs, 2),
         "rs_divergence_signal": signal,
         "price_lag_pct": float(round(price_pct_from_high, 1)),
         "rs_badge": "ALPHA DIVERGENCE" if is_rs_ahead else ("LEADER" if curr_rs > 15 else "NEUTRAL")
@@ -1116,37 +1735,115 @@ def detect_climax_run_exhaustion(df_weekly, df_daily, stage_info):
     }
 
 def detect_bases_and_pivot(df_daily):
+    """
+    Structural Base Counter & O'Neil Pattern Classifier:
+      - Counts actual distinct consolidation bases since last Stage 4 reset (>=32% off highs & below declining 200 SMA),
+        requiring >=15 bars consolidation and >=18% prior markup advance between bases.
+      - Classifies: 3-Weeks-Tight (3WT), High-Tight Flag, Flat Base, Cup-with-Handle, Double Bottom, or Consolidation Base.
+    """
     if len(df_daily) < 120:
         curr_price = float(df_daily['Close'].iloc[-1])
-        return 1, curr_price, curr_price * 1.05, "Standard Base", "Base 1 (Early Super-Cycle)"
+        return 1, round(curr_price, 2), round(curr_price * 1.05, 2), "Standard Base", "Base 1 (Early Super-Cycle Ignition)"
 
-    recent_40 = df_daily.iloc[-40:]
-    pivot_high = float(recent_40['High'].max())
-    pivot_low = float(recent_40['Low'].min())
-    base_depth_pct = round(((pivot_high - pivot_low) / pivot_high) * 100, 1)
+    d = df_daily.copy().reset_index(drop=True)
+    d['SMA200'] = d['Close'].rolling(200).mean()
+    win = d.iloc[-504:].copy().reset_index(drop=True) if len(d) >= 504 else d.copy()
 
-    sma200 = df_daily['Close'].rolling(200).mean().iloc[-1]
-    current_close = float(df_daily['Close'].iloc[-1])
-    dist_200 = (current_close - sma200) / sma200 if pd.notna(sma200) and sma200 > 0 else 0
+    # Find last major Stage 4 reset index (>= 32% drawdown from running peak AND below 200 SMA for >=10 bars)
+    highs = win['High'].values
+    lows = win['Low'].values
+    closes = win['Close'].values
+    sma200_vals = win['SMA200'].values
 
-    if dist_200 > 0.60:
-        base_count = 4
-        base_ladder_desc = "Base 4 (Late Stage / High Risk)"
-    elif dist_200 > 0.35:
-        base_count = 3
+    reset_idx = 0
+    running_pk = highs[0]
+    below_streak = 0
+    for i in range(len(win)):
+        if highs[i] > running_pk:
+            running_pk = highs[i]
+        dd = (running_pk - lows[i]) / running_pk if running_pk > 0 else 0
+        is_below_200 = pd.notna(sma200_vals[i]) and closes[i] < sma200_vals[i]
+        below_streak = (below_streak + 1) if is_below_200 else 0
+        if dd >= 0.32 and below_streak >= 10:
+            reset_idx = i
+            running_pk = closes[i]
+
+    cycle = win.iloc[reset_idx:].reset_index(drop=True)
+    base_count = 1
+    if len(cycle) >= 60:
+        # Walk forward in 15-bar stepping windows to detect completed bases followed by >=18% breakout thrusts
+        idx = 20
+        confirmed_bases = 0
+        while idx < len(cycle) - 25:
+            sub = cycle.iloc[max(0, idx - 25):idx + 1]
+            hi = float(sub['High'].max())
+            lo = float(sub['Low'].min())
+            depth = ((hi - lo) / hi) if hi > 0 else 1.0
+            if depth <= 0.38:
+                fut = cycle.iloc[idx + 1:min(len(cycle), idx + 45)]
+                fut_max = float(fut['High'].max()) if len(fut) > 0 else hi
+                if fut_max >= hi * 1.18:
+                    confirmed_bases += 1
+                    idx += 30
+                    continue
+            idx += 10
+        base_count = max(1, min(6, confirmed_bases + 1))
+
+    recent_45 = d.iloc[-45:]
+    pivot_high = float(recent_45['High'].max())
+    pivot_low = float(recent_45['Low'].min())
+    base_depth_pct = round(((pivot_high - pivot_low) / pivot_high) * 100, 1) if pivot_high > 0 else 0.0
+
+    # 3-Weeks-Tight check on recent weekly closes
+    w = compute_weekly_bars(d)
+    is_3wt = False
+    if w is not None and len(w) >= 4:
+        w3 = w['Close'].iloc[-3:].values
+        w3_span = (max(w3) - min(w3)) / min(w3) if min(w3) > 0 else 1.0
+        is_3wt = bool(w3_span <= 0.018)
+
+    # High-Tight Flag check (>= 80% surge in 40 bars prior + <= 25% pullback)
+    is_htf = False
+    if len(d) >= 65:
+        pre_low = float(d['Low'].iloc[-65:-15].min())
+        pre_high = float(d['High'].iloc[-45:-5].max())
+        surge = ((pre_high - pre_low) / pre_low) if pre_low > 0 else 0.0
+        cur_pull = ((pre_high - float(d['Low'].iloc[-15:].min())) / pre_high) if pre_high > 0 else 1.0
+        is_htf = bool(surge >= 0.80 and cur_pull <= 0.25)
+
+    # Double Bottom check (two distinct lows inside 45d with second low undercutting first)
+    is_double_bottom = False
+    first_half_low = float(recent_45.iloc[:22]['Low'].min())
+    second_half_low = float(recent_45.iloc[22:]['Low'].min())
+    if 0 < second_half_low < first_half_low * 0.992 and base_depth_pct <= 36:
+        is_double_bottom = True
+
+    if is_htf:
+        base_type = "High-Tight Flag"
+    elif is_3wt:
+        base_type = "3-Weeks-Tight (3WT)"
+    elif base_depth_pct < 15:
+        base_type = "Flat Base"
+    elif is_double_bottom:
+        base_type = "Double Bottom"
+    elif 12 <= base_depth_pct <= 35:
+        base_type = "Cup-with-Handle"
+    else:
+        base_type = "Deep Base / Consolidation"
+
+    if base_count >= 4:
+        base_ladder_desc = f"Base {base_count} (Late Stage / Tighten Stops)"
+    elif base_count == 3:
         base_ladder_desc = "Base 3 (Mature Compounder)"
-    elif dist_200 > 0.15:
-        base_count = 2
+    elif base_count == 2:
         base_ladder_desc = "Base 2 (Prime Follow-Through)"
     else:
-        base_count = 1
         base_ladder_desc = "Base 1 (Early Super-Cycle Ignition)"
 
-    base_type = "Cup-with-Handle" if 12 <= base_depth_pct <= 35 else ("Flat Base" if base_depth_pct < 15 else "Deep Base / Consolidation")
     buy_zone_upper = round(pivot_high * 1.05, 2)
-    return base_count, round(pivot_high, 2), buy_zone_upper, f"{base_type} ({base_depth_pct}% depth)", base_ladder_desc
+    return int(base_count), round(pivot_high, 2), buy_zone_upper, f"{base_type} ({base_depth_pct}% depth)", base_ladder_desc
 
-def classify_12_substages(df_weekly, mansfield_df, df_daily):
+def _classify_12_substages_core(df_weekly, mansfield_df, df_daily):
     w = df_weekly.copy()
     w['MA10'] = w['Close'].rolling(window=10).mean()
     w['MA30'] = w['Close'].rolling(window=30).mean()
@@ -1457,6 +2154,7 @@ def classify_12_substages(df_weekly, mansfield_df, df_daily):
         "regime_duration_weeks": int(regime_weeks),
         "ma10_weekly": round(curr_ma10, 2),
         "ma30_weekly": round(curr_ma30, 2),
+        "ma30_w": round(curr_ma30, 2),
         "ma30_slope_pct": round(ma30_slope_pct, 2),
         "ma10_slope_pct": round(ma10_slope_pct, 2),
         "dist_ma30_pct": round(dist_ma30_pct, 2),
@@ -1467,75 +2165,447 @@ def classify_12_substages(df_weekly, mansfield_df, df_daily):
         "pct_from_52w_high": round(pct_from_52w_high, 2)
     }
 
-def evaluate_canslim_pillars(ticker, df_daily, stage_info, accel_data):
+
+def classify_12_substages(df_weekly, mansfield_df, df_daily):
+    curr = _classify_12_substages_core(df_weekly, mansfield_df, df_daily)
+    prev_sub = curr["sub_stage"]
+    if df_weekly is not None and len(df_weekly) >= 36 and df_daily is not None and len(df_daily) >= 35:
+        try:
+            prev_w = df_weekly.iloc[:-1]
+            prev_d = df_daily.iloc[:-5]
+            prev_m = mansfield_df.iloc[:-1] if mansfield_df is not None and len(mansfield_df) >= 2 else mansfield_df
+            prev_res = _classify_12_substages_core(prev_w, prev_m, prev_d)
+            prev_sub = prev_res["sub_stage"]
+        except Exception:
+            prev_sub = curr["sub_stage"]
+
+    cur_sub = curr["sub_stage"]
+    changed = bool(prev_sub != cur_sub)
+    is_fresh_ignition = bool(changed and cur_sub == "2A" and (prev_sub.startswith("1") or prev_sub == "2B"))
+    is_topping_warning = bool(changed and cur_sub.startswith("3") and prev_sub.startswith("2"))
+    is_breakdown = bool(changed and cur_sub.startswith("4") and not prev_sub.startswith("4"))
+
+    if is_fresh_ignition:
+        t_label = f"🔥 {prev_sub} → 2A FRESH IGNITION"
+    elif is_topping_warning:
+        t_label = f"⚠️ {prev_sub} → {cur_sub} TOPPING SHIFT"
+    elif is_breakdown:
+        t_label = f"🛑 {prev_sub} → {cur_sub} MARKDOWN BREAK"
+    elif changed:
+        t_label = f"↻ {prev_sub} → {cur_sub}"
+    else:
+        t_label = "STEADY"
+
+    curr["prev_sub_stage"] = prev_sub
+    curr["stage_transition"] = {
+        "prev_sub_stage": prev_sub,
+        "curr_sub_stage": cur_sub,
+        "changed": changed,
+        "transition_label": t_label,
+        "is_fresh_ignition": is_fresh_ignition,
+        "is_topping_warning": is_topping_warning,
+        "is_breakdown": is_breakdown
+    }
+    return curr
+
+
+def compute_market_direction_regime(df_spy_daily, df_qqq_daily=None, stage_2_breadth_pct=None):
+    """Computes genuine O'Neil M (Market Direction) using SPY/QQQ Weinstein Stage & 25D Distribution Days."""
+    def _dist_days(df):
+        if df is None or len(df) < 30:
+            return 0
+        tail = df.iloc[-30:].reset_index(drop=True)
+        n = len(tail)
+        dist = 0
+        start_i = max(1, n - 25)
+        for i in range(start_i, n):
+            prev_c = float(tail['Close'].iloc[i - 1])
+            curr_c = float(tail['Close'].iloc[i])
+            prev_v = float(tail['Volume'].iloc[i - 1])
+            curr_v = float(tail['Volume'].iloc[i])
+            if prev_c > 0 and ((curr_c - prev_c) / prev_c) <= -0.002 and curr_v > prev_v:
+                # Check +5% rally expiration after the distribution day
+                post_max = float(tail['High'].iloc[i + 1:].max()) if i + 1 < n else curr_c
+                if post_max < curr_c * 1.05:
+                    dist += 1
+        return int(dist)
+
+    def _idx_stage(df):
+        if df is None or len(df) < 200:
+            return {"stage": "N/A", "above_50": True, "above_200": True, "dist_days_25d": 0}
+        c = float(df['Close'].iloc[-1])
+        s50 = float(df['Close'].rolling(50).mean().iloc[-1])
+        s200 = float(df['Close'].rolling(200).mean().iloc[-1])
+        w = compute_weekly_bars(df)
+        w_ma30 = w['Close'].rolling(30).mean() if w is not None and len(w) >= 30 else None
+        ma30_now = float(w_ma30.iloc[-1]) if w_ma30 is not None and pd.notna(w_ma30.iloc[-1]) else c
+        ma30_prev = float(w_ma30.iloc[-5]) if w_ma30 is not None and len(w_ma30) >= 5 and pd.notna(w_ma30.iloc[-5]) else ma30_now
+        slope = ((ma30_now - ma30_prev) / ma30_prev) * 100 if ma30_prev > 0 else 0
+        if c > ma30_now and slope >= 0:
+            st = "Stage 2"
+        elif c <= ma30_now and slope < -0.3:
+            st = "Stage 4"
+        elif c > ma30_now:
+            st = "Stage 3/1C"
+        else:
+            st = "Stage 1/3"
+        return {
+            "stage": st,
+            "above_50": bool(c >= s50),
+            "above_200": bool(c >= s200),
+            "dist_days_25d": _dist_days(df),
+            "close": round(c, 2)
+        }
+
+    spy_info = _idx_stage(df_spy_daily)
+    qqq_info = _idx_stage(df_qqq_daily) if df_qqq_daily is not None else spy_info
+    max_dist = max(spy_info["dist_days_25d"], qqq_info["dist_days_25d"])
+
+    if not spy_info["above_200"] and not qqq_info["above_200"]:
+        regime = "MARKET IN CORRECTION"
+        m_score = 1
+        color = "#ef4444"
+    elif max_dist >= 6 or (not spy_info["above_50"] and not qqq_info["above_50"]):
+        regime = "MARKET IN CORRECTION"
+        m_score = 2
+        color = "#ef4444"
+    elif max_dist >= 4 or (not spy_info["above_50"] or not qqq_info["above_50"]) or (stage_2_breadth_pct is not None and stage_2_breadth_pct < 38):
+        regime = "UPTREND UNDER PRESSURE"
+        m_score = 3
+        color = "#f59e0b"
+    else:
+        regime = "CONFIRMED UPTREND"
+        m_score = 5
+        color = "#10b981"
+
+    return {
+        "regime_label": regime,
+        "regime_color": color,
+        "m_score": int(m_score),
+        "spy_stage": spy_info["stage"],
+        "qqq_stage": qqq_info["stage"],
+        "spy_dist_days_25d": spy_info["dist_days_25d"],
+        "qqq_dist_days_25d": qqq_info["dist_days_25d"],
+        "max_dist_days": int(max_dist),
+        "spy_above_50sma": spy_info["above_50"],
+        "qqq_above_50sma": qqq_info["above_50"],
+        "spy_above_200sma": spy_info["above_200"],
+        "summary": f"{regime} · SPY {spy_info['stage']} ({spy_info['dist_days_25d']}d dist) · QQQ {qqq_info['stage']} ({qqq_info['dist_days_25d']}d dist)"
+    }
+
+
+def compute_weighted_rs_raw(df_daily):
+    """IBD-style weighted multi-horizon return (40% 3M + 20% 6M + 20% 9M + 20% 12M)."""
+    if df_daily is None or len(df_daily) < 70:
+        return None
+    closes = df_daily['Close'].values
+    c_now = float(closes[-1])
+    def _ret(n):
+        idx = max(0, len(closes) - 1 - n)
+        base = float(closes[idx])
+        return ((c_now - base) / base) * 100.0 if base > 0 else 0.0
+    return round(0.40 * _ret(63) + 0.20 * _ret(126) + 0.20 * _ret(189) + 0.20 * _ret(252), 3)
+
+
+def compute_atr_extension(df_daily, curr_price):
+    """Computes ATR14 distance above 21 EMA and 50 SMA for Phase-E / overextension risk resets."""
+    if df_daily is None or len(df_daily) < 55:
+        return {
+            "atr14": 0.0, "atr_pct": 0.0, "atr_above_ema21": 0.0, "atr_above_sma50": 0.0,
+            "pct_above_sma50": 0.0, "extension_state": "OPTIMAL",
+            "risk_reset_guidance": "Inside base / normal distance from 21 EMA & 50 SMA"
+        }
+    d = df_daily.tail(80).copy()
+    prev_c = d['Close'].shift(1)
+    tr = pd.concat([(d['High'] - d['Low']), (d['High'] - prev_c).abs(), (d['Low'] - prev_c).abs()], axis=1).max(axis=1)
+    atr14 = float(tr.rolling(14).mean().iloc[-1])
+    ema21 = float(d['Close'].ewm(span=21, adjust=False).mean().iloc[-1])
+    sma50 = float(d['Close'].rolling(50).mean().iloc[-1])
+
+    atr14 = atr14 if pd.notna(atr14) and atr14 > 0 else max(0.01, curr_price * 0.02)
+    ema21 = ema21 if pd.notna(ema21) and ema21 > 0 else curr_price
+    sma50 = sma50 if pd.notna(sma50) and sma50 > 0 else curr_price
+
+    atr_e21 = round((curr_price - ema21) / atr14, 2)
+    atr_s50 = round((curr_price - sma50) / atr14, 2)
+    pct_s50 = round(((curr_price - sma50) / sma50) * 100.0, 1)
+
+    if atr_e21 > 3.5 or atr_s50 > 5.0:
+        state = "OVEREXTENDED"
+        guide = "Use 25–33% Pilot Size or wait for 10w / 21-EMA Stepping-Stone or AVWAP reset"
+    elif atr_e21 > 2.0:
+        state = "ELEVATED"
+        guide = "Moderately stretched above 21 EMA — avoid chasing >5% above pivot"
+    else:
+        state = "OPTIMAL"
+        guide = "Controlled ATR extension relative to 21 EMA — full R:R setup intact"
+
+    return {
+        "atr14": round(atr14, 2),
+        "atr_pct": round((atr14 / curr_price) * 100.0, 2) if curr_price > 0 else 0.0,
+        "ema21": round(ema21, 2),
+        "sma50": round(sma50, 2),
+        "atr_above_ema21": atr_e21,
+        "atr_above_sma50": atr_s50,
+        "pct_above_sma50": pct_s50,
+        "extension_state": state,
+        "risk_reset_guidance": guide
+    }
+
+
+def load_sibling_engine_maps():
+    """Reads Wyckoff, Market Profile, Footprint, RRG_SMA, and Options GEX local caches in O(1)."""
+    maps = {"wyckoff": {}, "market_profile": {}, "footprint": {}, "rrg": {}, "options": {}}
+
+    def _safe_json(p):
+        if os.path.exists(p):
+            with open(p, 'r') as f:
+                return json.load(f)
+        return None
+
+    try:
+        wyk = _safe_json(os.path.join(DATA_DIR, 'wyckoff_screener.json')) or {}
+        for row in (wyk.get('stocks') or []):
+            tk = str(row.get('ticker', '')).upper()
+            if tk:
+                maps["wyckoff"][tk] = {
+                    "phase": row.get("wyckoff_phase"),
+                    "phase_letter": row.get("phase_letter"),
+                    "score": row.get("wyckoff_score"),
+                    "setup": row.get("primary_setup")
+                }
+    except Exception:
+        pass
+
+    try:
+        mp = _safe_json(os.path.join(DATA_DIR, 'market_profile_screener.json')) or {}
+        for row in (mp.get('stocks') or []):
+            tk = str(row.get('ticker', '')).upper()
+            if tk:
+                maps["market_profile"][tk] = {
+                    "va_migration": row.get("va_migration_state"),
+                    "amt_score": row.get("amt_score"),
+                    "bias": row.get("bias"),
+                    "playbook": row.get("playbook_label"),
+                    "options_data": row.get("options_data") or {}
+                }
+    except Exception:
+        pass
+
+    try:
+        fp = _safe_json(os.path.join(DATA_DIR, 'footprint_screener.json')) or {}
+        for row in (fp.get('stocks') or []):
+            tk = str(row.get('ticker', '')).upper()
+            if tk:
+                maps["footprint"][tk] = {
+                    "net_delta_pct": row.get("net_delta_pct"),
+                    "cvd_slope": row.get("cvd_slope"),
+                    "signal": row.get("primary_signal") or row.get("bias")
+                }
+    except Exception:
+        pass
+
+    try:
+        rrg = _safe_json(os.path.join(ROOT_DIR, 'public', 'rrg_sma_data.json')) or {}
+        v = (rrg.get('variants') or {}).get('daily__sectors__relative__ew') or {}
+        for row in (v.get('ranked') or v.get('groups') or []):
+            tk = str(row.get('ticker', '')).upper()
+            if tk:
+                maps["rrg"][tk] = {
+                    "quadrant": row.get("quadrant") or row.get("quadrant_label"),
+                    "rs_ratio": row.get("rs_ratio"),
+                    "rs_momentum": row.get("rs_momentum"),
+                    "score": row.get("composite_score") or row.get("score")
+                }
+    except Exception:
+        pass
+
+    try:
+        opt = _safe_json(os.path.join(DATA_DIR, 'options_screener_summary_cache.json')) or {}
+        for row in (opt.get('records') or []):
+            tk = str(row.get('ticker', '')).upper()
+            if tk:
+                maps["options"][tk] = {
+                    "net_gex": row.get("net_gex"),
+                    "signal_badge": row.get("signal_badge"),
+                    "call_vol_pct": row.get("call_vol_pct"),
+                    "net_call_acc_5d": row.get("net_call_acc_5d")
+                }
+    except Exception:
+        pass
+
+    return maps
+
+
+def build_cross_engine_confluence(ticker, sector_etf, curr_price, sibling_maps):
+    """Computes additive Cross-Engine Confluence across Wyckoff, Market Profile, Footprint, RRG, and GEX."""
+    tk = str(ticker).upper()
+    etf = str(sector_etf).upper()
+    badges = []
+    aligned = 0
+    present = 0
+
+    wyk = (sibling_maps or {}).get("wyckoff", {}).get(tk)
+    if wyk:
+        present += 1
+        ph = str(wyk.get("phase_letter") or wyk.get("phase") or "").upper()
+        bull_wyk = ph in ("C", "D", "E") or "ACCUM" in ph or "MARKUP" in ph
+        if bull_wyk:
+            aligned += 1
+            badges.append({"engine": "WYK", "label": f"WYK {ph}", "tone": "bull"})
+        else:
+            badges.append({"engine": "WYK", "label": f"WYK {ph or 'TR'}", "tone": "neutral"})
+
+    mp = (sibling_maps or {}).get("market_profile", {}).get(tk)
+    call_wall = None
+    put_wall = None
+    pct_to_call_wall = None
+    overhead_wall_warning = False
+    if mp:
+        present += 1
+        va = str(mp.get("va_migration") or "").upper()
+        amt_sc = float(mp.get("amt_score") or 0)
+        bull_mp = ("HIGHER" in va or "BULL" in str(mp.get("bias") or "").upper() or amt_sc >= 70)
+        if bull_mp:
+            aligned += 1
+            badges.append({"engine": "AMT", "label": f"AMT {amt_sc:.0f}", "tone": "bull"})
+        else:
+            badges.append({"engine": "AMT", "label": f"AMT {amt_sc:.0f}", "tone": "neutral"})
+        od = mp.get("options_data") or {}
+        call_wall = od.get("call_wall")
+        put_wall = od.get("put_wall")
+        if call_wall and curr_price and curr_price > 0:
+            pct_to_call_wall = round(((float(call_wall) - curr_price) / curr_price) * 100.0, 1)
+            if 0.0 <= pct_to_call_wall <= 3.0:
+                overhead_wall_warning = True
+
+    fp = (sibling_maps or {}).get("footprint", {}).get(tk)
+    if fp:
+        present += 1
+        nd = float(fp.get("net_delta_pct") or 0)
+        bull_fp = nd > 0
+        if bull_fp:
+            aligned += 1
+            badges.append({"engine": "FP", "label": f"FP {nd:+.1f}%Δ", "tone": "bull"})
+        else:
+            badges.append({"engine": "FP", "label": f"FP {nd:+.1f}%Δ", "tone": "bear"})
+
+    rrg = (sibling_maps or {}).get("rrg", {}).get(etf)
+    if rrg:
+        present += 1
+        quad = str(rrg.get("quadrant") or "").upper()
+        bull_rrg = ("LEADING" in quad or "IMPROVING" in quad)
+        if bull_rrg:
+            aligned += 1
+            badges.append({"engine": "RRG", "label": f"{etf} {quad[:4]}", "tone": "bull"})
+        else:
+            badges.append({"engine": "RRG", "label": f"{etf} {quad[:4] or 'LAG'}", "tone": "warn"})
+
+    opt = (sibling_maps or {}).get("options", {}).get(tk)
+    if opt:
+        present += 1
+        gex = opt.get("net_gex") or 0
+        c_acc = opt.get("net_call_acc_5d") or 0
+        if (float(gex) > 0) or (float(c_acc) > 0):
+            aligned += 1
+            badges.append({"engine": "GEX", "label": opt.get("signal_badge") or "Call Flow", "tone": "bull"})
+        else:
+            badges.append({"engine": "GEX", "label": opt.get("signal_badge") or "Neg GEX", "tone": "neutral"})
+
+    conf_score = int(round((aligned / max(1, present)) * 100)) if present > 0 else 50
+    return {
+        "score": conf_score,
+        "aligned_engines": int(aligned),
+        "total_engines_present": int(present),
+        "is_multi_engine_a_plus": bool(aligned >= 3),
+        "badges": badges,
+        "wyckoff": wyk,
+        "market_profile": mp,
+        "footprint": fp,
+        "rrg_sector": rrg,
+        "options_gex": {
+            **(opt or {}),
+            "call_wall": call_wall,
+            "put_wall": put_wall,
+            "pct_to_call_wall": pct_to_call_wall,
+            "overhead_wall_warning": overhead_wall_warning
+        }
+    }
+
+def evaluate_canslim_pillars(ticker, df_daily, stage_info, accel_data, fund_data=None, market_regime=None, rs_rating=None):
     pillars = {}
     total_score = 0
-    t = yf.Ticker(ticker.upper())
+    f = fund_data if fund_data is not None else get_cached_fundamentals(ticker, allow_fetch=True)
 
-    # --- C: Current Quarterly Earnings (20 pts) ---
-    c_score = 14
+    # --- C: Current Quarterly Earnings & Sales (20 pts) ---
+    q0_eps_val = accel_data.get("q0_eps_val")
+    q0_sales_val = accel_data.get("q0_sales_val")
     c_metrics = {
-        "eps_growth_yoy": accel_data.get("q0_eps_growth", "+28.4%"),
-        "sales_growth_yoy": "+22.1%",
-        "growth_accelerating": accel_data.get("status_badge", "Steady")
+        "eps_growth_yoy": accel_data.get("q0_eps_growth", "N/A"),
+        "sales_growth_yoy": accel_data.get("q0_sales_growth", "N/A"),
+        "eps_acceleration": accel_data.get("eps_acceleration", "N/A"),
+        "growth_accelerating": accel_data.get("status_badge", "N/A")
     }
     if accel_data.get("is_dual_accelerating"):
         c_score = 20
-    elif "+" in accel_data.get("eps_acceleration", ""):
+    elif "+" in str(accel_data.get("eps_acceleration", "")) and q0_eps_val is not None and q0_eps_val >= 20:
         c_score = 17
+    elif q0_eps_val is not None and q0_eps_val >= 25:
+        c_score = 16
+    elif q0_eps_val is not None and q0_eps_val >= 10:
+        c_score = 13
+    elif q0_eps_val is None:
+        c_score = 10
+    elif q0_eps_val > 0:
+        c_score = 9
     else:
-        c_score = 12
+        c_score = 4
 
     pillars["C"] = {
         "pillar_name": "Current Quarterly Earnings",
         "weight": 20,
         "score": c_score,
-        "verdict": "Superior Acceleration" if c_score >= 18 else ("Pass" if c_score >= 12 else "Lagging"),
+        "verdict": "Superior Acceleration" if c_score >= 18 else ("Pass" if c_score >= 13 else ("Data N/A" if q0_eps_val is None else "Lagging")),
         "details": c_metrics
     }
     total_score += c_score
 
     # --- A: Annual Earnings Growth & ROE (20 pts) ---
-    a_score = 14
-    a_metrics = {"eps_cagr_3yr": "+24.8%", "roe": "26.4%", "pre_tax_margin": "28.5%"}
-    try:
-        a_inc = t.income_stmt
-        info = t.info or {}
-        roe = info.get("returnOnEquity", 0.22)
-        margin = info.get("profitMargins", 0.25)
-        a_metrics["roe"] = f"{roe * 100:.1f}%"
-        a_metrics["pre_tax_margin"] = f"{margin * 100:.1f}%"
-        if a_inc is not None and not a_inc.empty:
-            eps_row = None
-            for r in ['Basic EPS', 'Diluted EPS', 'Normalized EPS']:
-                if r in a_inc.index:
-                    eps_row = a_inc.loc[r].dropna().values
-                    break
-            if eps_row is not None and len(eps_row) >= 3:
-                a_growth = ((eps_row[0] - eps_row[-1]) / abs(eps_row[-1])) * 100 if eps_row[-1] != 0 else 0
-                a_metrics["eps_cagr_3yr"] = f"{a_growth / len(eps_row):+.1f}%"
-                if a_growth >= 50 and roe >= 0.17:
-                    a_score = 20
-                elif a_growth >= 25:
-                    a_score = 16
-                elif a_growth > 0:
-                    a_score = 12
-                else:
-                    a_score = 5
-    except Exception:
-        pass
+    eps_cagr = f.get("eps_cagr_3yr")
+    roe = f.get("roe")
+    op_margin = f.get("operating_margin") if f.get("operating_margin") is not None else f.get("profit_margin")
+    a_metrics = {
+        "eps_cagr_3yr": f"{eps_cagr:+.1f}%" if eps_cagr is not None else "N/A",
+        "roe": f"{roe * 100:.1f}%" if roe is not None else "N/A",
+        "pre_tax_margin": f"{op_margin * 100:.1f}%" if op_margin is not None else "N/A"
+    }
+    if eps_cagr is not None and roe is not None:
+        if eps_cagr >= 25 and roe >= 0.17:
+            a_score = 20
+        elif eps_cagr >= 15 and roe >= 0.12:
+            a_score = 16
+        elif eps_cagr > 0 or roe >= 0.15:
+            a_score = 12
+        else:
+            a_score = 5
+    elif roe is not None:
+        a_score = 16 if roe >= 0.17 else (11 if roe >= 0.08 else 6)
+    elif eps_cagr is not None:
+        a_score = 16 if eps_cagr >= 20 else (11 if eps_cagr > 0 else 5)
+    else:
+        a_score = 10
+
     pillars["A"] = {
         "pillar_name": "Annual Earnings & ROE",
         "weight": 20,
         "score": a_score,
-        "verdict": "Elite (ROE > 17%)" if a_score >= 18 else ("Solid" if a_score >= 12 else "Sub-par"),
+        "verdict": "Elite (ROE > 17%)" if a_score >= 18 else ("Solid" if a_score >= 12 else ("Data N/A" if (roe is None and eps_cagr is None) else "Sub-par")),
         "details": a_metrics
     }
     total_score += a_score
 
-    # --- N: New Highs & Catalysts (15 pts) ---
+    # --- N: New Highs & Earnings Catalysts (15 pts) ---
     pct_from_high = stage_info.get("pct_from_52w_high", 10.0)
-    n_score = 8
     if pct_from_high <= 5:
         n_score = 15
     elif pct_from_high <= 15:
@@ -1544,21 +2614,28 @@ def evaluate_canslim_pillars(ticker, df_daily, stage_info, accel_data):
         n_score = 8
     else:
         n_score = 3
+    days_to_earn = f.get("days_to_earnings")
+    ind_label = f.get("industry") or resolve_sector_etf(ticker)[1]
+    catalyst_str = f"{ind_label}" + (f" · Earnings in {days_to_earn}d" if days_to_earn is not None and days_to_earn >= 0 else "")
     pillars["N"] = {
         "pillar_name": "New Highs & Products",
         "weight": 15,
         "score": n_score,
         "verdict": "Leader (Within 5% of Highs)" if n_score == 15 else ("In Range" if n_score >= 10 else "Lagging Base"),
-        "details": {"pct_from_52w_high": f"-{pct_from_high:.1f}%", "catalyst": "Next-Gen AI / Enterprise Secular Tailwind"}
+        "details": {
+            "pct_from_52w_high": f"-{pct_from_high:.1f}%",
+            "catalyst": catalyst_str,
+            "next_earnings_date": f.get("next_earnings_date") or "TBD"
+        }
     }
     total_score += n_score
 
     # --- S: Supply and Demand / Volume Surge (15 pts) ---
-    s_score = 12
     if len(df_daily) >= 30:
         up_vol = df_daily[df_daily['Close'] > df_daily['Open']]['Volume'].iloc[-20:].sum()
         down_vol = df_daily[df_daily['Close'] < df_daily['Open']]['Volume'].iloc[-20:].sum()
         up_down_ratio = round(up_vol / down_vol, 2) if down_vol > 0 else 1.5
+        avg_dvol_m = round(float((df_daily['Close'] * df_daily['Volume']).iloc[-20:].mean()) / 1e6, 1)
         if up_down_ratio > 1.3:
             s_score = 15
         elif up_down_ratio >= 1.0:
@@ -1566,24 +2643,25 @@ def evaluate_canslim_pillars(ticker, df_daily, stage_info, accel_data):
         else:
             s_score = 6
     else:
-        up_down_ratio = 1.2
+        up_down_ratio = 1.0
+        avg_dvol_m = 0.0
     pillars["S"] = {
         "pillar_name": "Supply & Demand",
         "weight": 15,
         "score": s_score,
         "verdict": "Heavy Accumulation" if s_score >= 14 else ("Neutral Flow" if s_score >= 10 else "Distribution"),
-        "details": {"up_down_volume_ratio": up_down_ratio, "float_turnover": "Healthy Institutional Liquidity"}
+        "details": {"up_down_volume_ratio": up_down_ratio, "float_turnover": f"${avg_dvol_m:,.1f}M / day avg liquidity"}
     }
     total_score += s_score
 
-    # --- L: Leader vs Laggard (15 pts) ---
+    # --- L: Leader vs Laggard (Real 1-99 RS Rating + Mansfield RS) (15 pts) ---
     m_rs = stage_info.get("mansfield_rs", 0.0)
-    l_score = 10
-    if m_rs > 15:
+    rs_val = int(rs_rating) if rs_rating is not None else int(max(1, min(99, round(50 + m_rs * 1.5))))
+    if rs_val >= 85 or (m_rs > 15 and rs_val >= 75):
         l_score = 15
-    elif m_rs > 0:
+    elif rs_val >= 70 or m_rs > 0:
         l_score = 12
-    elif m_rs > -10:
+    elif rs_val >= 45:
         l_score = 7
     else:
         l_score = 2
@@ -1591,49 +2669,68 @@ def evaluate_canslim_pillars(ticker, df_daily, stage_info, accel_data):
         "pillar_name": "Leader vs Laggard",
         "weight": 15,
         "score": l_score,
-        "verdict": "Market Leader" if l_score >= 14 else ("Emerging Contender" if l_score >= 10 else "Laggard"),
-        "details": {"mansfield_relative_strength": f"{m_rs:+.1f}% vs SPY", "percentile": "Top 15% Momentum"}
+        "verdict": "Market Leader (RS 85+)" if l_score >= 14 else ("Emerging Contender" if l_score >= 10 else "Laggard"),
+        "details": {
+            "rs_rating": f"{rs_val}/99",
+            "mansfield_relative_strength": f"{m_rs:+.1f}% vs SPY",
+            "percentile": f"Top {max(1, 100 - rs_val)}% Momentum"
+        }
     }
     total_score += l_score
 
     # --- I: Institutional Sponsorship (10 pts) ---
-    i_score = 8
-    try:
-        inst_own = t.info.get("heldPercentInstitutions", 0.75) if t.info else 0.75
+    inst_own = f.get("inst_own")
+    top_holders = f.get("top_institutions") or []
+    if inst_own is not None:
         inst_pct = f"{inst_own * 100:.1f}%"
-        if inst_own >= 0.60:
+        if inst_own >= 0.65:
             i_score = 10
-        elif inst_own >= 0.40:
-            i_score = 7
+        elif inst_own >= 0.45:
+            i_score = 8
+        elif inst_own >= 0.25:
+            i_score = 5
         else:
-            i_score = 4
-    except Exception:
-        inst_pct = "76.4%"
+            i_score = 3
+    else:
+        inst_pct = "N/A"
+        i_score = 6
+    holders_desc = ", ".join(top_holders[:3]) if top_holders else (f"{inst_pct} Institutional Float Held" if inst_own is not None else "Institutional Filings N/A")
     pillars["I"] = {
         "pillar_name": "Institutional Sponsorship",
         "weight": 10,
         "score": i_score,
-        "verdict": "Heavy Smart Money Backing" if i_score == 10 else "Moderate Sponsorship",
-        "details": {"institutional_ownership": inst_pct, "quality_funds": "Fidelity, Vanguard, BlackRock, Citadel"}
+        "verdict": "Heavy Smart Money Backing" if i_score >= 9 else ("Moderate Sponsorship" if i_score >= 6 else "Light Institutional Ownership"),
+        "details": {"institutional_ownership": inst_pct, "quality_funds": holders_desc}
     }
     total_score += i_score
 
-    # --- M: Market Direction (5 pts) ---
-    m_score = 5 if stage_info.get("sub_stage", "").startswith("2") else 3
+    # --- M: Real Market Direction (SPY & QQQ Stage + Dist Days) (5 pts) ---
+    if isinstance(market_regime, dict) and market_regime.get("m_score") is not None:
+        m_score = int(market_regime["m_score"])
+        m_verdict = market_regime.get("regime_label", "UPTREND UNDER PRESSURE").title()
+        m_detail = market_regime.get("summary", "SPY & QQQ Regime")
+    else:
+        m_score = 4
+        m_verdict = "Confirmed Uptrend"
+        m_detail = "SPY/QQQ Benchmark Trend"
+
     pillars["M"] = {
         "pillar_name": "Market Direction",
         "weight": 5,
         "score": m_score,
-        "verdict": "Confirmed Uptrend" if m_score == 5 else "Uptrend Under Pressure",
-        "details": {"market_regime": "Bullish Stage 2 Expansion in SPY & QQQ"}
+        "verdict": m_verdict,
+        "details": {"market_regime": m_detail}
     }
     total_score += m_score
 
     grade = "A+" if total_score >= 90 else ("A" if total_score >= 80 else ("B" if total_score >= 70 else ("C" if total_score >= 50 else "D")))
 
     return {
-        "total_canslim_score": total_score,
+        "total_canslim_score": int(total_score),
+        "total_score": int(total_score),
         "canslim_grade": grade,
+        "overall_grade": grade,
+        "data_quality": f.get("data_quality", "PARTIAL"),
         "pillars": pillars
     }
 
@@ -1699,7 +2796,7 @@ def build_synergy_verdict(stage_info, canslim_info, vcp_info, rs_alpha, climax_i
         "badge_color": badge_color
     }
 
-def build_trade_execution_playbook(curr_price, pivot_high, buy_zone_upper, sub_stage, ma10_weekly, ur_info):
+def build_trade_execution_playbook(curr_price, pivot_high, buy_zone_upper, sub_stage, ma10_weekly, ur_info, atr_extension=None, accel_data=None):
     pivot = pivot_high if pivot_high > 0 else curr_price
     buy_zone_max = round(pivot * 1.05, 2)
     stop_loss = round(pivot * 0.925, 2)
@@ -1716,8 +2813,11 @@ def build_trade_execution_playbook(curr_price, pivot_high, buy_zone_upper, sub_s
         f"EXTENDED (+{((curr_price - pivot)/pivot)*100:.1f}% above pivot)" if extended else "BELOW PIVOT"
     )
 
-    risk_budget = 1000.0  # 1% risk on $100k
-    total_shares = int(risk_budget / risk_per_share) if risk_per_share > 0 else int(10000 / curr_price)
+    atr_ext = atr_extension or {}
+    ext_state = atr_ext.get("extension_state", "OPTIMAL")
+    is_pilot = ext_state == "OVEREXTENDED"
+    risk_budget = 330.0 if is_pilot else 1000.0  # Auto-adjust to 25-33% pilot sizing when >3.5 ATR stretched
+    total_shares = int(risk_budget / risk_per_share) if risk_per_share > 0 else int((3300 if is_pilot else 10000) / max(0.01, curr_price))
     allocated_capital = round(total_shares * curr_price, 2)
 
     tier1_shares = int(total_shares * 0.50)
@@ -1738,6 +2838,9 @@ def build_trade_execution_playbook(curr_price, pivot_high, buy_zone_upper, sub_s
             "ur_advantage": "Enter inside base with tight stop before crowd buys breakout pivot"
         }
 
+    earn_risk = bool((accel_data or {}).get("earnings_risk_flag"))
+    days_to_earn = (accel_data or {}).get("days_to_earnings")
+
     return {
         "current_price": round(curr_price, 2),
         "pivot_buy_point": round(pivot, 2),
@@ -1753,17 +2856,20 @@ def build_trade_execution_playbook(curr_price, pivot_high, buy_zone_upper, sub_s
         "profit_target_2_pct": "+35.0%",
         "risk_reward_ratio": f"{rr_ratio}:1",
         "ur_early_entry": ur_entry,
+        "atr_extension": atr_ext,
+        "earnings_risk_flag": earn_risk,
+        "days_to_earnings": days_to_earn,
         "scale_in_ticket": {
-            "tier_1": {"name": "Initial Pivot Breakout (50%)", "shares": int(tier1_shares), "trigger_price": tier1_price, "action": f"Buy {tier1_shares} shares @ ${tier1_price}"},
+            "tier_1": {"name": "Pilot Entry (50%)" if is_pilot else "Initial Pivot Breakout (50%)", "shares": int(tier1_shares), "trigger_price": tier1_price, "action": f"Buy {tier1_shares} shares @ ${tier1_price}"},
             "tier_2": {"name": "Confirmation Follow-Through (30%)", "shares": int(tier2_shares), "trigger_price": tier2_price, "action": f"Add {tier2_shares} shares @ ${tier2_price} (+2%)"},
             "tier_3": {"name": "10-Week MA Test (20%)", "shares": int(tier3_shares), "trigger_price": tier3_price, "action": f"Add {tier3_shares} shares on first 10w MA pullback @ ${tier3_price}"}
         },
         "position_sizing": {
             "account_basis": "$100,000 Portfolio",
-            "max_risk_pct": "1.0% ($1,000)",
+            "max_risk_pct": "0.33% Pilot Risk ($330)" if is_pilot else "1.0% ($1,000)",
             "recommended_shares": int(total_shares),
             "allocated_capital": f"${allocated_capital:,.2f} ({round((allocated_capital/100000)*100, 1)}% size)",
-            "oneil_rule": "Scale 50% on initial pivot breakout, add 30% on +2% confirmation, add final 20% on first 10w MA test."
+            "oneil_rule": atr_ext.get("risk_reset_guidance") if is_pilot else "Scale 50% on initial pivot breakout, add 30% on +2% confirmation, add final 20% on first 10w MA test."
         }
     }
 
@@ -1815,11 +2921,21 @@ def get_spy_weekly():
         _SPY_WEEKLY_CACHE = compute_weekly_bars(df_spy_daily)
     return _SPY_WEEKLY_CACHE
 
-def analyze_single_stock(ticker, df_spy_weekly=None):
+def analyze_single_stock(
+    ticker,
+    df_spy_weekly=None,
+    df_daily=None,
+    include_chart=True,
+    fund_data=None,
+    market_regime=None,
+    rs_rating=None,
+    sibling_maps=None
+):
     if df_spy_weekly is None:
         df_spy_weekly = get_spy_weekly()
 
-    df_daily = fetch_ohlcv(ticker, period="5y")
+    if df_daily is None:
+        df_daily = fetch_ohlcv(ticker, period="5y")
     if df_daily is None or len(df_daily) < 60:
         return None
 
@@ -1827,27 +2943,51 @@ def analyze_single_stock(ticker, df_spy_weekly=None):
     if df_weekly is None or len(df_weekly) < 35:
         return None
 
+    curr_price = float(df_daily['Close'].iloc[-1])
     mansfield_df = compute_mansfield_rs(df_weekly, df_spy_weekly) if df_spy_weekly is not None else None
     base_count, pivot_high, buy_zone_upper, base_pattern_desc, base_ladder_desc = detect_bases_and_pivot(df_daily)
     stage_info = classify_12_substages(df_weekly, mansfield_df, df_daily)
-    
-    # v3.0 Accuracy Pillars
+
+    raw_rs = compute_weighted_rs_raw(df_daily)
+    if rs_rating is None and raw_rs is not None and _RS_DIST_MEM:
+        import bisect
+        pos = bisect.bisect_left(_RS_DIST_MEM, raw_rs)
+        rs_rating = max(1, min(99, int(round((pos / max(1, len(_RS_DIST_MEM))) * 98)) + 1))
+    if rs_rating is None:
+        rs_rating = max(1, min(99, int(round(50 + stage_info.get("mansfield_rs", 0.0) * 1.5))))
+    stage_info["rs_rating"] = int(rs_rating)
+
+    # Accuracy & Institutional Pillars
     vcp_info = detect_vcp_contractions(df_daily)
     pp_info = detect_pocket_pivots_and_distribution(df_daily)
     rs_alpha = detect_rs_new_high_ahead_of_price(df_weekly, df_spy_weekly, mansfield_df, df_daily)
+    rs_alpha["rs_rating"] = int(rs_rating)
     climax_info = detect_climax_run_exhaustion(df_weekly, df_daily, stage_info)
     sector_info = evaluate_sector_confluence(ticker, stage_info["sub_stage"])
     triple_tf = evaluate_triple_timeframe_stage(df_daily, df_weekly, stage_info["sub_stage"])
     ur_info = detect_undercut_and_rally(df_daily)
-    accel_data = calculate_3qtr_acceleration(ticker)
+
+    if fund_data is None:
+        fund_data = get_cached_fundamentals(ticker, allow_fetch=True)
+    accel_data = calculate_3qtr_acceleration(ticker, fund_data=fund_data)
     peg_info = detect_power_earnings_gap(df_daily)
     ad_info = calculate_vsa_and_ad_rating(df_daily)
+    atr_extension = compute_atr_extension(df_daily, curr_price)
 
-    canslim_info = evaluate_canslim_pillars(ticker, df_daily, stage_info, accel_data)
+    canslim_info = evaluate_canslim_pillars(
+        ticker, df_daily, stage_info, accel_data,
+        fund_data=fund_data, market_regime=market_regime, rs_rating=rs_rating
+    )
+    if sibling_maps is None:
+        sibling_maps = load_sibling_engine_maps()
+    confluence = build_cross_engine_confluence(ticker, sector_info.get("sector_etf", "SPY"), curr_price, sibling_maps)
+
     synergy = build_synergy_verdict(stage_info, canslim_info, vcp_info, rs_alpha, climax_info, sector_info, triple_tf)
-    curr_price = float(df_daily['Close'].iloc[-1])
-    playbook = build_trade_execution_playbook(curr_price, pivot_high, buy_zone_upper, stage_info["sub_stage"], stage_info["ma10_weekly"], ur_info)
-    chart_bars = serialize_chart_data(df_weekly, mansfield_df, pivot_high, pp_info["pocket_pivot_dates"])
+    playbook = build_trade_execution_playbook(
+        curr_price, pivot_high, buy_zone_upper, stage_info["sub_stage"], stage_info["ma10_weekly"],
+        ur_info, atr_extension=atr_extension, accel_data=accel_data
+    )
+    chart_bars = serialize_chart_data(df_weekly, mansfield_df, pivot_high, pp_info["pocket_pivot_dates"]) if include_chart else []
 
     trade_council = compute_trade_council_conviction(
         stage_info["stage_score"],
@@ -1856,12 +2996,18 @@ def analyze_single_stock(ticker, df_spy_weekly=None):
         triple_tf,
         vcp_info,
         ad_info,
-        climax_info
+        climax_info,
+        confluence=confluence
     )
+
+    avg_vol_50d = float(df_daily['Volume'].iloc[-50:].mean()) if len(df_daily) >= 50 else float(df_daily['Volume'].mean())
 
     return {
         "ticker": ticker.upper(),
         "current_price": round(curr_price, 2),
+        "avg_vol_50d": int(avg_vol_50d),
+        "rs_rating": int(rs_rating),
+        "raw_rs_weighted": raw_rs,
         "base_count": int(base_count),
         "base_pattern_desc": base_pattern_desc,
         "base_ladder_desc": base_ladder_desc,
@@ -1876,6 +3022,8 @@ def analyze_single_stock(ticker, df_spy_weekly=None):
         "accel_data": accel_data,
         "peg_info": peg_info,
         "ad_info": ad_info,
+        "atr_extension": atr_extension,
+        "confluence": confluence,
         "canslim_info": canslim_info,
         "trade_council": trade_council,
         "synergy": synergy,
@@ -1884,29 +3032,295 @@ def analyze_single_stock(ticker, df_spy_weekly=None):
         "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
 
+
+def apply_live_rth_overlay(payload):
+    """Overlays latest live RTH snapshots & elapsed-time Projected RVOL from intraday_live.parquet in 1 DuckDB query."""
+    if not isinstance(payload, dict) or not payload.get("stocks"):
+        return payload
+    live_path = os.path.join(DATA_DIR, 'intraday_live.parquet')
+    if not os.path.exists(live_path):
+        for s in payload.get("stocks", []):
+            s.setdefault("live_rth", {"active": False, "live_pivot_state": "EOD"})
+        payload["live_overlay_active"] = False
+        return payload
+
+    stocks = payload["stocks"]
+    tickers = [s["ticker"] for s in stocks if s.get("ticker")]
+    live_map = {}
+    latest_ts = None
+    elapsed_frac = 1.0
+    try:
+        import duckdb, pytz
+        con = duckdb.connect()
+        placeholders = ",".join(["?"] * len(tickers))
+        rows = con.execute(f"""
+            WITH max_dt AS (SELECT SUBSTR(MAX(Timestamp), 1, 10) AS sdate FROM '{live_path}'),
+            today_bars AS (
+                SELECT Ticker, Close, Volume, Timestamp,
+                       ROW_NUMBER() OVER (PARTITION BY Ticker ORDER BY Timestamp DESC) AS rn
+                FROM '{live_path}'
+                WHERE SUBSTR(Timestamp, 1, 10) = (SELECT sdate FROM max_dt)
+                  AND Ticker IN ({placeholders})
+            )
+            SELECT Ticker,
+                   MAX(CASE WHEN rn = 1 THEN Close END) AS last_price,
+                   SUM(Volume) AS cum_vol,
+                   MAX(CASE WHEN rn = 1 THEN Timestamp END) AS last_ts
+            FROM today_bars
+            GROUP BY Ticker
+        """, tickers).fetchall()
+        con.close()
+
+        for tk, lp, cv, lts in rows:
+            if tk and lp is not None:
+                live_map[str(tk).upper()] = (float(lp), float(cv or 0), str(lts or ""))
+                if lts and (latest_ts is None or str(lts) > latest_ts):
+                    latest_ts = str(lts)
+
+        if latest_ts:
+            try:
+                dt_ts = pd.to_datetime(latest_ts)
+                if dt_ts.tzinfo is None:
+                    dt_ts = dt_ts.tz_localize('UTC')
+                et_dt = dt_ts.tz_convert(pytz.timezone("America/New_York"))
+                mins_since_open = (et_dt.hour * 60 + et_dt.minute) - (9 * 60 + 30)
+                if 0 < mins_since_open < 390:
+                    elapsed_frac = max(0.08, min(1.0, mins_since_open / 390.0))
+            except Exception:
+                elapsed_frac = 1.0
+    except Exception as e:
+        print(f"[Stage+CANSLIM] Live RTH overlay query warning: {e}")
+
+    live_breakout_count = 0
+    for s in stocks:
+        tk = s.get("ticker", "")
+        pb = s.get("playbook") or {}
+        pivot = float(pb.get("pivot_buy_point") or s.get("current_price") or 0)
+        avg_v50 = float(s.get("avg_vol_50d") or 1)
+
+        if tk in live_map and pivot > 0:
+            lp, cum_v, lts = live_map[tk]
+            proj_rvol = round((cum_v / elapsed_frac) / max(1.0, avg_v50), 2) if cum_v > 0 else 1.0
+            dist_pct = round(((lp - pivot) / pivot) * 100.0, 2)
+            if 0.0 <= dist_pct <= 5.0 and proj_rvol >= 1.25:
+                state = "LIVE_BREAKOUT"
+                live_breakout_count += 1
+            elif -2.5 <= dist_pct < 0.0:
+                state = "APPROACHING_PIVOT"
+            elif dist_pct > 5.0:
+                state = "EXTENDED_LIVE"
+            else:
+                state = "BELOW_PIVOT"
+
+            s["live_rth"] = {
+                "active": True,
+                "live_price": round(lp, 2),
+                "projected_rvol": proj_rvol,
+                "live_dist_to_pivot_pct": dist_pct,
+                "live_pivot_state": state,
+                "live_timestamp": lts
+            }
+        else:
+            s["live_rth"] = {"active": False, "live_pivot_state": "EOD"}
+
+    payload["live_overlay_active"] = bool(len(live_map) > 0)
+    payload["live_timestamp"] = latest_ts
+    if isinstance(payload.get("alpha_counts"), dict):
+        payload["alpha_counts"]["live_breakouts"] = int(live_breakout_count)
+    return payload
+
+
+def build_action_desk(stocks, market_regime):
+    """Creates Executive Action Desk top setup buckets from scanned universe."""
+    def _card(s):
+        st = s.get("stage_info") or {}
+        pb = s.get("playbook") or {}
+        tc = s.get("trade_council") or {}
+        cs = s.get("canslim_info") or {}
+        lr = s.get("live_rth") or {}
+        ae = s.get("atr_extension") or {}
+        cf = s.get("confluence") or {}
+        ac = s.get("accel_data") or {}
+        return {
+            "ticker": s.get("ticker"),
+            "price": lr.get("live_price") if lr.get("active") else s.get("current_price"),
+            "sub_stage": st.get("sub_stage"),
+            "transition": (st.get("stage_transition") or {}).get("transition_label"),
+            "conviction": tc.get("master_conviction_score"),
+            "tier": tc.get("tier"),
+            "canslim_grade": cs.get("canslim_grade"),
+            "rs_rating": s.get("rs_rating"),
+            "pivot": pb.get("pivot_buy_point"),
+            "status_tag": pb.get("status_tag"),
+            "atr_state": ae.get("extension_state"),
+            "aligned_engines": cf.get("aligned_engines", 0),
+            "earnings_risk": bool(ac.get("earnings_risk_flag")),
+            "live_state": lr.get("live_pivot_state"),
+            "projected_rvol": lr.get("projected_rvol")
+        }
+
+    fresh_breakouts = [
+        _card(s) for s in stocks
+        if (
+            s.get("stage_info", {}).get("sub_stage") == "2A"
+            or s.get("stage_info", {}).get("stage_transition", {}).get("is_fresh_ignition")
+            or s.get("live_rth", {}).get("live_pivot_state") == "LIVE_BREAKOUT"
+        )
+        and s.get("canslim_info", {}).get("canslim_grade") in ("A+", "A", "B")
+        and s.get("atr_extension", {}).get("extension_state") != "OVEREXTENDED"
+        and not s.get("accel_data", {}).get("earnings_risk_flag")
+    ][:5]
+
+    imminent_coils = [
+        _card(s) for s in stocks
+        if (
+            s.get("stage_info", {}).get("sub_stage") in ("1C", "2B")
+            and (
+                s.get("vcp_info", {}).get("is_vcp")
+                or s.get("vcp_info", {}).get("is_forming")
+                or s.get("ur_info", {}).get("has_ur_setup")
+                or s.get("rs_alpha", {}).get("rs_new_high_ahead")
+            )
+        )
+        and abs(((s.get("current_price", 1) - s.get("playbook", {}).get("pivot_buy_point", 1)) / max(0.01, s.get("playbook", {}).get("pivot_buy_point", 1))) * 100.0) <= 8.0
+    ][:5]
+
+    multi_engine_leaders = [
+        _card(s) for s in stocks
+        if s.get("confluence", {}).get("is_multi_engine_a_plus")
+        and s.get("stage_info", {}).get("sub_stage", "").startswith(("1C", "2"))
+    ][:5]
+
+    exit_warnings = [
+        _card(s) for s in stocks
+        if s.get("climax_info", {}).get("is_climax_risk")
+        or s.get("pp_info", {}).get("distribution_days_25d", 0) >= 5
+        or s.get("stage_info", {}).get("stage_transition", {}).get("is_topping_warning")
+        or s.get("atr_extension", {}).get("extension_state") == "OVEREXTENDED"
+    ][:5]
+
+    return {
+        "market_regime": market_regime,
+        "fresh_breakouts": fresh_breakouts,
+        "imminent_coils": imminent_coils,
+        "multi_engine_leaders": multi_engine_leaders,
+        "exit_warnings": exit_warnings
+    }
+
+
 def get_detailed_stage_canslim(ticker):
-    spy_weekly = get_spy_weekly()
-    result = analyze_single_stock(ticker, spy_weekly)
+    # Seed RS distribution cache if empty so single-stock analysis gets real cross-sectional RS 1-99
+    if not _RS_DIST_MEM:
+        for p in (CACHE_FILE_LIQUID, CACHE_FILE):
+            if os.path.exists(p):
+                try:
+                    cached = json.load(open(p))
+                    vals = sorted(float(s["raw_rs_weighted"]) for s in (cached.get("stocks") or []) if s.get("raw_rs_weighted") is not None)
+                    if vals:
+                        _RS_DIST_MEM[:] = vals
+                        break
+                except Exception:
+                    pass
+
+    spy_daily = fetch_ohlcv("SPY", period="5y")
+    qqq_daily = fetch_ohlcv("QQQ", period="5y")
+    spy_weekly = compute_weekly_bars(spy_daily) if spy_daily is not None else get_spy_weekly()
+    market_regime = compute_market_direction_regime(spy_daily, qqq_daily)
+
+    result = analyze_single_stock(
+        ticker,
+        df_spy_weekly=spy_weekly,
+        include_chart=True,
+        market_regime=market_regime,
+        sibling_maps=load_sibling_engine_maps()
+    )
     if result is None:
         return {"error": f"Unable to generate Stage + CANSLIM analysis for {ticker}"}
-    return result
+    _save_fundamentals_disk()
+    tmp = apply_live_rth_overlay({"stocks": [result]})
+    return _sanitize_json(tmp["stocks"][0])
 
-def run_stage_canslim_screener(force_refresh=False):
-    if not force_refresh and os.path.exists(CACHE_FILE):
+
+def run_stage_canslim_screener(force_refresh=False, scope="liquid", apply_live=True):
+    scope_norm = "core38" if str(scope).lower().strip() in ("core38", "core", "legacy") else "liquid"
+    target_cache = CACHE_FILE_CORE38 if scope_norm == "core38" else CACHE_FILE_LIQUID
+
+    if not force_refresh and os.path.exists(target_cache):
         try:
-            mtime = os.path.getmtime(CACHE_FILE)
+            mtime = os.path.getmtime(target_cache)
             if (time.time() - mtime) < CACHE_TTL_SECONDS:
-                with open(CACHE_FILE, 'r') as f:
-                    return json.load(f)
+                with open(target_cache, 'r') as f:
+                    cached_payload = json.load(f)
+                if apply_live:
+                    cached_payload = apply_live_rth_overlay(cached_payload)
+                return _sanitize_json(cached_payload)
         except Exception:
             pass
 
-    print("[Stage+CANSLIM v3.0] Running 7-Pillar Accuracy Quantitative Scan...")
-    spy_weekly = get_spy_weekly()
+    t0 = time.time()
+    universe = list(STAGE_CANSLIM_UNIVERSE) if scope_norm == "core38" else get_liquid_growth_universe(max_tickers=250)
+    print(f"[Stage+CANSLIM v3.5] Running 9.9/10 Scan ({scope_norm}, {len(universe)} tickers)...")
+
+    sector_etfs = [
+        "SPY", "QQQ", "IWM", "XLK", "SMH", "IGV", "XLF", "XLE", "XLI", "XLY",
+        "XLP", "XLU", "XLV", "XLB", "XLC", "XLRE", "XBI", "FINX", "ITA", "XHB",
+        "XME", "KRE", "CIBR", "GDX", "URA", "BOTZ", "CLOU", "IYT", "ITB", "XAR", "NLR"
+    ]
+    batch_dfs = _batch_load_ohlcv_from_parquet(list(set(universe + sector_etfs)))
+
+    df_spy_daily = batch_dfs.get("SPY")
+    if df_spy_daily is None:
+        df_spy_daily = fetch_ohlcv("SPY", period="5y")
+    df_qqq_daily = batch_dfs.get("QQQ")
+    if df_qqq_daily is None:
+        df_qqq_daily = fetch_ohlcv("QQQ", period="5y")
+    spy_weekly = compute_weekly_bars(df_spy_daily) if df_spy_daily is not None else get_spy_weekly()
+
+    # Pre-warm Sector Cache from batch_dfs
+    for etf in sector_etfs:
+        if etf in batch_dfs and batch_dfs[etf] is not None:
+            _SECTOR_CACHE[etf] = (batch_dfs[etf], compute_weekly_bars(batch_dfs[etf]))
+
+    # Compute true Market Direction Regime (O'Neil M)
+    prelim_regime = compute_market_direction_regime(df_spy_daily, df_qqq_daily)
+
+    # Pre-warm persistent fundamentals & earnings cache (skip if all 24h cached -> 0.00s)
+    warm_fundamentals_cache(universe, max_workers=12)
+    sibling_maps = load_sibling_engine_maps()
+
+    # Pass 1: Compute cross-sectional weighted RS scores across entire universe for true 1-99 IBD RS Rating
+    raw_rs_map = {}
+    for sym in universe:
+        df_d = batch_dfs.get(sym)
+        if df_d is not None:
+            r = compute_weighted_rs_raw(df_d)
+            if r is not None:
+                raw_rs_map[sym] = r
+
+    sorted_rs = sorted(raw_rs_map.items(), key=lambda x: x[1])
+    _RS_DIST_MEM[:] = [v for _, v in sorted_rs]
+    rs_rating_map = {}
+    n_rs = max(1, len(sorted_rs))
+    for idx, (sym, _) in enumerate(sorted_rs):
+        rs_rating_map[sym] = max(1, min(99, int(round((idx / max(1, n_rs - 1)) * 98)) + 1))
+
     stocks = []
+    def _worker(sym):
+        df_d = batch_dfs.get(sym)
+        f_rec = get_cached_fundamentals(sym, allow_fetch=False)
+        return analyze_single_stock(
+            sym,
+            df_spy_weekly=spy_weekly,
+            df_daily=df_d,
+            include_chart=False,
+            fund_data=f_rec,
+            market_regime=prelim_regime,
+            rs_rating=rs_rating_map.get(sym),
+            sibling_maps=sibling_maps
+        )
 
     with ThreadPoolExecutor(max_workers=8) as executor:
-        futures = {executor.submit(analyze_single_stock, t, spy_weekly): t for t in STAGE_CANSLIM_UNIVERSE}
+        futures = {executor.submit(_worker, sym): sym for sym in universe}
         for future in futures:
             try:
                 res = future.result()
@@ -1925,12 +3339,16 @@ def run_stage_canslim_screener(force_refresh=False):
     }
     total_stocks = len(stocks)
     stage_2_pct = round((breadth_counts["Stage 2 (Advancing)"] / total_stocks) * 100, 1) if total_stocks > 0 else 0
+    market_regime = compute_market_direction_regime(df_spy_daily, df_qqq_daily, stage_2_breadth_pct=stage_2_pct)
 
     screener_payload = {
         "status": "success",
+        "scope": scope_norm,
+        "scan_duration_sec": round(time.time() - t0, 2),
         "total_screened": int(total_stocks),
         "stage_2_breadth_pct": float(stage_2_pct),
         "market_stage_posture": "Stage 2 Bullish Expansion" if stage_2_pct >= 50 else ("Stage 3 Distribution Risk" if stage_2_pct >= 30 else "Stage 4 Defensive Regime"),
+        "market_regime": market_regime,
         "stage_distribution": breadth_counts,
         "alpha_counts": {
             "triple_green": sum(1 for s in stocks if s["triple_tf"]["is_triple_green"]),
@@ -1938,20 +3356,36 @@ def run_stage_canslim_screener(force_refresh=False):
             "ur_shakeouts": sum(1 for s in stocks if s["ur_info"]["has_ur_setup"]),
             "rs_new_high_ahead": sum(1 for s in stocks if s["rs_alpha"]["rs_new_high_ahead"]),
             "vcp_coils": sum(1 for s in stocks if s["vcp_info"]["is_vcp"]),
+            "forming_vcp": sum(1 for s in stocks if s["vcp_info"]["is_forming"]),
             "pocket_pivots": sum(1 for s in stocks if s["pp_info"]["has_recent_pocket_pivot"]),
             "eps_acceleration": sum(1 for s in stocks if s["accel_data"]["is_dual_accelerating"]),
-            "climax_risk": sum(1 for s in stocks if s["climax_info"]["is_climax_risk"])
+            "climax_risk": sum(1 for s in stocks if s["climax_info"]["is_climax_risk"]),
+            "multi_engine_a_plus": sum(1 for s in stocks if s.get("confluence", {}).get("is_multi_engine_a_plus")),
+            "fresh_ignition": sum(1 for s in stocks if s["stage_info"].get("stage_transition", {}).get("is_fresh_ignition")),
+            "live_breakouts": 0,
+            "earnings_warning": sum(1 for s in stocks if s.get("accel_data", {}).get("earnings_risk_flag")),
+            "overextended": sum(1 for s in stocks if s.get("atr_extension", {}).get("extension_state") == "OVEREXTENDED")
         },
         "stocks": stocks,
         "last_updated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
 
+    if apply_live:
+        screener_payload = apply_live_rth_overlay(screener_payload)
+    screener_payload["action_desk"] = build_action_desk(stocks, market_regime)
+    screener_payload = _sanitize_json(screener_payload)
+
     try:
-        with open(CACHE_FILE, 'w') as f:
-            json.dump(screener_payload, f, indent=2)
+        with _CACHE_LOCK:
+            with open(target_cache, 'w') as f:
+                json.dump(screener_payload, f)
+            if scope_norm == "liquid":
+                with open(CACHE_FILE, 'w') as f:
+                    json.dump(screener_payload, f)
     except Exception as e:
         print(f"Error caching Stage+CANSLIM results: {e}")
 
+    print(f"[Stage+CANSLIM v3.5] Done in {screener_payload['scan_duration_sec']}s ({total_stocks} stocks, Stage2={stage_2_pct}%).")
     return screener_payload
 
 

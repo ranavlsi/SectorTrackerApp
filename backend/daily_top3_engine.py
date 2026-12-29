@@ -29,6 +29,7 @@ OUT_PUBLIC_JSON = os.path.join(PUBLIC_DIR, "daily_top3_report.json")
 OUT_DATA_JSON = os.path.join(DATA_DIR, "daily_top3_report.json")
 OUT_PUBLIC_MD = os.path.join(PUBLIC_DIR, "daily_top3_report.md")
 OUT_DESKTOP_MD = os.path.join(DESKTOP_DIR, "Daily_Top_3_Report.md")
+TOP3_TG_DEDUP_FILE = os.path.join(DATA_DIR, "daily_top3_tg_sent.json")
 
 SCHEMA_VERSION = 1
 
@@ -176,6 +177,7 @@ def _collect_scanner_evidence() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, in
                 "seasonality": None,
                 "elliott": None,
                 "options": None,
+                "market_profile": None,
             }
         return pool[s]
 
@@ -516,6 +518,35 @@ def _collect_scanner_evidence() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, in
                 "detail": f"Net GEX ${round(net_gex / 1e6, 2) if abs(net_gex) > 10000 else round(net_gex, 2)}M · {flow_sig or 'Bullish Flow'}",
             })
 
+    # 13. Market Profile & Volume Profile (AMT Engine)
+    mp = _read_json(os.path.join(DATA_DIR, "market_profile_screener.json")) or {}
+    mp_list = mp.get("stocks") or []
+    scanner_counts["market_profile"] = len(mp_list)
+    for row in mp_list:
+        sym = str(row.get("ticker") or "").upper().strip()
+        if not _is_valid_equity_ticker(sym):
+            continue
+        r = entry(sym)
+        _meta(r, row)
+        r["market_profile"] = row
+        vetoes = list(row.get("vetoes") or [])
+        bias = str(row.get("bias") or "")
+        amt_sc = _sf(row.get("amt_score"), 50.0)
+        if "FAILED_AUCTION_VAH_TRAP" in vetoes or "INTRADAY_TPO_CONFLICT" in vetoes or ("VA_MIGRATING_LOWER" in vetoes and bias == "BEARISH"):
+            r["vetoes"].append(f"AMT Failed Auction / TPO Conflict / Lower Value Trap ({', '.join(vetoes[:2])})")
+            continue
+        if amt_sc >= 74.0 and bias == "BULLISH" and "FAILED_AUCTION_VAH_TRAP" not in vetoes and "INTRADAY_TPO_CONFLICT" not in vetoes:
+            pts = 14.0 + min(8.0, max(0.0, (amt_sc - 74.0) * 0.35))
+            r["raw_points"] += pts
+            r["engines"].append("market_profile")
+            lv21 = (row.get("levels_summary") or {}).get("21d") or {}
+            r["badges"].append({
+                "engine": "Market Profile",
+                "label": f"📐 AMT {row.get('playbook_label', 'Balance Breakout')} ({int(amt_sc)})",
+                "tone": "cyan",
+                "detail": f"21D VA ${lv21.get('val', '—')}–${lv21.get('vah', '—')} · POC Shift {row.get('poc_5d_shift_pct', 0):+.1f}%",
+            })
+
     return pool, scanner_counts
 
 
@@ -615,6 +646,13 @@ def _build_pick_dossier(
         trend_bullets.append(f"RS Line Blue Dot active: {rec['rs'].get('rs_badge', 'New RS High Before Price')}.")
     if rec.get("clean_uptrend"):
         trend_bullets.append("Qualified for Clean Untangled Uptrend (9/13 SMA institutional smoothness).")
+    mp_rec = rec.get("market_profile") or {}
+    if mp_rec:
+        lv21 = (mp_rec.get("levels_summary") or {}).get("21d") or {}
+        trend_bullets.append(
+            f"AMT Market Profile: {mp_rec.get('playbook_label')} (Score {mp_rec.get('amt_score')}/100) · "
+            f"VA {mp_rec.get('va_migration_state', '').replace('_', ' ')} · 21D VA ${lv21.get('val')}–${lv21.get('vah')} (POC ${lv21.get('poc')})."
+        )
 
     call_pct = round(_sf(opt_live.get("call_vol_pct") or opt.get("call_vol_pct"), 50.0), 1)
     net_gex_m = opt_live.get("net_gex")
@@ -764,7 +802,140 @@ def _render_markdown(payload: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def generate_daily_top3_report(force_refresh: bool = False) -> Dict[str, Any]:
+def build_daily_top3_telegram_payload(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Build structured Telegram webhook payload for Daily Top 3 Conviction Picks.
+    Enforces strict >70% conviction gating and attaches Pick #1's complete trading plan
+    plus full per-pick levels for all qualified picks.
+    """
+    if not isinstance(report, dict):
+        return None
+    raw_picks = report.get("picks") or []
+    qualified: List[Dict[str, Any]] = []
+    for p in raw_picks:
+        if not isinstance(p, dict):
+            continue
+        conv = float(p.get("conviction_score") or 0.0)
+        if conv > 70.0:
+            qualified.append(p)
+
+    if not qualified:
+        return None
+
+    macro = report.get("macro_posture") or {}
+    macro_score = float(macro.get("score") or 0.0)
+    macro_label = macro.get("regime_label") or "Neutral"
+    macro_sizing = macro.get("recommended_sizing") or "Standard Position Sizing"
+
+    lines: List[str] = [
+        f"🏆 DAILY TOP {len(qualified)} CONVICTION PICKS ({report.get('report_date') or ''})",
+        f"🏛️ Macro Posture: {macro_label} ({macro_score:.1f}/100) · Sizing: {macro_sizing}",
+    ]
+
+    for idx_p, p in enumerate(qualified[:3], start=1):
+        sym = str(p.get("ticker") or "").upper()
+        px = float(p.get("price") or 0.0)
+        conv = float(p.get("conviction_score") or 0.0)
+        stage = p.get("stage_code") or "Stage 2"
+        tp = p.get("trade_plan") or {}
+        entry = float(tp.get("entry") or px)
+        stop = float(tp.get("stop_loss") or (entry * 0.96))
+        t1 = float(tp.get("target_1") or (entry * 1.06))
+        t2 = float(tp.get("target_2") or (entry * 1.12))
+        risk_pct = float(tp.get("risk_pct") or 0.0)
+        rr = float(tp.get("rr_ratio") or 0.0)
+        trail = tp.get("trail_ma") or "21-EMA"
+        inval = tp.get("invalidation_rule") or f"Close below ${stop:.2f}"
+
+        lines.append(f"\n#{idx_p} {sym} @ ${px:.2f} | Confidence: {conv:.1f}% · {stage}")
+        lines.append(f"• Entry: ${entry:.2f} | Hard Stop: ${stop:.2f} (-{risk_pct:.2f}%) | Trail: {trail}")
+        lines.append(f"• T1: ${t1:.2f} | T2: ${t2:.2f} | R:R 1:{rr:.2f}")
+        lines.append(f"• Plan: {inval}")
+
+    top = qualified[0]
+    top_tp = top.get("trade_plan") or {}
+    top_conf = round(float(top.get("conviction_score") or 0.0), 1)
+    top_entry = round(float(top_tp.get("entry") or top.get("price") or 0.0), 2)
+    top_stop = round(float(top_tp.get("stop_loss") or (top_entry * 0.96)), 2)
+    top_t1 = round(float(top_tp.get("target_1") or (top_entry * 1.06)), 2)
+    top_t2 = round(float(top_tp.get("target_2") or (top_entry * 1.12)), 2)
+    top_risk = round(float(top_tp.get("risk_pct") or 0.0), 2)
+    top_rr = round(float(top_tp.get("rr_ratio") or 0.0), 1)
+
+    trade_plan = {
+        "direction": "LONG",
+        "confidence": top_conf,
+        "grade": "A+" if top_conf >= 85.0 else ("A" if top_conf >= 78.0 else "B+"),
+        "current_price": round(float(top.get("price") or top_entry), 2),
+        "entry_trigger": top_entry,
+        "stop_loss": top_stop,
+        "risk_pct": top_risk,
+        "scalp_target_1": top_t1,
+        "runner_target_2": top_t2,
+        "t1_pct": round(((top_t1 - top_entry) / max(top_entry, 1e-6)) * 100.0, 2) if top_entry > 0 else 0.0,
+        "t2_pct": round(((top_t2 - top_entry) / max(top_entry, 1e-6)) * 100.0, 2) if top_entry > 0 else 0.0,
+        "reward_risk": top_rr,
+        "key_levels": f"Top Pick #{top.get('rank', 1)} {top.get('ticker')} ({top.get('stage_code') or 'Stage 2'}) · Trail {top_tp.get('trail_ma') or '21-EMA'}",
+        "invalidation": top_tp.get("invalidation_rule") or f"Abort below ${top_stop:.2f}; size per {macro_label}.",
+        "confidence_reasons": [
+            f"#{p.get('rank')} {p.get('ticker')} ({float(p.get('conviction_score') or 0):.1f}%)"
+            for p in qualified[:3]
+        ],
+    }
+
+    return {
+        "council": "🏆 DAILY TOP 3 CONVICTION PICKS",
+        "source": "morning_briefing",
+        "type": "MORNING_BRIEFING",
+        "ticker": "TOP3" if len(qualified) > 1 else str(top.get("ticker") or "TOP3"),
+        "setup": "\n".join(lines),
+        "color": "#f59e0b",
+        "confidence": top_conf,
+        "direction": "LONG",
+        "grade": trade_plan["grade"],
+        "trade_plan": trade_plan,
+        "send_telegram": True,
+    }
+
+
+def dispatch_daily_top3_telegram(report: Dict[str, Any], force: bool = False) -> bool:
+    """Dispatch Daily Top 3 Conviction Picks to Telegram once per trading day (strict >70% gate)."""
+    report_date = str(report.get("report_date") or datetime.datetime.now().strftime("%Y-%m-%d"))
+    if not force and os.path.exists(TOP3_TG_DEDUP_FILE):
+        try:
+            with open(TOP3_TG_DEDUP_FILE, "r") as f:
+                disk = json.load(f)
+            if isinstance(disk, dict) and disk.get("last_sent_date") == report_date:
+                print(f"[Daily Top 3] Telegram already sent for {report_date}; skipping duplicate dispatch.")
+                return False
+        except Exception:
+            pass
+
+    payload = build_daily_top3_telegram_payload(report)
+    if not payload:
+        print("[Daily Top 3] No picks met strict >70% confidence gate; skipping Telegram dispatch.")
+        return False
+
+    try:
+        import requests
+        resp = requests.post("http://127.0.0.1:5000/api/webhook_alert", json=payload, timeout=5)
+        if resp.status_code == 200:
+            _atomic_write_json(TOP3_TG_DEDUP_FILE, {
+                "last_sent_date": report_date,
+                "sent_at": datetime.datetime.now().isoformat(),
+                "confidence": payload.get("confidence"),
+                "tickers": [p.get("ticker") for p in (report.get("picks") or [])[:3]],
+            })
+            print(f"[Daily Top 3] Telegram alert sent successfully ({len(payload['trade_plan']['confidence_reasons'])} picks >70% conf, top={payload['confidence']:.1f}%).")
+            return True
+        print(f"[Daily Top 3] Webhook returned HTTP {resp.status_code}: {resp.text[:200]}")
+        return False
+    except Exception as e:
+        print(f"[Daily Top 3] Failed to dispatch Telegram alert: {e}")
+        return False
+
+
+def generate_daily_top3_report(force_refresh: bool = False, send_telegram: bool = False) -> Dict[str, Any]:
     """Synthesizes top 3 institutional stock picks with full multi-engine reasoning and trap vetoes."""
     t0 = time.time()
     if not force_refresh:
@@ -933,6 +1104,8 @@ def generate_daily_top3_report(force_refresh: bool = False) -> Dict[str, Any]:
         f"[Daily Top 3 Engine] Generated {len(picks)} conviction picks in {payload['generation_sec']}s: "
         + ", ".join(f"#{p['rank']} {p['ticker']} ({p['conviction_score']})" for p in picks)
     )
+    if send_telegram:
+        dispatch_daily_top3_telegram(payload)
     return payload
 
 

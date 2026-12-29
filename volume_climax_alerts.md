@@ -1,3 +1,317 @@
+## 🌋 Volume Climax Consolidation Scanner - December 28, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $68.04
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $37.0B | AvgVol: 16.2M
+
+### ROIV
+- **Current Price:** $43.85
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.8B | AvgVol: 10.3M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 28, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $68.04
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $37.0B | AvgVol: 16.2M
+
+### ROIV
+- **Current Price:** $43.85
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.8B | AvgVol: 10.3M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 25, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $67.30
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $36.6B | AvgVol: 16.3M
+
+### MOS
+- **Current Price:** $22.42
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 9.4x avg | MCap: $7.1B | AvgVol: 11.3M
+
+### ROIV
+- **Current Price:** $43.62
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.6B | AvgVol: 10.4M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 25, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $67.30
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $36.6B | AvgVol: 16.3M
+
+### MOS
+- **Current Price:** $22.42
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 9.4x avg | MCap: $7.1B | AvgVol: 11.3M
+
+### ROIV
+- **Current Price:** $43.62
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.6B | AvgVol: 10.4M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 24, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $67.30
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $36.6B | AvgVol: 16.3M
+
+### MOS
+- **Current Price:** $22.42
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 9.4x avg | MCap: $7.1B | AvgVol: 11.3M
+
+### ROIV
+- **Current Price:** $43.62
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.6B | AvgVol: 10.4M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 24, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $67.30
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $36.6B | AvgVol: 16.3M
+
+### MOS
+- **Current Price:** $22.42
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 9.4x avg | MCap: $7.1B | AvgVol: 11.3M
+
+### ROIV
+- **Current Price:** $43.62
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.6B | AvgVol: 10.4M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 23, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $66.84
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $36.4B | AvgVol: 16.5M
+
+### ROIV
+- **Current Price:** $43.24
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.3B | AvgVol: 10.4M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 23, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $66.84
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 4.0x avg | MCap: $36.4B | AvgVol: 16.5M
+
+### ROIV
+- **Current Price:** $43.24
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 13.3x avg | MCap: $31.3B | AvgVol: 10.4M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 22, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 22, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 21, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### EXK
+- **Current Price:** $8.77
+- **Climax Date:** 2026-12-16 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 5.2x avg | MCap: $2.6B | AvgVol: 8.6M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 21, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### EXK
+- **Current Price:** $8.77
+- **Climax Date:** 2026-12-16 (Held the 50% midpoint since this date)
+- **Status:** Tight within 2% of highs | Climax Vol: 5.2x avg | MCap: $2.6B | AvgVol: 8.6M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 18, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 18, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 17, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 17, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 16, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 16, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 15, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 15, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 14, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 14, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 11, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 11, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 10, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 10, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 09, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 09, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 08, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 08, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 07, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 07, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
 ## 🌋 Volume Climax Consolidation Scanner - December 04, 2026
 Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
 

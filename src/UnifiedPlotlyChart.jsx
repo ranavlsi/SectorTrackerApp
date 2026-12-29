@@ -89,6 +89,7 @@ export default function UnifiedPlotlyChart({
   const [anchorDate, setAnchorDate] = useState('');
   const [anchorLabel, setAnchorLabel] = useState('JAC / SOS');
   const [showAvwapOverlay, setShowAvwapOverlay] = useState(true);
+  const [amtLevels, setAmtLevels] = useState(null);
   const lastHandoffTsRef = useRef(0);
   const lastTickerRef = useRef(ticker);
   const [oscMode, setOscMode] = useState('ttm_squeeze');
@@ -132,13 +133,16 @@ export default function UnifiedPlotlyChart({
     pbpeZones: true,
     tradePlanZones: false,
     bollinger: false,
+    icebergWalls: true,
   });
+  const [icebergData, setIcebergData] = useState(null);
 
   const plotRef = useRef(null);
   const canvasWrapRef = useRef(null);
   const lastHoveredTimeRef = useRef(null);
   const hoverRafRef = useRef(null);
   const fetchAbortRef = useRef(null);
+  const icebergAbortRef = useRef(null);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -202,6 +206,10 @@ export default function UnifiedPlotlyChart({
       setAnchorDate(deepChartHandoff.anchorDate || '');
       setAnchorLabel(deepChartHandoff.anchorLabel || 'JAC / SOS');
       setShowAvwapOverlay(true);
+      setAmtLevels(deepChartHandoff.amtLevels || null);
+      if (deepChartHandoff.enableVolumeProfile || deepChartHandoff.amtLevels) {
+        setOverlays((prev) => ({ ...prev, volumeProfile: true }));
+      }
     }
   }, [deepChartHandoff, ticker]);
 
@@ -215,8 +223,11 @@ export default function UnifiedPlotlyChart({
       if (!matchesPending && anchorDate) {
         setAnchorDate('');
       }
+      if (!matchesPending && amtLevels) {
+        setAmtLevels(null);
+      }
     }
-  }, [ticker, deepChartHandoff, anchorDate]);
+  }, [ticker, deepChartHandoff, anchorDate, amtLevels]);
 
   const activePresetObj = useMemo(
     () => TIMEFRAME_PRESETS.find((p) => p.id === tfPreset) || TIMEFRAME_PRESETS[4],
@@ -280,6 +291,31 @@ export default function UnifiedPlotlyChart({
       }
     };
   }, [fetchChartData]);
+
+  useEffect(() => {
+    if (!ticker) {
+      setIcebergData(null);
+      return undefined;
+    }
+    if (!overlays.icebergWalls) return undefined;
+    if (icebergAbortRef.current) {
+      icebergAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    icebergAbortRef.current = controller;
+    setIcebergData(null);
+    fetch(`/api/iceberg/detect?ticker=${encodeURIComponent(ticker)}&minutes=20`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (payload && !payload.error) {
+          setIcebergData(payload);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      controller.abort();
+    };
+  }, [ticker, overlays.icebergWalls]);
 
   // Build Synchronized 4-Pane Plotly Traces & Layout (with collision-free annotations & compact inline legend)
   useEffect(() => {
@@ -530,6 +566,47 @@ export default function UnifiedPlotlyChart({
       }
     }
 
+    // Handoff AMT Levels: Naked VPOCs & LVN Air Pockets
+    if (overlays.volumeProfile && amtLevels) {
+      (amtLevels.naked_vpocs || []).slice(0, 3).forEach((nv) => {
+        const px = Number(nv?.price);
+        if (!Number.isFinite(px) || px <= 0) return;
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: px, y1: px,
+          line: { color: '#ec4899', width: 1.25, dash: 'dash' },
+        });
+        rawAnnotations.push({
+          xref: 'paper', x: 0.992, yref: 'y', y: px,
+          text: `<b>nVPOC (${nv.horizon || '5D'}) $${px.toFixed(2)}</b>`,
+          showarrow: false, xanchor: 'right', yanchor: 'middle',
+          font: { color: '#f472b6', size: 9, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.88)',
+          bordercolor: 'rgba(236, 72, 153, 0.5)',
+          borderwidth: 1,
+          borderpad: 2,
+        });
+      });
+
+      (amtLevels.lvns || []).slice(0, 2).forEach((lvnPx) => {
+        const px = Number(typeof lvnPx === 'object' ? lvnPx?.price : lvnPx);
+        if (!Number.isFinite(px) || px <= 0) return;
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: px, y1: px,
+          line: { color: 'rgba(244, 63, 94, 0.72)', width: 1.1, dash: 'dot' },
+        });
+        rawAnnotations.push({
+          xref: 'paper', x: 0.992, yref: 'y', y: px,
+          text: `<b>LVN $${px.toFixed(2)}</b>`,
+          showarrow: false, xanchor: 'right', yanchor: 'middle',
+          font: { color: '#fda4af', size: 9, family: 'monospace' },
+          bgcolor: 'rgba(9, 13, 22, 0.88)',
+          bordercolor: 'rgba(244, 63, 94, 0.45)',
+          borderwidth: 1,
+          borderpad: 2,
+        });
+      });
+    }
+
     // GEX Walls & POC / VCP Pivot Lines (POC anchored Left, GEX Walls & Pivots Right + collision resolved)
     if (data.levels && Array.isArray(data.levels)) {
       data.levels.forEach((level) => {
@@ -561,6 +638,56 @@ export default function UnifiedPlotlyChart({
           font: { color: level.color, size: 9.5, family: 'monospace' },
           bgcolor: 'rgba(9, 13, 22, 0.88)',
           bordercolor: `${level.color}55`,
+          borderwidth: 1,
+          borderpad: 2,
+        });
+      });
+    }
+
+    // Institutional Iceberg Order Walls (Live Tick Tape Horizontal Support/Resistance Lines)
+    if (overlays.icebergWalls && Array.isArray(icebergData?.icebergs) && icebergData.icebergs.length > 0) {
+      const visibleIcebergs = icebergData.icebergs
+        .filter((ic) => {
+          const px = Number(ic?.price);
+          const mult = Number(ic?.hidden_multiple || 0);
+          return Number.isFinite(px) && px >= priceMin * 0.90 && px <= priceMax * 1.10 && mult >= 3.0;
+        })
+        .sort((a, b) => Number(b?.confidence || 0) - Number(a?.confidence || 0))
+        .slice(0, 4);
+
+      visibleIcebergs.forEach((ic) => {
+        const px = Number(ic.price);
+        const isBid = ic.side === 'BID_ICEBERG';
+        const isBroken = String(ic.status || '').toUpperCase() === 'BROKEN';
+        const isStrong = !isBroken && (Number(ic.confidence || 0) >= 80 || Number(ic.hidden_multiple || 0) >= 3);
+        const iceColor = isBid ? '#22d3ee' : '#fb7185';
+        const notTxt = Number(ic.notional_m || 0) >= 0.5 ? ` · $${Number(ic.notional_m).toFixed(1)}M` : '';
+        shapes.push({
+          type: 'line',
+          xref: 'paper',
+          x0: 0,
+          x1: 1,
+          yref: 'y',
+          y0: px,
+          y1: px,
+          line: {
+            color: iceColor,
+            width: isStrong ? 2.4 : 1.8,
+            dash: isBroken ? 'dot' : 'solid',
+          },
+        });
+        rawAnnotations.push({
+          xref: 'paper',
+          x: 0.992,
+          yref: 'y',
+          y: px,
+          text: `<b>${isBid ? '🧊 BID ICE' : '🧱 ASK ICE'} $${px.toFixed(2)}${ic.hidden_multiple ? ` · ${ic.hidden_multiple}x` : ''}${notTxt} (${ic.confidence}%)</b>`,
+          showarrow: false,
+          xanchor: 'right',
+          yanchor: 'middle',
+          font: { color: iceColor, size: 9, family: 'monospace' },
+          bgcolor: isBid ? 'rgba(7, 30, 43, 0.92)' : 'rgba(43, 12, 24, 0.92)',
+          bordercolor: iceColor,
           borderwidth: 1,
           borderpad: 2,
         });
@@ -1208,7 +1335,7 @@ export default function UnifiedPlotlyChart({
       script.onload = renderPlot;
       document.head.appendChild(script);
     }
-  }, [chartPayload, overlays, isSrZonesOn, oscMode, logScale, isFullscreen, paneLayout, viewportHeight, ticker, activePresetObj.timeframe, pbpeData]);
+  }, [chartPayload, overlays, isSrZonesOn, oscMode, logScale, isFullscreen, paneLayout, viewportHeight, ticker, activePresetObj.timeframe, pbpeData, amtLevels, icebergData]);
 
   const activeBar = hoveredBar || (chartPayload?.candles ? chartPayload.candles[chartPayload.candles.length - 1] : null);
   const sm = chartPayload?.summary_metrics || {};
@@ -1456,6 +1583,38 @@ export default function UnifiedPlotlyChart({
               </button>
             </div>
           )}
+          {amtLevels && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '2px 7px',
+                borderRadius: '4px',
+                border: '1px solid rgba(236, 72, 153, 0.5)',
+                background: 'rgba(236, 72, 153, 0.14)',
+                color: '#f9a8d4',
+                fontSize: '0.67rem',
+                fontFamily: 'monospace',
+                fontWeight: 700,
+              }}
+            >
+              <span>
+                📐 AMT Levels: {(amtLevels.naked_vpocs || []).length} nVPOC • {(amtLevels.lvns || []).length} LVN
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAmtLevels(null);
+                  if (typeof onClearDeepChartHandoff === 'function') onClearDeepChartHandoff();
+                }}
+                style={{ background: 'none', border: 'none', color: '#cbd5e1', cursor: 'pointer', padding: '0 2px', fontWeight: 800 }}
+                title="Clear AMT Levels Overlay"
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }}>
@@ -1467,6 +1626,7 @@ export default function UnifiedPlotlyChart({
             { key: 'gexWalls', label: '🛡️ GEX', color: '#a855f7' },
             { key: 'vcpAndFootprints', label: '⚡ VCP/PP', color: '#00f2fe' },
             { key: 'srZones', label: '🧱 S/R Zones', color: '#38bdf8', testId: 'toggle-sr-zones' },
+            { key: 'icebergWalls', label: '🧊 Icebergs', color: '#22d3ee', testId: 'toggle-iceberg-walls' },
             { key: 'pbpeZones', label: '🎯 PBPE', color: '#10b981' },
             { key: 'tradePlanZones', label: '🎯 R:R Box', color: '#34d399' },
             { key: 'bollinger', label: '🟣 BB', color: '#c084fc' },

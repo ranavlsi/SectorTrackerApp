@@ -247,9 +247,30 @@ def init_db():
         max_pain REAL,
         unusual_contracts_json TEXT,
         created_at TEXT,
+        call_wall REAL,
+        put_wall REAL,
+        gamma_flip REAL,
+        iv_90d REAL,
+        term_slope REAL,
+        opex_gex_pct REAL,
+        best_spread_json TEXT,
         PRIMARY KEY (date, ticker)
     );
     """)
+
+    for col_name, col_type in [
+        ("call_wall", "REAL"),
+        ("put_wall", "REAL"),
+        ("gamma_flip", "REAL"),
+        ("iv_90d", "REAL"),
+        ("term_slope", "REAL"),
+        ("opex_gex_pct", "REAL"),
+        ("best_spread_json", "TEXT"),
+    ]:
+        try:
+            cur.execute(f"ALTER TABLE options_daily_summary ADD COLUMN {col_name} {col_type};")
+        except sqlite3.OperationalError:
+            pass
     
     cur.execute("CREATE INDEX IF NOT EXISTS idx_opts_ticker_date ON options_daily_summary(ticker, date);")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_opts_date ON options_daily_summary(date);")
@@ -438,14 +459,19 @@ def process_single_chain(ticker, chain_df, spot_price, target_date_str, prev_ske
                 pcr_factor = 1.25 if pcr_oi > 1.2 else (0.75 if pcr_oi < 0.8 else 1.0)
                 skew_25d = round(atm_iv_30d * 0.075 * 100.0 * pcr_factor, 2)
 
-        # 2. Vectorized Net Dealer Gamma Exposure (Net GEX $M / 1%)
+        # 2. Vectorized Net Dealer Gamma Exposure (Net GEX $M / 1%) + Dealer Walls & OpEx Cliff
         net_gex = 0.0
+        call_wall = None
+        put_wall = None
+        gamma_flip = None
+        opex_gex_pct = None
         try:
-            active_contracts = chain_df[(chain_df['dte'] <= 45) & (chain_df['openInterest'] > 0) & (chain_df['strike'] > 0)]
+            active_contracts = chain_df[(chain_df['dte'] <= 60) & (chain_df['openInterest'] > 0) & (chain_df['strike'] > 0)]
             if not active_contracts.empty:
                 k_arr = active_contracts['strike'].to_numpy(dtype=np.float64)
                 oi_arr = active_contracts['openInterest'].to_numpy(dtype=np.float64)
-                t_arr = np.maximum(active_contracts['dte'].to_numpy(dtype=np.float64) / 365.0, 0.005)
+                dte_arr = active_contracts['dte'].to_numpy(dtype=np.float64)
+                t_arr = np.maximum(dte_arr / 365.0, 0.005)
                 sig_raw = pd.to_numeric(active_contracts['impliedVolatility'], errors='coerce').to_numpy(dtype=np.float64)
                 sig_arr = np.where(np.isfinite(sig_raw) & (sig_raw > 0.05) & (sig_raw < 3.0), sig_raw, atm_iv_30d)
                 valid_mask = sig_arr > 0.0
@@ -453,15 +479,193 @@ def process_single_chain(ticker, chain_df, spot_price, target_date_str, prev_ske
                     k_v = k_arr[valid_mask]
                     oi_v = oi_arr[valid_mask]
                     t_v = t_arr[valid_mask]
+                    dte_v = dte_arr[valid_mask]
                     s_v = sig_arr[valid_mask]
                     sqrt_t = np.sqrt(t_v)
                     d1 = (np.log(spot_price / k_v) + (0.045 + 0.5 * s_v * s_v) * t_v) / (s_v * sqrt_t)
                     gamma = np.exp(-0.5 * d1 * d1) / (spot_price * s_v * np.sqrt(2.0 * np.pi) * sqrt_t)
                     c_gex = gamma * (spot_price ** 2) * 0.01 * oi_v * 100.0
                     is_call = (active_contracts['optionType'].to_numpy()[valid_mask] == 'calls')
-                    net_gex = round(float(np.where(is_call, c_gex, -c_gex).sum()) / 1_000_000.0, 2)
+                    signed_gex = np.where(is_call, c_gex, -c_gex)
+
+                    # Net GEX uses <= 45 DTE window to stay consistent with historical baselines
+                    gex_45_mask = dte_v <= 45
+                    net_gex = round(float(signed_gex[gex_45_mask].sum() if np.any(gex_45_mask) else signed_gex.sum()) / 1_000_000.0, 2)
+
+                    # Per-strike walls & gamma flip
+                    gex_df = pd.DataFrame({
+                        'k': k_v,
+                        'call_g': np.where(is_call, c_gex, 0.0),
+                        'put_g': np.where(~is_call, c_gex, 0.0),
+                        'net_g': signed_gex,
+                        'dte': dte_v,
+                        'abs_g': c_gex,
+                    })
+                    by_k = gex_df.groupby('k', as_index=False)[['call_g', 'put_g', 'net_g']].sum().sort_values('k').reset_index(drop=True)
+                    if not by_k.empty:
+                        c_cand = by_k[by_k['k'] >= spot_price * 0.90]
+                        if c_cand.empty or c_cand['call_g'].max() <= 0:
+                            c_cand = by_k
+                        if c_cand['call_g'].max() > 0:
+                            call_wall = round(float(c_cand.loc[c_cand['call_g'].idxmax(), 'k']), 2)
+
+                        p_cand = by_k[by_k['k'] <= spot_price * 1.10]
+                        if p_cand.empty or p_cand['put_g'].max() <= 0:
+                            p_cand = by_k
+                        if p_cand['put_g'].max() > 0:
+                            put_wall = round(float(p_cand.loc[p_cand['put_g'].idxmax(), 'k']), 2)
+
+                        # Gamma flip nearest spot (smoothed across adjacent strikes)
+                        ks = by_k['k'].to_numpy(dtype=np.float64)
+                        ngs = by_k['net_g'].to_numpy(dtype=np.float64)
+                        best_flip = None
+                        best_dist = 1e12
+                        for j in range(len(ks) - 1):
+                            g0, g1 = ngs[j], ngs[j + 1]
+                            if (g0 < 0 and g1 > 0) or (g0 > 0 and g1 < 0):
+                                denom = abs(g0 - g1)
+                                frac = abs(g0) / denom if denom > 0 else 0.5
+                                flp = ks[j] + frac * (ks[j + 1] - ks[j])
+                                dist = abs(flp - spot_price)
+                                if dist < best_dist:
+                                    best_dist = dist
+                                    best_flip = flp
+                        if best_flip is not None:
+                            gamma_flip = round(float(best_flip), 2)
+                        else:
+                            gamma_flip = round(float(spot_price), 2)
+
+                    # OpEx Gamma Cliff % (share of total |GEX| expiring in <= 7 DTE or nearest expiry)
+                    tot_abs_g = float(gex_df['abs_g'].sum())
+                    if tot_abs_g > 0:
+                        near_mask = gex_df['dte'] <= 7
+                        if not near_mask.any():
+                            min_dte = float(gex_df['dte'].min())
+                            near_mask = gex_df['dte'] <= (min_dte + 1.0)
+                        opex_gex_pct = round(float(gex_df.loc[near_mask, 'abs_g'].sum() / tot_abs_g) * 100.0, 1)
         except Exception:
             net_gex = 0.0
+
+        # 2b. 90-Day IV & Term Structure Slope (IV30 / IV90)
+        iv_90d = None
+        term_slope = None
+        try:
+            far_slice = chain_df[(chain_df['dte'] >= 60) & (chain_df['dte'] <= 125)]
+            if far_slice.empty:
+                far_slice = chain_df[(chain_df['dte'] >= 51) & (chain_df['dte'] <= 170)]
+            if not far_slice.empty:
+                far_atm = far_slice[abs(far_slice['strike'] - spot_price) / spot_price <= 0.08]
+                far_ivs = far_atm[far_atm['impliedVolatility'].between(0.08, 2.5)]['impliedVolatility'].dropna().tolist()
+                if far_ivs:
+                    iv_90d = round(float(np.median(far_ivs)), 4)
+                    if iv_90d > 0.05:
+                        term_slope = round(float(atm_iv_30d / iv_90d), 3)
+        except Exception:
+            pass
+
+        # 2c. Live Executable Spread Ticket (18-50 DTE, actual bid/ask liquidity grade & BS POP)
+        best_spread_json = None
+        try:
+            spr_slice = chain_df[(chain_df['dte'] >= 18) & (chain_df['dte'] <= 50) & (chain_df['strike'] > 0)].copy()
+            if spr_slice.empty:
+                spr_slice = chain_df[(chain_df['dte'] >= 10) & (chain_df['dte'] <= 75) & (chain_df['strike'] > 0)].copy()
+            if not spr_slice.empty:
+                # Pick highest total-OI expiration in window
+                exp_oi = spr_slice.groupby('expiration')['openInterest'].sum()
+                best_exp = str(exp_oi.idxmax())
+                exp_df = spr_slice[spr_slice['expiration'] == best_exp].copy()
+                exp_dte = int(exp_df['dte'].iloc[0]) if not exp_df.empty else 30
+
+                def _leg_mid_ba(row):
+                    b = float(row.get('bid') or 0.0)
+                    a = float(row.get('ask') or 0.0)
+                    lp = float(row.get('lastPrice') or 0.0)
+                    if b > 0 and a >= b:
+                        mid = 0.5 * (b + a)
+                        ba_pct = ((a - b) / mid) * 100.0 if mid > 0 else 25.0
+                        return mid, ba_pct
+                    mid = max(0.01, lp)
+                    return mid, 14.0
+
+                is_bullish_flow = call_vol_pct >= 52.0
+                if is_bullish_flow and atm_iv_30d >= 0.45:
+                    strategy_name = "Bull Put Credit"
+                    side_df = exp_df[exp_df['optionType'] == 'puts'].sort_values('strike')
+                    otm_puts = side_df[side_df['strike'] <= spot_price * 0.99]
+                    if len(otm_puts) >= 2:
+                        short_row = otm_puts.iloc[-1]
+                        target_k = float(short_row['strike']) * 0.94
+                        low_cands = otm_puts[otm_puts['strike'] < float(short_row['strike'])]
+                        long_idx = (low_cands['strike'] - target_k).abs().idxmin()
+                        long_row = low_cands.loc[long_idx]
+                        m_short, ba_s = _leg_mid_ba(short_row)
+                        m_long, ba_l = _leg_mid_ba(long_row)
+                        credit = round(max(0.05, m_short - m_long), 2)
+                        width = round(float(short_row['strike']) - float(long_row['strike']), 2)
+                        if width > credit > 0.05:
+                            max_reward = round(credit * 100.0, 0)
+                            max_risk = round(max(1.0, (width - credit) * 100.0), 0)
+                            be = float(short_row['strike']) - credit
+                            t_y = max(exp_dte / 365.0, 0.01)
+                            d2_be = (math.log(spot_price / max(0.01, be)) + (0.04 - 0.5 * atm_iv_30d ** 2) * t_y) / (atm_iv_30d * math.sqrt(t_y))
+                            pop_pct = round(norm_cdf(d2_be) * 100.0, 1)
+                            avg_ba = round(0.5 * (ba_s + ba_l), 1)
+                            min_oi = int(min(short_row.get('openInterest') or 0, long_row.get('openInterest') or 0))
+                            grade = "A" if (avg_ba <= 5.0 and min_oi >= 200) else ("B" if (avg_ba <= 10.0 and min_oi >= 50) else ("C" if avg_ba <= 18.0 else "ILLIQUID"))
+                            ev_d = round((pop_pct / 100.0) * max_reward - (1.0 - pop_pct / 100.0) * max_risk, 0)
+                            best_spread_json = json.dumps({
+                                "strategy": strategy_name, "type": "CREDIT",
+                                "expiration": best_exp, "dte": exp_dte,
+                                "long_strike": round(float(long_row['strike']), 2),
+                                "short_strike": round(float(short_row['strike']), 2),
+                                "mid": credit, "max_reward": max_reward, "max_risk": max_risk,
+                                "breakeven": round(be, 2), "pop_pct": pop_pct, "ev_dollars": ev_d,
+                                "bid_ask_pct": avg_ba, "min_oi": min_oi, "liquidity_grade": grade,
+                            })
+                if best_spread_json is None:
+                    opt_t = 'calls' if is_bullish_flow else 'puts'
+                    strategy_name = "Bull Call Debit" if is_bullish_flow else "Bear Put Debit"
+                    side_df = exp_df[exp_df['optionType'] == opt_t].sort_values('strike')
+                    if len(side_df) >= 2:
+                        long_idx = (side_df['strike'] - spot_price).abs().idxmin()
+                        long_row = side_df.loc[long_idx]
+                        lk = float(long_row['strike'])
+                        if is_bullish_flow:
+                            target_sk = call_wall if (call_wall and call_wall > lk and call_wall <= lk * 1.14) else lk * 1.06
+                            short_cands = side_df[side_df['strike'] > lk]
+                        else:
+                            target_sk = put_wall if (put_wall and put_wall < lk and put_wall >= lk * 0.86) else lk * 0.94
+                            short_cands = side_df[side_df['strike'] < lk]
+                        if not short_cands.empty:
+                            short_idx = (short_cands['strike'] - target_sk).abs().idxmin()
+                            short_row = short_cands.loc[short_idx]
+                            sk = float(short_row['strike'])
+                            m_long, ba_l = _leg_mid_ba(long_row)
+                            m_short, ba_s = _leg_mid_ba(short_row)
+                            debit = round(max(0.05, m_long - m_short), 2)
+                            width = round(abs(sk - lk), 2)
+                            if width > debit > 0.05:
+                                max_risk = round(debit * 100.0, 0)
+                                max_reward = round(max(1.0, (width - debit) * 100.0), 0)
+                                be = (lk + debit) if is_bullish_flow else (lk - debit)
+                                t_y = max(exp_dte / 365.0, 0.01)
+                                d2_be = (math.log(spot_price / max(0.01, be)) + (0.04 - 0.5 * atm_iv_30d ** 2) * t_y) / (atm_iv_30d * math.sqrt(t_y))
+                                pop_pct = round((norm_cdf(d2_be) if is_bullish_flow else (1.0 - norm_cdf(d2_be))) * 100.0, 1)
+                                avg_ba = round(0.5 * (ba_l + ba_s), 1)
+                                min_oi = int(min(short_row.get('openInterest') or 0, long_row.get('openInterest') or 0))
+                                grade = "A" if (avg_ba <= 5.0 and min_oi >= 200) else ("B" if (avg_ba <= 10.0 and min_oi >= 50) else ("C" if avg_ba <= 18.0 else "ILLIQUID"))
+                                ev_d = round((pop_pct / 100.0) * max_reward - (1.0 - pop_pct / 100.0) * max_risk, 0)
+                                best_spread_json = json.dumps({
+                                    "strategy": strategy_name, "type": "DEBIT",
+                                    "expiration": best_exp, "dte": exp_dte,
+                                    "long_strike": round(lk, 2),
+                                    "short_strike": round(sk, 2),
+                                    "mid": debit, "max_reward": max_reward, "max_risk": max_risk,
+                                    "breakeven": round(be, 2), "pop_pct": pop_pct, "ev_dollars": ev_d,
+                                    "bid_ask_pct": avg_ba, "min_oi": min_oi, "liquidity_grade": grade,
+                                })
+        except Exception:
+            best_spread_json = None
 
         # 3. Fixed & Vectorized Max Pain calculation
         max_pain = round(spot_price, 2)
@@ -529,7 +733,14 @@ def process_single_chain(ticker, chain_df, spot_price, target_date_str, prev_ske
             "net_gex": net_gex,
             "max_pain": max_pain,
             "unusual_contracts_json": json.dumps(unusual_list),
-            "created_at": datetime.now().isoformat()
+            "created_at": datetime.now().isoformat(),
+            "call_wall": call_wall,
+            "put_wall": put_wall,
+            "gamma_flip": gamma_flip,
+            "iv_90d": iv_90d,
+            "term_slope": term_slope,
+            "opex_gex_pct": opex_gex_pct,
+            "best_spread_json": best_spread_json,
         }
     except Exception as e:
         print(f"Error processing {ticker}: {e}")
@@ -1321,14 +1532,17 @@ def _save_records(cur, records):
     INSERT OR REPLACE INTO options_daily_summary (
         date, ticker, spot_price, total_call_oi, total_put_oi, total_oi, pcr_oi,
         total_call_vol, total_put_vol, total_vol, pcr_vol, call_vol_pct,
-        atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json, created_at,
+        call_wall, put_wall, gamma_flip, iv_90d, term_slope, opex_gex_pct, best_spread_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, [
         (
             r["date"], r["ticker"], r["spot_price"], r["total_call_oi"], r["total_put_oi"],
             r["total_oi"], r["pcr_oi"], r["total_call_vol"], r["total_put_vol"], r["total_vol"],
             r["pcr_vol"], r["call_vol_pct"], r["atm_iv_30d"], r["skew_25d"], r["net_gex"],
             r["max_pain"], r["unusual_contracts_json"], r["created_at"],
+            r.get("call_wall"), r.get("put_wall"), r.get("gamma_flip"), r.get("iv_90d"),
+            r.get("term_slope"), r.get("opex_gex_pct"), r.get("best_spread_json"),
         )
         for r in records
     ])
@@ -1570,15 +1784,17 @@ def seed_rolling_history_if_needed(target_days=30):
                 b_date, ticker, curr_spot, curr_call_oi, curr_put_oi, tot_oi,
                 round(curr_put_oi / curr_call_oi, 3), sim_call_vol, sim_put_vol, sim_vol,
                 round(sim_put_vol / max(sim_call_vol, 1), 3), round((sim_call_vol / sim_vol)*100, 1),
-                curr_iv, curr_skew, 0.0, curr_spot, "[]", datetime.now().isoformat()
+                curr_iv, curr_skew, 0.0, curr_spot, "[]", datetime.now().isoformat(),
+                None, None, None, None, None, None, None
             ))
             
     cur.executemany("""
     INSERT OR REPLACE INTO options_daily_summary (
         date, ticker, spot_price, total_call_oi, total_put_oi, total_oi, pcr_oi,
         total_call_vol, total_put_vol, total_vol, pcr_vol, call_vol_pct,
-        atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        atm_iv_30d, skew_25d, net_gex, max_pain, unusual_contracts_json, created_at,
+        call_wall, put_wall, gamma_flip, iv_90d, term_slope, opex_gex_pct, best_spread_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, seeded_records)
     
     conn.commit()

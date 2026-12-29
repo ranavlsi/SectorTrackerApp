@@ -132,17 +132,31 @@ def _append_live_daily_bar(df: pd.DataFrame, live_q: Optional[Dict[str, Any]]) -
     try:
         last_dt = pd.Timestamp(df["Date"].iloc[-1]).tz_localize(None).normalize()
         q_dt = pd.Timestamp(live_q["date"]).tz_localize(None).normalize()
-        if q_dt > last_dt and live_q.get("close", 0) > 0:
-            vol = float(live_q.get("volume") or 0.0)
+        q_close = float(live_q.get("close") or 0.0)
+        if q_close <= 0:
+            return df
+        q_open = float(live_q.get("open") or q_close)
+        q_high = float(max(live_q.get("high") or q_close, q_close))
+        q_low = float(min(live_q.get("low") or q_close, q_close))
+        q_vol = float(live_q.get("volume") or 0.0)
+        if q_dt > last_dt:
             row = pd.DataFrame([{
                 "Date": q_dt,
-                "Open": float(live_q.get("open") or live_q["close"]),
-                "High": float(max(live_q.get("high") or live_q["close"], live_q["close"])),
-                "Low": float(min(live_q.get("low") or live_q["close"], live_q["close"])),
-                "Close": float(live_q["close"]),
-                "Volume": vol,
+                "Open": q_open,
+                "High": q_high,
+                "Low": q_low,
+                "Close": q_close,
+                "Volume": q_vol,
             }])
             df = pd.concat([df, row], ignore_index=True)
+            df.attrs["live_bar_appended"] = True
+        elif q_dt == last_dt:
+            last_idx = df.index[-1]
+            df = df.copy()
+            df.loc[last_idx, "High"] = max(float(df.loc[last_idx, "High"]), q_high, q_close)
+            df.loc[last_idx, "Low"] = min(float(df.loc[last_idx, "Low"]), q_low, q_close)
+            df.loc[last_idx, "Close"] = q_close
+            df.loc[last_idx, "Volume"] = max(float(df.loc[last_idx, "Volume"] or 0.0), q_vol)
             df.attrs["live_bar_appended"] = True
     except Exception:
         pass
