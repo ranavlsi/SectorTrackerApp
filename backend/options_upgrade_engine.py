@@ -34,6 +34,7 @@ DB_PATH = os.path.join(DATA_DIR, "options_intelligence.db")
 LAKEHOUSE_PATH = os.path.join(DATA_DIR, "daily_ohlcv.parquet")
 
 RTH_OVERLAY_PATH = os.path.join(DATA_DIR, "options_rth_live_overlay.json")
+RTH_FLOW_TAPE_PATH = os.path.join(DATA_DIR, "options_rth_flow_tape.json")
 UNIFIED_CAL_PATH = os.path.join(DATA_DIR, "options_unified_calibration.json")
 SETUP_FEEDBACK_PATH = os.path.join(DATA_DIR, "options_setup_feedback.json")
 
@@ -693,6 +694,9 @@ def compute_whale_stickiness(hist_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "sticky_contract": None,
         "repeat_sweep_days": 0,
         "repeat_sweep_side": None,
+        "campaign_stage": "NONE",
+        "cumulative_5d_prem": 0.0,
+        "oi_trend_str": "",
     }
     if not hist_rows:
         return default_res
@@ -700,21 +704,32 @@ def compute_whale_stickiness(hist_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     recent = hist_rows[-5:]
     call_days = 0
     put_days = 0
+    cum_call_prem = 0.0
+    cum_put_prem = 0.0
+    call_top_strikes: List[float] = []
     for row in recent:
         ucs = row.get("unusual_contracts") or []
-        has_c = any((u.get("type") == "CALL") and ((u.get("volume") or 0) >= 200 or (u.get("est_premium") or 0) >= 25000) for u in ucs)
-        has_p = any((u.get("type") == "PUT") and ((u.get("volume") or 0) >= 200 or (u.get("est_premium") or 0) >= 25000) for u in ucs)
-        if has_c:
+        c_ucs = [u for u in ucs if (u.get("type") == "CALL") and ((u.get("volume") or 0) >= 200 or (u.get("est_premium") or 0) >= 25000)]
+        p_ucs = [u for u in ucs if (u.get("type") == "PUT") and ((u.get("volume") or 0) >= 200 or (u.get("est_premium") or 0) >= 25000)]
+        if c_ucs:
             call_days += 1
-        if has_p:
+            cum_call_prem += sum(float(u.get("est_premium") or 0.0) for u in c_ucs)
+            top_c = max(c_ucs, key=lambda u: float(u.get("est_premium") or 0.0))
+            if top_c.get("strike"):
+                call_top_strikes.append(float(top_c["strike"]))
+        if p_ucs:
             put_days += 1
+            cum_put_prem += sum(float(u.get("est_premium") or 0.0) for u in p_ucs)
 
     repeat_side = "CALL" if call_days >= put_days and call_days >= 2 else ("PUT" if put_days >= 2 else None)
     repeat_days = max(call_days, put_days) if repeat_side else max(call_days, put_days)
+    cum_5d_prem = round(cum_call_prem if (repeat_side == "CALL" or cum_call_prem >= cum_put_prem) else cum_put_prem, 0)
+    strikes_stepped_up = bool(len(call_top_strikes) >= 2 and call_top_strikes[-1] > call_top_strikes[0])
 
     if len(hist_rows) < 2:
         default_res["repeat_sweep_days"] = repeat_days
         default_res["repeat_sweep_side"] = repeat_side
+        default_res["cumulative_5d_prem"] = cum_5d_prem
         return default_res
 
     prev_row = hist_rows[-2]
@@ -728,6 +743,7 @@ def compute_whale_stickiness(hist_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             **default_res,
             "repeat_sweep_days": repeat_days,
             "repeat_sweep_side": repeat_side,
+            "cumulative_5d_prem": cum_5d_prem,
         }
 
     # Evaluate highest-premium sweep from T-1
@@ -740,16 +756,28 @@ def compute_whale_stickiness(hist_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     curr_ucs = curr_row.get("unusual_contracts") or []
     exact_match = next((u for u in curr_ucs if prev_sym and u.get("contract") == prev_sym), None)
 
+    oi_from = prev_c_oi
+    oi_to = prev_c_oi
     if exact_match is not None:
         curr_c_oi = float(exact_match.get("open_interest") or 0.0)
         delta_oi = curr_c_oi - prev_c_oi
         sticky_pct = round(max(0.0, min(150.0, (delta_oi / prev_vol) * 100.0)), 1)
+        oi_from, oi_to = prev_c_oi, curr_c_oi
     else:
         if prev_side == "CALL":
-            agg_delta = float(curr_row.get("total_call_oi") or 0.0) - float(prev_row.get("total_call_oi") or 0.0)
+            oi_from = float(prev_row.get("total_call_oi") or 0.0)
+            oi_to = float(curr_row.get("total_call_oi") or 0.0)
+            agg_delta = oi_to - oi_from
         else:
-            agg_delta = float(curr_row.get("total_put_oi") or 0.0) - float(prev_row.get("total_put_oi") or 0.0)
+            oi_from = float(prev_row.get("total_put_oi") or 0.0)
+            oi_to = float(curr_row.get("total_put_oi") or 0.0)
+            agg_delta = oi_to - oi_from
         sticky_pct = round(max(0.0, min(150.0, (agg_delta / prev_vol) * 100.0)), 1)
+
+    def _fmt_k(v: float) -> str:
+        return f"{v / 1000.0:.1f}K" if abs(v) >= 1000 else f"{int(round(v))}"
+
+    oi_trend_str = f"OI {_fmt_k(oi_from)}→{_fmt_k(oi_to)}" if (oi_from > 0 or oi_to > 0) else ""
 
     if sticky_pct >= 65.0:
         status = "CONFIRMED_OPEN"
@@ -760,6 +788,17 @@ def compute_whale_stickiness(hist_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     else:
         status = "DAY_TRADE_CLOSE"
         label = f"Unwound {sticky_pct:.0f}% ({prev_side})"
+
+    if repeat_side == "CALL" and repeat_days >= 2 and strikes_stepped_up:
+        campaign_stage = "STRIKE_LADDERS_UP"
+    elif repeat_days >= 2 and sticky_pct >= 50.0:
+        campaign_stage = "MULTI_DAY_STACKING"
+    elif status == "DAY_TRADE_CLOSE" and prev_vol >= 500:
+        campaign_stage = "CHURN_DAYTRADE"
+    elif status == "CONFIRMED_OPEN":
+        campaign_stage = "CONFIRMED_OPEN"
+    else:
+        campaign_stage = "NONE"
 
     return {
         "whale_stickiness_status": status,
@@ -775,7 +814,252 @@ def compute_whale_stickiness(hist_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         },
         "repeat_sweep_days": repeat_days,
         "repeat_sweep_side": repeat_side,
+        "campaign_stage": campaign_stage,
+        "cumulative_5d_prem": cum_5d_prem,
+        "oi_trend_str": oi_trend_str,
     }
+
+
+def compute_post_flow_ledger(
+    by_ticker: Dict[str, List[Dict[str, Any]]],
+    lakehouse_path: str = LAKEHOUSE_PATH,
+) -> Dict[str, Any]:
+    """
+    Phase 2: 30-Day Post-Flow Performance Ledger (100% vectorized DuckDB SQL join).
+    Evaluates every directional bullish call sweep across the rolling SQLite window
+    for forward +1D/+3D/+5D/+10D returns, 5D MFE/MAE, cohort comparisons, and per-ticker track records.
+    """
+    empty_out: Dict[str, Any] = {
+        "cohorts": [],
+        "recent_outcomes": [],
+        "per_ticker_track_record": {},
+        "total_events_analyzed": 0,
+        "matured_events": 0,
+    }
+    if not by_ticker or not os.path.exists(lakehouse_path):
+        return empty_out
+
+    events: List[Dict[str, Any]] = []
+    for sym, hist_rows in by_ticker.items():
+        tk = str(sym or "").upper().strip()
+        if not tk or tk in _NON_DIRECTIONAL_FLOW_ETFS or not hist_rows:
+            continue
+        qual_days: List[bool] = []
+        for i, row in enumerate(hist_rows):
+            sp = float(row.get("spot_price") or 0.0)
+            cpct = float(row.get("call_vol_pct") or 0.0)
+            ucs = row.get("unusual_contracts") or []
+            cands = []
+            if sp > 0 and cpct >= 55.0:
+                for u in ucs:
+                    if str(u.get("type") or "").upper() != "CALL":
+                        continue
+                    strike = float(u.get("strike") or 0.0)
+                    if strike < sp * 0.95:
+                        continue
+                    vol_u = float(u.get("volume") or 0.0)
+                    prem_u = float(u.get("est_premium") or 0.0)
+                    voi_u = float(u.get("vol_oi_ratio") or 0.0)
+                    if (vol_u >= 200 or prem_u >= 50_000) and voi_u >= 1.4:
+                        cands.append(u)
+            if not cands:
+                qual_days.append(False)
+                continue
+            is_repeat = any(qual_days[max(0, i - 4):i])
+            qual_days.append(True)
+            top_u = max(cands, key=lambda x: float(x.get("est_premium") or 0.0))
+
+            # Next-day OI stickiness proof when i+1 exists
+            is_sticky_open = None
+            if i + 1 < len(hist_rows):
+                nxt_row = hist_rows[i + 1]
+                prev_vol = max(1.0, float(top_u.get("volume") or 1.0))
+                prev_oi = float(top_u.get("open_interest") or 0.0)
+                c_sym = top_u.get("contract")
+                nxt_match = next(
+                    (x for x in (nxt_row.get("unusual_contracts") or []) if c_sym and x.get("contract") == c_sym),
+                    None,
+                )
+                if nxt_match is not None:
+                    d_oi = float(nxt_match.get("open_interest") or 0.0) - prev_oi
+                else:
+                    d_oi = float(nxt_row.get("total_call_oi") or 0.0) - float(row.get("total_call_oi") or 0.0)
+                is_sticky_open = bool((d_oi / prev_vol) >= 0.50)
+
+            events.append({
+                "ticker": tk,
+                "flow_date": str(row.get("date") or "")[:10],
+                "contract": str(top_u.get("contract") or ""),
+                "strike": float(top_u.get("strike") or 0.0),
+                "expiration": str(top_u.get("expiration") or ""),
+                "est_premium": float(top_u.get("est_premium") or 0.0),
+                "volume": int(top_u.get("volume") or 0),
+                "vol_oi_ratio": round(float(top_u.get("vol_oi_ratio") or 0.0), 2),
+                "is_repeat": bool(is_repeat),
+                "is_sticky_open": is_sticky_open,
+            })
+
+    if not events:
+        return empty_out
+
+    try:
+        import duckdb
+        ev_df = pd.DataFrame(events)
+        min_dt = str(ev_df["flow_date"].min())
+        con = duckdb.connect()
+        con.register("ev_tbl", ev_df)
+        sql = f"""
+        WITH bars AS (
+            SELECT
+                UPPER(Ticker) AS ticker,
+                strftime(CAST(Date AS TIMESTAMP), '%Y-%m-%d') AS dt_s,
+                Close AS c0,
+                LEAD(Close, 1) OVER (PARTITION BY Ticker ORDER BY Date) AS c1,
+                LEAD(Close, 3) OVER (PARTITION BY Ticker ORDER BY Date) AS c3,
+                LEAD(Close, 5) OVER (PARTITION BY Ticker ORDER BY Date) AS c5,
+                LEAD(Close, 10) OVER (PARTITION BY Ticker ORDER BY Date) AS c10,
+                MAX(High) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 1 FOLLOWING AND 5 FOLLOWING) AS h5,
+                MIN(Low) OVER (PARTITION BY Ticker ORDER BY Date ROWS BETWEEN 1 FOLLOWING AND 5 FOLLOWING) AS l5
+            FROM '{lakehouse_path}'
+            WHERE CAST(Date AS DATE) >= DATE '{min_dt}' - INTERVAL 3 DAY
+        )
+        SELECT
+            e.ticker, e.flow_date, e.contract, e.strike, e.expiration,
+            e.est_premium, e.volume, e.vol_oi_ratio, e.is_repeat, e.is_sticky_open,
+            ROUND((b.c1 - b.c0) / NULLIF(b.c0, 0) * 100.0, 2) AS ret_1d,
+            ROUND((b.c3 - b.c0) / NULLIF(b.c0, 0) * 100.0, 2) AS ret_3d,
+            ROUND((b.c5 - b.c0) / NULLIF(b.c0, 0) * 100.0, 2) AS ret_5d,
+            ROUND((b.c10 - b.c0) / NULLIF(b.c0, 0) * 100.0, 2) AS ret_10d,
+            ROUND((b.h5 - b.c0) / NULLIF(b.c0, 0) * 100.0, 2) AS mfe_5d,
+            ROUND((b.l5 - b.c0) / NULLIF(b.c0, 0) * 100.0, 2) AS mae_5d
+        FROM ev_tbl e
+        JOIN bars b ON e.ticker = b.ticker AND e.flow_date = b.dt_s
+        ORDER BY e.flow_date DESC, e.est_premium DESC
+        """
+        df_res = con.execute(sql).fetchdf()
+        con.close()
+    except Exception as e:
+        print(f"[Post-Flow Ledger] DuckDB query warning: {e}")
+        return empty_out
+
+    if df_res is None or df_res.empty:
+        return empty_out
+
+    def _cohort_stats(sub: pd.DataFrame, key: str, title: str, color: str) -> Dict[str, Any]:
+        r1 = sub["ret_1d"].dropna()
+        r3 = sub["ret_3d"].dropna()
+        r5 = sub["ret_5d"].dropna()
+        mfe = sub["mfe_5d"].dropna()
+        mae = sub["mae_5d"].dropna()
+        return {
+            "key": key,
+            "title": title,
+            "color": color,
+            "count": int(len(sub)),
+            "matured_5d": int(len(r5)),
+            "win_rate_3d_pct": round(float((r3 > 0).mean() * 100.0), 1) if len(r3) else None,
+            "win_rate_5d_pct": round(float((r5 > 0).mean() * 100.0), 1) if len(r5) else None,
+            "avg_ret_1d": round(float(r1.mean()), 2) if len(r1) else None,
+            "avg_ret_3d": round(float(r3.mean()), 2) if len(r3) else None,
+            "avg_ret_5d": round(float(r5.mean()), 2) if len(r5) else None,
+            "avg_mfe_5d": round(float(mfe.mean()), 2) if len(mfe) else None,
+            "avg_mae_5d": round(float(mae.mean()), 2) if len(mae) else None,
+        }
+
+    cohorts = [
+        _cohort_stats(df_res, "ALL_CALL_SWEEPS", "All Call Sweeps", "#38bdf8"),
+        _cohort_stats(df_res[df_res["is_repeat"] == True], "REPEAT_FLOW", "🔁 Multi-Day Repeat", "#10b981"),
+        _cohort_stats(df_res[df_res["is_sticky_open"] == True], "STICKY_OPEN", "💎 Sticky Open OI", "#a855f7"),
+        _cohort_stats(
+            df_res[(df_res["is_repeat"] == False) & (df_res["is_sticky_open"] == False)],
+            "SINGLE_DAY_CHURN",
+            "💨 Single-Day Churn",
+            "#94a3b8",
+        ),
+    ]
+
+    def _clean_f(v: Any) -> Optional[float]:
+        if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+            return None
+        try:
+            f = float(v)
+            return None if (math.isnan(f) or math.isinf(f)) else round(f, 2)
+        except Exception:
+            return None
+
+    matured_df = df_res[df_res["ret_1d"].notna()]
+    recent_outcomes: List[Dict[str, Any]] = []
+    for _, row in matured_df.head(12).iterrows():
+        r5 = _clean_f(row["ret_5d"])
+        r3 = _clean_f(row["ret_3d"])
+        r1 = _clean_f(row["ret_1d"])
+        ref_r = r5 if r5 is not None else (r3 if r3 is not None else (r1 or 0.0))
+        if ref_r >= 5.0:
+            verdict = "BIG_WINNER"
+        elif ref_r >= 1.5:
+            verdict = "FOLLOW_THROUGH"
+        elif ref_r <= -2.5:
+            verdict = "FADED"
+        else:
+            verdict = "CONSOLIDATING"
+        sticky_raw = row["is_sticky_open"]
+        sticky_val = None if (sticky_raw is None or (isinstance(sticky_raw, float) and math.isnan(sticky_raw))) else bool(sticky_raw)
+        recent_outcomes.append({
+            "ticker": str(row["ticker"]),
+            "flow_date": str(row["flow_date"]),
+            "contract": str(row["contract"]),
+            "strike": _clean_f(row["strike"]) or 0.0,
+            "expiration": str(row["expiration"]),
+            "est_premium": round(float(row["est_premium"] or 0.0), 0),
+            "vol_oi_ratio": _clean_f(row["vol_oi_ratio"]) or 0.0,
+            "is_repeat": bool(row["is_repeat"]),
+            "is_sticky_open": sticky_val,
+            "ret_1d": r1,
+            "ret_3d": r3,
+            "ret_5d": r5,
+            "mfe_5d": _clean_f(row["mfe_5d"]),
+            "mae_5d": _clean_f(row["mae_5d"]),
+            "verdict": verdict,
+        })
+
+    per_ticker_tr: Dict[str, Dict[str, Any]] = {}
+    for tk, grp in df_res.groupby("ticker"):
+        m_sub = grp[grp["ret_5d"].notna() | grp["ret_3d"].notna()]
+        if m_sub.empty:
+            continue
+        r5_s = m_sub["ret_5d"].dropna()
+        r3_s = m_sub["ret_3d"].dropna()
+        mfe_s = m_sub["mfe_5d"].dropna()
+        ref_s = r5_s if len(r5_s) else r3_s
+        wins = int((ref_s > 0).sum())
+        mat_n = int(len(ref_s))
+        win_pct = round((wins / max(1, mat_n)) * 100.0, 1)
+        avg_r5 = round(float(r5_s.mean()), 2) if len(r5_s) else None
+        avg_r3 = round(float(r3_s.mean()), 2) if len(r3_s) else None
+        avg_mfe = round(float(mfe_s.mean()), 2) if len(mfe_s) else None
+        horizon_lbl = "5D" if len(r5_s) else "3D"
+        avg_disp = avg_r5 if len(r5_s) else avg_r3
+        sign_s = "+" if (avg_disp or 0.0) >= 0 else ""
+        per_ticker_tr[str(tk)] = {
+            "events_n": int(len(grp)),
+            "matured_n": mat_n,
+            "win_count_5d": wins,
+            "win_rate_5d_pct": win_pct,
+            "avg_ret_3d": avg_r3,
+            "avg_ret_5d": avg_r5,
+            "avg_mfe_5d": avg_mfe,
+            "last_event_date": str(grp.iloc[0]["flow_date"]),
+            "last_event_ret_5d": _clean_f(grp.iloc[0]["ret_5d"]),
+            "label": f"{wins}/{mat_n} Win · {sign_s}{avg_disp:.1f}% ({horizon_lbl})",
+        }
+
+    return _sanitize({
+        "cohorts": cohorts,
+        "recent_outcomes": recent_outcomes,
+        "per_ticker_track_record": per_ticker_tr,
+        "total_events_analyzed": int(len(df_res)),
+        "matured_events": int(len(matured_df)),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -977,6 +1261,13 @@ def evaluate_ticker_confluence(sym: str, options_bias: str, conf_map: Dict[str, 
 # ---------------------------------------------------------------------------
 # 4. TOP-150 LIVE RTH CHAIN REFRESH (ALPACA + YFINANCE FALLBACK)
 # ---------------------------------------------------------------------------
+_NON_DIRECTIONAL_FLOW_ETFS = {
+    "SHV", "BIL", "SGOV", "BSV", "IEF", "SHY", "TLT", "HYG", "LQD", "BND", "AGG", "JNK",
+    "XBIL", "IGSB", "SCHD", "UVXY", "VXX", "UVIX", "SVXY", "SQQQ", "SOXS", "TZA", "TSLQ",
+    "NVDS", "SPXS", "SDS", "QID", "LABD", "FAZ", "KOLD", "TBT", "YANG", "TMF",
+}
+
+
 def load_rth_live_overlay() -> Dict[str, Any]:
     if os.path.exists(RTH_OVERLAY_PATH):
         try:
@@ -986,7 +1277,7 @@ def load_rth_live_overlay() -> Dict[str, Any]:
                 return data
         except Exception:
             pass
-    return {"updated_at": None, "tickers_refreshed": 0, "live_rth_active": False, "by_ticker": {}}
+    return {"updated_at": None, "tickers_refreshed": 0, "live_rth_active": False, "live_unusual_bullish": None, "by_ticker": {}}
 
 
 def _fetch_yfinance_chain(sym: str, spot_hint: float = 0.0):
@@ -1095,9 +1386,34 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
         return {"error": "No tickers on latest_date", "tickers_refreshed": 0}
 
     prev_skew_map = od._load_prev_skew_map()
+    sector_map = load_sector_map()
     saved_records: List[Dict[str, Any]] = []
     alpaca_success_syms = set()
     day_change_pct_map: Dict[str, float] = {}
+    live_unusual_bullish: Optional[Dict[str, Any]] = None
+
+    try:
+        from zoneinfo import ZoneInfo
+        et_zone = ZoneInfo("America/New_York")
+    except Exception:
+        et_zone = datetime.timezone(datetime.timedelta(hours=-5))
+    now_et = datetime.datetime.now(et_zone)
+    today_et_str = now_et.strftime("%Y-%m-%d")
+    if now_et.weekday() < 5 and (9 * 60 + 30) <= (now_et.hour * 60 + now_et.minute) < (16 * 60):
+        mins_since_open = max(15.0, min(390.0, float((now_et.hour * 60 + now_et.minute) - (9 * 60 + 30))))
+    else:
+        mins_since_open = 390.0
+    pace_mult = min(6.0, 390.0 / max(15.0, mins_since_open))
+
+    def _fmt_trade_et(iso_str: str) -> str:
+        s = str(iso_str or "")
+        if len(s) < 19:
+            return ""
+        try:
+            dt_utc = datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+            return dt_utc.astimezone(et_zone).strftime("%I:%M %p ET").lstrip("0")
+        except Exception:
+            return ""
 
     # Path A: Fast Alpaca HTTP batch snapshots (0..125 DTE so both GEX walls & IV90 populate)
     headers = od._get_alpaca_headers()
@@ -1207,11 +1523,16 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                     except Exception:
                         pass
 
+            ticker_leads: List[Dict[str, Any]] = []
             for tk, c_list in contracts_by_tk.items():
                 sp = spot_map.get(tk) or spot_hints.get(tk, 0.0)
                 if sp <= 0:
                     continue
                 rows = []
+                today_call_vol = 0
+                today_put_vol = 0
+                tk_cands: List[Dict[str, Any]] = []
+                skip_flow = tk in _NON_DIRECTIONAL_FLOW_ETFS
                 for (c_sym, opt_type, strike, exp_str, oi, close_px) in c_list:
                     sn = snaps.get(c_sym) or {}
                     db = sn.get("dailyBar") or {}
@@ -1233,6 +1554,110 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                         "openInterest": oi, "volume": vol_v, "bid": bid_v, "ask": ask_v, "lastPrice": last_v,
                         "impliedVolatility": iv_v,
                     })
+
+                    # Strictly today-since-market-open unusual bullish call sweep scan
+                    if skip_flow or str(db.get("t") or "")[:10] != today_et_str:
+                        continue
+                    today_vol = int(float(db.get("v") or 0.0))
+                    if today_vol <= 0:
+                        continue
+                    if opt_type == "calls":
+                        today_call_vol += today_vol
+                    else:
+                        today_put_vol += today_vol
+                        continue
+
+                    max_strike_mult = 1.50 if sp < 10.0 else 1.35
+                    if strike < sp * 0.95 or strike > sp * max_strike_mult:
+                        continue
+                    try:
+                        dte_c = (datetime.datetime.strptime(exp_str, "%Y-%m-%d").date() - now_et.date()).days
+                    except Exception:
+                        continue
+                    if dte_c < 0 or dte_c > 125:
+                        continue
+                    vwap_v = float(db.get("vw") or lt.get("p") or db.get("c") or 0.0)
+                    if vwap_v <= 0.02:
+                        continue
+                    lt_px = float(lt.get("p") or vwap_v)
+                    prem = round(today_vol * vwap_v * 100.0, 0)
+                    oi_int = int(oi)
+                    vol_oi = round(today_vol / max(1.0, oi), 2)
+                    proj_vol_oi = round(vol_oi * pace_mult, 2)
+
+                    exec_side = "MID"
+                    if bid_v > 0 and ask_v > bid_v:
+                        mid_v = 0.5 * (bid_v + ask_v)
+                        rng_v = ask_v - bid_v
+                        if lt_px >= ask_v - 0.15 * rng_v or vwap_v >= ask_v - 0.15 * rng_v:
+                            exec_side = "ASK_SIDE"
+                        elif lt_px > mid_v or vwap_v > mid_v:
+                            exec_side = "ABOVE_MID"
+                        elif lt_px <= bid_v + 0.15 * rng_v and vwap_v <= bid_v + 0.20 * rng_v:
+                            exec_side = "BID_SIDE"
+                    if exec_side == "BID_SIDE":
+                        continue
+
+                    is_t1 = (today_vol >= 150 and prem >= 50_000 and vol_oi >= 1.25) or (
+                        today_vol >= 300 and prem >= 150_000 and vol_oi >= 0.65
+                    )
+                    is_t2 = (not is_t1) and (
+                        today_vol >= 100 and prem >= 35_000 and (vol_oi >= 0.45 or proj_vol_oi >= 1.50)
+                    )
+                    if not (is_t1 or is_t2):
+                        continue
+
+                    otm_pct = round(((strike - sp) / max(sp, 1e-4)) * 100.0, 1)
+                    tk_cands.append({
+                        "tier": 1 if is_t1 else 2,
+                        "ticker": tk,
+                        "spot_price": round(float(sp), 2),
+                        "day_change_pct": day_change_pct_map.get(tk),
+                        "contract": c_sym,
+                        "strike": round(float(strike), 2),
+                        "expiration": exp_str,
+                        "dte": int(dte_c),
+                        "otm_pct": otm_pct,
+                        "today_vol": today_vol,
+                        "open_interest": oi_int,
+                        "vol_oi_ratio": vol_oi,
+                        "proj_vol_oi": proj_vol_oi,
+                        "vwap": round(vwap_v, 2),
+                        "last_price": round(lt_px, 2),
+                        "bid": round(bid_v, 2),
+                        "ask": round(ask_v, 2),
+                        "est_premium": float(prem),
+                        "trade_count": int(float(db.get("n") or 0)),
+                        "execution_side": exec_side,
+                        "last_trade_et": _fmt_trade_et(lt.get("t")),
+                        "iv_pct": round(float(iv_v) * 100.0, 1) if (isinstance(iv_v, float) and math.isfinite(iv_v) and iv_v > 0) else None,
+                    })
+
+                if tk_cands:
+                    tk_today_tot = today_call_vol + today_put_vol
+                    tk_call_pct = round((today_call_vol / max(1, tk_today_tot)) * 100.0, 1)
+                    if tk_call_pct >= 55.0:
+                        for cnd in tk_cands:
+                            d_chg = float(cnd.get("day_change_pct") or 0.0)
+                            sc = 35.0
+                            sc += min(26.0, max(0.0, (math.log10(max(10_000.0, cnd["est_premium"])) - 4.0) * 11.0))
+                            sc += min(14.0, cnd["vol_oi_ratio"] * 4.5)
+                            sc += 12.0 if cnd["execution_side"] == "ASK_SIDE" else (6.0 if cnd["execution_side"] == "ABOVE_MID" else 0.0)
+                            sc += min(8.0, max(0.0, (tk_call_pct - 55.0) * 0.22))
+                            sc += 5.0 if 0.0 <= cnd["otm_pct"] <= 15.0 else 0.0
+                            sc += 4.0 if d_chg >= 0.0 else 0.0
+                            sc += 5.0 if cnd["tier"] == 1 else 0.0
+                            cnd["score"] = round(max(40.0, min(99.0, sc)), 1)
+                        tk_cands.sort(key=lambda x: (x["tier"] == 1, x["score"], x["est_premium"]), reverse=True)
+                        lead = tk_cands[0]
+                        lead["ticker_call_pct"] = tk_call_pct
+                        lead["ticker_today_vol"] = tk_today_tot
+                        lead["extra_unusual_calls"] = max(0, len(tk_cands) - 1)
+                        lead["_qual_strikes"] = sorted({round(float(x["strike"]), 2) for x in tk_cands})
+                        lead["sector"] = sector_map.get(tk, "")
+                        lead["is_etf"] = lead["sector"] == "Index / ETF"
+                        ticker_leads.append(lead)
+
                 if not rows:
                     continue
                 cdf = pd.DataFrame(rows)
@@ -1240,6 +1665,156 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                 if rec:
                     saved_records.append(rec)
                     alpaca_success_syms.add(tk)
+
+            # Load / update intraday flow tape for Repeat-Wave Tracking, Strike Laddering & Whale Cost-Basis Drift
+            flow_tape = {"session_date": today_et_str, "by_ticker": {}}
+            if os.path.exists(RTH_FLOW_TAPE_PATH):
+                try:
+                    with open(RTH_FLOW_TAPE_PATH, "r") as tf:
+                        loaded_tape = json.load(tf)
+                    if isinstance(loaded_tape, dict) and loaded_tape.get("session_date") == today_et_str:
+                        flow_tape = loaded_tape
+                except Exception:
+                    pass
+            tape_by_tk = flow_tape.setdefault("by_ticker", {})
+            now_et_lbl = now_et.strftime("%I:%M %p ET").lstrip("0")
+
+            for lead in ticker_leads:
+                tk_l = lead["ticker"]
+                t_rec = tape_by_tk.get(tk_l)
+                if not isinstance(t_rec, dict):
+                    t_rec = {
+                        "first_seen_et": lead.get("last_trade_et") or now_et_lbl,
+                        "spot_at_first_alert": float(lead["spot_price"]),
+                        "first_contract": lead["contract"],
+                        "first_strike": float(lead["strike"]),
+                        "vwap_at_first_alert": float(lead["vwap"]),
+                        "strikes_seen": [],
+                        "waves": [],
+                    }
+                    tape_by_tk[tk_l] = t_rec
+
+                strikes_seen = list(t_rec.get("strikes_seen") or [])
+                for sk_v in (lead.get("_qual_strikes") or [lead["strike"]]):
+                    sk_f = round(float(sk_v), 2)
+                    if sk_f not in strikes_seen:
+                        strikes_seen.append(sk_f)
+                t_rec["strikes_seen"] = strikes_seen
+
+                waves = list(t_rec.get("waves") or [])
+                cur_vol = int(lead["today_vol"])
+                cur_prem = float(lead["est_premium"])
+                cur_strike = float(lead["strike"])
+                w_time = lead.get("last_trade_et") or now_et_lbl
+                if not waves:
+                    waves.append({
+                        "time_et": w_time,
+                        "vol": cur_vol,
+                        "delta_vol": cur_vol,
+                        "prem": cur_prem,
+                        "delta_prem": cur_prem,
+                        "strike": cur_strike,
+                        "spot": float(lead["spot_price"]),
+                        "vwap": float(lead["vwap"]),
+                    })
+                else:
+                    lw = waves[-1]
+                    if cur_vol >= int(lw.get("vol") or 0) + max(100, int(int(lw.get("vol") or 0) * 0.15)) or cur_strike != float(lw.get("strike") or 0):
+                        waves.append({
+                            "time_et": now_et_lbl,
+                            "vol": cur_vol,
+                            "delta_vol": max(0, cur_vol - int(lw.get("vol") or 0)) if cur_strike == float(lw.get("strike") or 0) else cur_vol,
+                            "prem": cur_prem,
+                            "delta_prem": max(0.0, cur_prem - float(lw.get("prem") or 0.0)) if cur_strike == float(lw.get("strike") or 0) else cur_prem,
+                            "strike": cur_strike,
+                            "spot": float(lead["spot_price"]),
+                            "vwap": float(lead["vwap"]),
+                        })
+                        waves = waves[-12:]
+                t_rec["waves"] = waves
+                wave_count = len(waves)
+                wave_timeline = "→".join(str(w.get("time_et") or "").replace(" ET", "") for w in waves[-4:]) + " ET"
+
+                if len(strikes_seen) >= 2 and max(strikes_seen) > strikes_seen[0]:
+                    camp_type = "STRIKE_LADDER"
+                    camp_lbl = "🪜 STRIKE LADDER"
+                elif wave_count >= 2:
+                    camp_type = "REPEAT_RELOAD"
+                    camp_lbl = f"🔁 RELOADING x{wave_count}"
+                elif int(lead.get("extra_unusual_calls") or 0) > 0:
+                    camp_type = "MULTI_STRIKE"
+                    camp_lbl = f"🎯 {int(lead['extra_unusual_calls']) + 1} STRIKES"
+                else:
+                    camp_type = "FRESH_SWEEP"
+                    camp_lbl = "⚡ FRESH SWEEP"
+
+                sp_first = float(t_rec.get("spot_at_first_alert") or lead["spot_price"])
+                stock_drift_pct = round(((float(lead["spot_price"]) - sp_first) / max(sp_first, 1e-4)) * 100.0, 2)
+                vw_first = float(t_rec.get("vwap_at_first_alert") or lead["vwap"])
+                opt_pnl_pct = (
+                    round(((float(lead["vwap"]) - vw_first) / max(vw_first, 0.01)) * 100.0, 1)
+                    if lead["contract"] == t_rec.get("first_contract")
+                    else None
+                )
+
+                if -1.5 <= stock_drift_pct <= 1.2:
+                    cb_status, cb_lbl = "AT_WHALE_COST", "🎯 AT WHALE COST"
+                elif 1.2 < stock_drift_pct <= 3.5:
+                    cb_status, cb_lbl = "CONFIRMING", "⚡ CONFIRMING"
+                elif stock_drift_pct > 3.5:
+                    cb_status, cb_lbl = "EXTENDED", "⚠️ EXTENDED"
+                else:
+                    cb_status, cb_lbl = (
+                        ("WHALE_DEFENDING", "🛡️ DEFENDING") if wave_count >= 2 else ("UNDERWATER", "🩸 UNDERWATER")
+                    )
+
+                d_chg_l = float(lead.get("day_change_pct") or 0.0)
+                if (stock_drift_pct >= 0.8 or d_chg_l >= 1.2) and lead["execution_side"] in ("ASK_SIDE", "ABOVE_MID"):
+                    rx_state, rx_lbl = "IGNITION", "🚀 IGNITION"
+                elif -1.2 <= stock_drift_pct <= 1.2 and (wave_count >= 2 or lead["vol_oi_ratio"] >= 1.25):
+                    rx_state, rx_lbl = "STEALTH_COIL", "🧲 STEALTH COIL"
+                elif d_chg_l <= -2.0 and lead["ticker_call_pct"] < 68.0:
+                    rx_state, rx_lbl = "HEDGE_TRAP", "🪤 HEDGE / FADE"
+                else:
+                    rx_state, rx_lbl = "ACCUMULATING", "🟢 ACCUMULATING"
+
+                lead["first_seen_et"] = t_rec["first_seen_et"]
+                lead["spot_at_first_alert"] = round(sp_first, 2)
+                lead["stock_drift_pct"] = stock_drift_pct
+                lead["option_pnl_pct"] = opt_pnl_pct
+                lead["wave_count"] = wave_count
+                lead["wave_timeline"] = wave_timeline
+                lead["incremental_vol"] = int(waves[-1].get("delta_vol") or 0)
+                lead["campaign_type"] = camp_type
+                lead["campaign_label"] = camp_lbl
+                lead["cost_basis_status"] = cb_status
+                lead["cost_basis_label"] = cb_lbl
+                lead["reaction_state"] = rx_state
+                lead["reaction_label"] = rx_lbl
+                lead["score"] = round(min(99.0, float(lead["score"]) + min(6.0, (wave_count - 1) * 2.5)), 1)
+                lead.pop("_qual_strikes", None)
+
+            try:
+                os.makedirs(DATA_DIR, exist_ok=True)
+                tmp_tp = RTH_FLOW_TAPE_PATH + ".tmp"
+                with open(tmp_tp, "w") as tf:
+                    json.dump(flow_tape, tf)
+                os.replace(tmp_tp, RTH_FLOW_TAPE_PATH)
+            except Exception as _te:
+                print(f"[RTH Flow Tape] Save warning: {_te}")
+
+            ticker_leads.sort(key=lambda x: (x["tier"] == 1, x["score"], x["est_premium"]), reverse=True)
+            top_5_bullish = ticker_leads[:5]
+            live_unusual_bullish = {
+                "session_date": today_et_str,
+                "since_label": "Since 9:30 AM ET Open",
+                "updated_at_et": now_et.strftime("%I:%M %p ET").lstrip("0"),
+                "mins_since_open": int(round(mins_since_open)),
+                "tickers_scanned": len(contracts_by_tk),
+                "total_qualifying_tickers": len(ticker_leads),
+                "strict_count": sum(1 for x in top_5_bullish if x["tier"] == 1),
+                "top_5": top_5_bullish,
+            }
         except Exception as e:
             print(f"[RTH Options Refresh] Alpaca wave warning: {e}")
 
@@ -1316,6 +1891,7 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
         "tickers_refreshed": len(saved_records),
         "duration_sec": round(time.time() - t0, 2),
         "live_rth_active": True,
+        "live_unusual_bullish": live_unusual_bullish,
         "by_ticker": by_ticker,
     })
     os.makedirs(DATA_DIR, exist_ok=True)

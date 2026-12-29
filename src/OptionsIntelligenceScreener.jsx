@@ -454,6 +454,8 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
   const [rotationGroupMode, setRotationGroupMode] = useState('themes'); // 'themes' | 'sectors'
   const [rotationHorizon, setRotationHorizon] = useState('live'); // 'live' | '5d'
   const [showMoneyFlowBrief, setShowMoneyFlowBrief] = useState(true);
+  const [showLiveUnusualBullish, setShowLiveUnusualBullish] = useState(true);
+  const [showLedgerOutcomes, setShowLedgerOutcomes] = useState(false);
   const [showSectorStrip, setShowSectorStrip] = useState(true);
   const [setupFeedbackMap, setSetupFeedbackMap] = useState({});
   const [unifiedCalibrating, setUnifiedCalibrating] = useState(false);
@@ -500,13 +502,27 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
 
   const pollIntervalRef = useRef(null);
   const wasRunningRef = useRef(false);
+  const wasRthRunningRef = useRef(false);
+  const summaryEtagRef = useRef(null);
+  const inFlightAnalyticsRef = useRef({});
+  const rthSafetyTimerRef = useRef(null);
 
-  // 1. Fetch Summary Data (supports silent 60s background live polling)
-  const fetchSummary = async (silent = false) => {
+  // 1. Fetch Summary Data (ETag/304 conditional + gzip transfer for instant sync)
+  const fetchSummary = async (silent = false, bypassEtag = false) => {
     try {
       if (!silent) setLoading(true);
-      const res = await fetch('/api/options_screener/summary');
+      const headers = (!bypassEtag && summaryEtagRef.current)
+        ? { 'If-None-Match': summaryEtagRef.current }
+        : undefined;
+      const res = await fetch('/api/options_screener/summary', { headers });
+      if (res.status === 304) {
+        setLastClientSync(new Date());
+        setError(null);
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+      const etag = res.headers.get('ETag');
+      if (etag) summaryEtagRef.current = etag;
       const json = await res.json();
       setData(json);
       setLastClientSync(new Date());
@@ -537,24 +553,34 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
   const handleRthTopRefresh = async () => {
     try {
       setRthRefreshing(true);
+      wasRthRunningRef.current = true;
+      if (rthSafetyTimerRef.current) clearTimeout(rthSafetyTimerRef.current);
+      rthSafetyTimerRef.current = setTimeout(() => {
+        setRthRefreshing(false);
+        wasRthRunningRef.current = false;
+      }, 95000);
       const res = await fetch('/api/options_screener/rth_refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ top_n: 250 }),
+        body: JSON.stringify({ top_n: 250, async: true }),
       });
       if (res.ok) {
         const json = await res.json();
         if (json.screener) {
           setData(json.screener);
           setLastClientSync(new Date());
-        } else {
-          await fetchSummary(true);
+          setRthRefreshing(false);
+          wasRthRunningRef.current = false;
+          if (rthSafetyTimerRef.current) clearTimeout(rthSafetyTimerRef.current);
         }
+      } else {
+        setRthRefreshing(false);
+        wasRthRunningRef.current = false;
       }
     } catch (err) {
-      console.error('RTH Top-150 refresh error:', err);
-    } finally {
+      console.error('RTH Top-250 refresh error:', err);
       setRthRefreshing(false);
+      wasRthRunningRef.current = false;
     }
   };
 
@@ -586,19 +612,28 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
     }
   };
 
-  // 2. Fetch Dumper Status (PID-verified backend status; syncs dumping lock without stale closures)
+  // 2. Fetch Dumper Status (adaptive polling: 3s while active, 20s idle)
   const checkDumperStatus = async () => {
     try {
       const res = await fetch('/api/options_screener/status');
       if (res.ok) {
         const json = await res.json();
         const isRunningNow = Boolean(json.is_running);
+        const isRthNow = Boolean(json.rth_refresh_running);
         setDumperStatus(json);
         setDumping(isRunningNow);
         if (wasRunningRef.current && !isRunningNow) {
-          fetchSummary();
+          fetchSummary(true, true);
+        }
+        if (wasRthRunningRef.current && !isRthNow) {
+          setRthRefreshing(false);
+          if (rthSafetyTimerRef.current) clearTimeout(rthSafetyTimerRef.current);
+          fetchSummary(true, true);
+        } else if (isRthNow) {
+          setRthRefreshing(true);
         }
         wasRunningRef.current = isRunningNow;
+        wasRthRunningRef.current = isRthNow;
       }
     } catch (e) {
       // ignore
@@ -622,10 +657,19 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
       })
       .catch(() => {});
 
-    // Polling dumper status every 3s
-    pollIntervalRef.current = setInterval(checkDumperStatus, 3000);
-    return () => clearInterval(pollIntervalRef.current);
+    return () => {
+      if (rthSafetyTimerRef.current) clearTimeout(rthSafetyTimerRef.current);
+    };
   }, []);
+
+  // Adaptive status polling: fast 3s during dump/RTH refresh, relaxed 20s when idle
+  useEffect(() => {
+    const ms = (dumping || rthRefreshing) ? 3000 : 20000;
+    pollIntervalRef.current = setInterval(() => {
+      if (document.visibilityState === 'visible') checkDumperStatus();
+    }, ms);
+    return () => clearInterval(pollIntervalRef.current);
+  }, [dumping, rthRefreshing]);
 
   // Silent 60s Live RTH summary auto-polling when tab is visible
   useEffect(() => {
@@ -752,13 +796,22 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
 
     setLoadingAnalytics(true);
     try {
-      const url = `/api/options_screener/deep_analytics?ticker=${ticker}${forceRefresh ? '&refresh=1' : ''}`;
-      const res = await fetch(url);
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || `HTTP ${res.status}: Failed to load deep analytics`);
+      const cacheKey = `${ticker}:${forceRefresh ? '1' : '0'}`;
+      let reqPromise = inFlightAnalyticsRef.current[cacheKey];
+      if (!reqPromise) {
+        const url = `/api/options_screener/deep_analytics?ticker=${ticker}${forceRefresh ? '&refresh=1' : ''}`;
+        reqPromise = fetch(url).then(async (res) => {
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            throw new Error(errJson.error || `HTTP ${res.status}: Failed to load deep analytics`);
+          }
+          return res.json();
+        }).finally(() => {
+          delete inFlightAnalyticsRef.current[cacheKey];
+        });
+        inFlightAnalyticsRef.current[cacheKey] = reqPromise;
       }
-      const json = await res.json();
+      const json = await reqPromise;
       analyticsCache.current[ticker] = json;
       setDeepAnalytics(json);
       setAnalyticsError(null);
@@ -965,22 +1018,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
     return filteredRecords.slice(start, start + pageSize);
   }, [filteredRecords, currentPage, pageSize]);
 
-  // Delayed sequential pre-warm for top 3 visible records (full row hover also prefetches)
-  useEffect(() => {
-    if (!paginatedRecords || !paginatedRecords.length) return;
-    let cancelled = false;
-    const topVisible = paginatedRecords.slice(0, 3).map(r => r.ticker);
-    const timer = setTimeout(async () => {
-      for (const sym of topVisible) {
-        if (cancelled) break;
-        await prefetchDeepAnalytics(sym);
-      }
-    }, 600);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [paginatedRecords]);
+  // Auto-prewarm removed to prevent 20-30s concurrent GEX/Alpaca stampedes on load/hover
 
   // Modal keyboard navigation (Escape to close, Left/Right arrows to flip tickers)
   useEffect(() => {
@@ -1433,6 +1471,357 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                 <li key={i}>{b}</li>
               ))}
             </ul>
+          </div>
+        );
+      })()}
+
+      {/* TOP 5 LIVE BULLISH UNUSUAL CALLS (SINCE MARKET OPEN) */}
+      {data?.rth_live_meta && (() => {
+        const lub = data?.live_unusual_bullish || {};
+        const rthMeta = data?.rth_live_meta || {};
+        const top5 = Array.isArray(lub.top_5) ? lub.top_5 : [];
+        const isLiveRth = Boolean(rthMeta.live_rth_active);
+        return (
+          <div className="opt-live-unusual-panel" data-testid="live-unusual-bullish-panel">
+            <div className="opt-live-unusual-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>
+                  🔥 Top 5 Live Bullish Unusual Calls (Since Market Open)
+                </strong>
+                <span
+                  data-testid="live-unusual-status-pill"
+                  style={{
+                    fontSize: '0.67rem',
+                    fontWeight: 700,
+                    fontFamily: 'monospace',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    background: isLiveRth ? 'rgba(16,185,129,0.16)' : 'rgba(148,163,184,0.14)',
+                    color: isLiveRth ? '#34d399' : '#cbd5e1',
+                    border: `1px solid ${isLiveRth ? 'rgba(16,185,129,0.45)' : 'rgba(148,163,184,0.3)'}`,
+                  }}
+                >
+                  {isLiveRth
+                    ? `🟢 LIVE SINCE 9:30 AM ET · Updated ${lub.updated_at_et || 'NOW'} · ${lub.tickers_scanned || 250} chains`
+                    : `🕒 Last RTH Session (${lub.session_date || data.latest_date}) · Updated ${lub.updated_at_et || rthMeta.updated_at || '—'}`}
+                </span>
+                {lub.total_qualifying_tickers > 0 && (
+                  <span style={{ fontSize: '0.66rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                    {lub.total_qualifying_tickers} bullish ticker{lub.total_qualifying_tickers === 1 ? '' : 's'} qualified
+                    {lub.strict_count != null ? ` (${lub.strict_count}/5 strict)` : ''}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <button
+                  type="button"
+                  className="opt-live-unusual-btn"
+                  onClick={handleRthTopRefresh}
+                  disabled={rthRefreshing || dumping}
+                  title="Scan Top-250 live chains for fresh bullish unusual calls since 9:30 AM ET"
+                >
+                  {rthRefreshing ? 'Scanning...' : '⚡ Refresh'}
+                </button>
+                <button
+                  type="button"
+                  className="opt-live-unusual-btn"
+                  onClick={() => setShowLiveUnusualBullish((v) => !v)}
+                >
+                  {showLiveUnusualBullish ? '▲ Hide' : '▼ Show'}
+                </button>
+              </div>
+            </div>
+
+            {showLiveUnusualBullish && (
+              top5.length > 0 ? (
+                <div className="opt-live-unusual-grid">
+                  {top5.map((u, idx) => {
+                    const chg = u.day_change_pct != null ? Number(u.day_change_pct) : null;
+                    const premStr = u.est_premium >= 1e6
+                      ? `$${(u.est_premium / 1e6).toFixed(2)}M`
+                      : `$${Math.round((u.est_premium || 0) / 1e3)}K`;
+                    const isAsk = u.execution_side === 'ASK_SIDE';
+                    const isAboveMid = u.execution_side === 'ABOVE_MID';
+                    return (
+                      <div
+                        key={`${u.ticker}-${u.contract}-${idx}`}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`live-unusual-card-${idx + 1}`}
+                        className="opt-live-unusual-card"
+                        onClick={() => handleOpenDeepAnalytics(u.ticker)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(u.ticker);
+                        }}
+                      >
+                        <div className="opt-lu-row">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
+                            <span className="opt-lu-rank">#{idx + 1}</span>
+                            <strong style={{ fontSize: '0.94rem', color: '#f8fafc' }}>{u.ticker}</strong>
+                            <span style={{ fontSize: '0.73rem', color: '#cbd5e1', fontFamily: 'monospace' }}>
+                              ${Number(u.spot_price || 0).toFixed(2)}
+                            </span>
+                            {chg != null && (
+                              <span
+                                style={{
+                                  fontSize: '0.66rem',
+                                  fontWeight: 700,
+                                  fontFamily: 'monospace',
+                                  color: chg >= 0 ? '#34d399' : '#f87171',
+                                }}
+                              >
+                                {chg >= 0 ? '+' : ''}{chg.toFixed(1)}%
+                              </span>
+                            )}
+                          </div>
+                          <span className="opt-lu-score" title="Bullish Flow Conviction Score">
+                            {Math.round(u.score || 0)}
+                          </span>
+                        </div>
+
+                        <div className="opt-lu-contract">
+                          <span>
+                            ${u.strike}C · {String(u.expiration || '').slice(5)} ({u.dte}d)
+                          </span>
+                          <span className="opt-lu-otm">
+                            {u.otm_pct >= 0 ? '+' : ''}{u.otm_pct}% {u.otm_pct >= 0 ? 'OTM' : 'ITM'}
+                          </span>
+                        </div>
+
+                        <div className="opt-lu-metrics">
+                          <strong style={{ color: '#34d399' }}>{premStr}</strong>
+                          <span style={{ color: '#94a3b8' }}>
+                            {Number(u.today_vol || 0).toLocaleString()} vol / {Number(u.open_interest || 0).toLocaleString()} OI ({u.vol_oi_ratio}x)
+                          </span>
+                        </div>
+
+                        <div className="opt-lu-badges-row">
+                          {u.campaign_label && (
+                            <span
+                              className="opt-lu-mini-pill"
+                              style={{
+                                color: u.campaign_type === 'STRIKE_LADDER' ? '#fbbf24' : u.campaign_type === 'REPEAT_RELOAD' ? '#6ee7b7' : '#cbd5e1',
+                                background: u.campaign_type === 'STRIKE_LADDER' ? 'rgba(245,158,11,0.14)' : u.campaign_type === 'REPEAT_RELOAD' ? 'rgba(16,185,129,0.16)' : 'rgba(148,163,184,0.12)',
+                                borderColor: u.campaign_type === 'STRIKE_LADDER' ? 'rgba(245,158,11,0.38)' : u.campaign_type === 'REPEAT_RELOAD' ? 'rgba(16,185,129,0.4)' : 'rgba(148,163,184,0.25)',
+                              }}
+                              title={u.wave_timeline ? `Waves: ${u.wave_timeline}` : 'Intraday campaign'}
+                            >
+                              {u.campaign_label}
+                            </span>
+                          )}
+                          {u.reaction_label && (
+                            <span
+                              className="opt-lu-mini-pill"
+                              style={{
+                                color: u.reaction_state === 'IGNITION' ? '#34d399' : u.reaction_state === 'STEALTH_COIL' ? '#67e8f9' : u.reaction_state === 'HEDGE_TRAP' ? '#fda4af' : '#a7f3d0',
+                                background: u.reaction_state === 'HEDGE_TRAP' ? 'rgba(244,63,94,0.15)' : u.reaction_state === 'STEALTH_COIL' ? 'rgba(6,182,212,0.15)' : 'rgba(16,185,129,0.13)',
+                                borderColor: u.reaction_state === 'HEDGE_TRAP' ? 'rgba(244,63,94,0.38)' : u.reaction_state === 'STEALTH_COIL' ? 'rgba(6,182,212,0.38)' : 'rgba(16,185,129,0.35)',
+                              }}
+                            >
+                              {u.reaction_label}
+                            </span>
+                          )}
+                        </div>
+
+                        {u.cost_basis_label && (
+                          <div className="opt-lu-drift-row">
+                            <span
+                              style={{
+                                color: u.cost_basis_status === 'AT_WHALE_COST' ? '#67e8f9' : u.cost_basis_status === 'CONFIRMING' ? '#34d399' : u.cost_basis_status === 'EXTENDED' ? '#fbbf24' : '#f87171',
+                                fontWeight: 700,
+                              }}
+                            >
+                              {u.cost_basis_label} ({u.stock_drift_pct >= 0 ? '+' : ''}{Number(u.stock_drift_pct || 0).toFixed(1)}%)
+                            </span>
+                            {u.option_pnl_pct != null && Number(u.option_pnl_pct) !== 0 && (
+                              <span style={{ color: u.option_pnl_pct >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
+                                Opt {u.option_pnl_pct >= 0 ? '+' : ''}{Number(u.option_pnl_pct).toFixed(0)}%
+                              </span>
+                            )}
+                            {u.wave_count >= 2 && u.wave_timeline && (
+                              <span style={{ color: '#64748b', marginLeft: 'auto' }}>{u.wave_timeline}</span>
+                            )}
+                          </div>
+                        )}
+
+                        {(u.repeat_sweep_days >= 2 || u.flow_track_record?.label) && (
+                          <div className="opt-lu-track">
+                            {u.repeat_sweep_days >= 2 && (
+                              <span style={{ color: '#c4b5fd', fontWeight: 700 }}>
+                                💎 {u.repeat_sweep_days}D Repeat
+                              </span>
+                            )}
+                            {u.flow_track_record?.label && (
+                              <span style={{ color: (u.flow_track_record.win_rate_5d_pct || 0) >= 55 ? '#34d399' : '#fbbf24', marginLeft: 'auto' }}>
+                                {u.flow_track_record.label}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="opt-lu-footer">
+                          <span
+                            className="opt-lu-exec"
+                            style={{
+                              color: isAsk ? '#6ee7b7' : isAboveMid ? '#67e8f9' : '#cbd5e1',
+                              background: isAsk ? 'rgba(16,185,129,0.16)' : isAboveMid ? 'rgba(6,182,212,0.16)' : 'rgba(148,163,184,0.14)',
+                              borderColor: isAsk ? 'rgba(16,185,129,0.45)' : isAboveMid ? 'rgba(6,182,212,0.4)' : 'rgba(148,163,184,0.28)',
+                            }}
+                          >
+                            {isAsk ? '🔥 AT ASK' : isAboveMid ? '🟢 ABOVE MID' : '⚪ MID'}
+                          </span>
+                          <span style={{ color: '#7dd3fc', fontWeight: 700 }}>{u.ticker_call_pct}% Calls</span>
+                          <span style={{ color: '#64748b', marginLeft: 'auto' }}>
+                            {u.last_trade_et || ''}
+                            {u.extra_unusual_calls > 0 ? ` +${u.extra_unusual_calls}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="opt-live-unusual-empty">
+                  <span>
+                    Live RTH unusual calls populate automatically as soon as directional call sweeps (Vol/OI ≥ 1.25x or high-pace premium since 9:30 AM ET) print.
+                  </span>
+                  <button
+                    type="button"
+                    className="opt-live-unusual-btn"
+                    onClick={handleRthTopRefresh}
+                    disabled={rthRefreshing || dumping}
+                  >
+                    {rthRefreshing ? 'Scanning...' : '⚡ Scan Now'}
+                  </button>
+                </div>
+              )
+            )}
+          </div>
+        );
+      })()}
+
+      {/* PHASE 2: 30-DAY POST-FLOW PERFORMANCE LEDGER */}
+      {data?.post_flow_ledger?.cohorts?.length > 0 && (() => {
+        const pfl = data.post_flow_ledger;
+        const outcomes = Array.isArray(pfl.recent_outcomes) ? pfl.recent_outcomes : [];
+        return (
+          <div className="opt-ledger-panel" data-testid="post-flow-ledger-panel">
+            <div className="opt-live-unusual-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: '0.82rem', color: '#f8fafc' }}>
+                  📈 What Happened After Flow? — 30-Day Post-Flow Scorecard
+                </strong>
+                <span style={{ fontSize: '0.66rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                  {pfl.total_events_analyzed || 0} bullish call sweeps · {pfl.matured_events || 0} matured
+                </span>
+              </div>
+              {outcomes.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="toggle-ledger-outcomes-btn"
+                  className="opt-live-unusual-btn"
+                  onClick={() => setShowLedgerOutcomes((v) => !v)}
+                >
+                  {showLedgerOutcomes ? '▲ Hide Recent Outcomes' : `▼ View Recent Post-Flow Outcomes (${outcomes.length})`}
+                </button>
+              )}
+            </div>
+
+            <div className="opt-ledger-cohorts">
+              {pfl.cohorts.map((c) => (
+                <div
+                  key={c.key}
+                  className="opt-ledger-cohort-card"
+                  style={{ borderLeftColor: c.color || '#38bdf8' }}
+                >
+                  <div className="opt-ledger-cohort-head">
+                    <span style={{ color: c.color || '#38bdf8', fontWeight: 800 }}>{c.title}</span>
+                    <span style={{ color: '#64748b' }}>n={c.count}</span>
+                  </div>
+                  <div className="opt-ledger-cohort-stats">
+                    <span>
+                      5D Win:{' '}
+                      <strong style={{ color: (c.win_rate_5d_pct ?? 0) >= 55 ? '#34d399' : '#e2e8f0' }}>
+                        {c.win_rate_5d_pct != null ? `${c.win_rate_5d_pct}%` : '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      Avg 5D:{' '}
+                      <strong style={{ color: (c.avg_ret_5d ?? 0) >= 0 ? '#34d399' : '#f87171' }}>
+                        {c.avg_ret_5d != null ? `${c.avg_ret_5d >= 0 ? '+' : ''}${c.avg_ret_5d}%` : '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      MFE:{' '}
+                      <strong style={{ color: '#67e8f9' }}>
+                        {c.avg_mfe_5d != null ? `+${c.avg_mfe_5d}%` : '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      MAE:{' '}
+                      <strong style={{ color: '#fda4af' }}>
+                        {c.avg_mae_5d != null ? `${c.avg_mae_5d}%` : '—'}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {showLedgerOutcomes && outcomes.length > 0 && (
+              <div style={{ overflowX: 'auto', marginTop: '0.55rem' }}>
+                <table className="opt-ledger-table" data-testid="post-flow-outcomes-table">
+                  <thead>
+                    <tr>
+                      <th>Ticker</th>
+                      <th>Flow Date</th>
+                      <th>Contract</th>
+                      <th>Prem</th>
+                      <th>Tags</th>
+                      <th>+1D</th>
+                      <th>+3D</th>
+                      <th>+5D</th>
+                      <th>5D MFE</th>
+                      <th>Verdict</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {outcomes.map((o, idx) => {
+                      const fmtR = (v) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`);
+                      const colR = (v) => (v == null ? '#64748b' : v >= 0 ? '#34d399' : '#f87171');
+                      const premS = o.est_premium >= 1e6 ? `$${(o.est_premium / 1e6).toFixed(2)}M` : `$${Math.round(o.est_premium / 1e3)}K`;
+                      const vCol = o.verdict === 'BIG_WINNER' ? '#34d399' : o.verdict === 'FOLLOW_THROUGH' ? '#67e8f9' : o.verdict === 'FADED' ? '#f87171' : '#94a3b8';
+                      return (
+                        <tr key={`${o.ticker}-${o.flow_date}-${idx}`}>
+                          <td>
+                            <button
+                              type="button"
+                              className="opt-ledger-tkr-btn"
+                              onClick={() => handleOpenDeepAnalytics(o.ticker)}
+                            >
+                              {o.ticker}
+                            </button>
+                          </td>
+                          <td style={{ color: '#94a3b8' }}>{o.flow_date}</td>
+                          <td style={{ color: '#e2e8f0', fontWeight: 700 }}>${o.strike}C {o.expiration?.slice(5)}</td>
+                          <td style={{ color: '#fbbf24' }}>{premS}</td>
+                          <td>
+                            {o.is_repeat && <span className="opt-lu-mini-pill" style={{ color: '#6ee7b7', background: 'rgba(16,185,129,0.14)', borderColor: 'rgba(16,185,129,0.35)', marginRight: 3 }}>🔁</span>}
+                            {o.is_sticky_open === true && <span className="opt-lu-mini-pill" style={{ color: '#c4b5fd', background: 'rgba(168,85,247,0.14)', borderColor: 'rgba(168,85,247,0.35)' }}>💎</span>}
+                            {!o.is_repeat && o.is_sticky_open !== true && <span style={{ color: '#64748b' }}>—</span>}
+                          </td>
+                          <td style={{ color: colR(o.ret_1d), fontWeight: 700 }}>{fmtR(o.ret_1d)}</td>
+                          <td style={{ color: colR(o.ret_3d), fontWeight: 700 }}>{fmtR(o.ret_3d)}</td>
+                          <td style={{ color: colR(o.ret_5d), fontWeight: 700 }}>{fmtR(o.ret_5d)}</td>
+                          <td style={{ color: '#67e8f9' }}>{o.mfe_5d != null ? `+${o.mfe_5d.toFixed(1)}%` : '—'}</td>
+                          <td style={{ color: vCol, fontWeight: 800 }}>{String(o.verdict || '').replace(/_/g, ' ')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         );
       })()}
@@ -2372,7 +2761,6 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                 <div
                   key={r.ticker}
                   className="opt-stock-card"
-                  onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
                   onClick={() => handleOpenDeepAnalytics(r.ticker)}
                 >
                   <div className="opt-card-head">
@@ -2535,7 +2923,6 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                   <tr 
                     key={r.ticker} 
                     className="clickable-row"
-                    onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
                     onClick={() => handleOpenDeepAnalytics(r.ticker)}
                     title="Click to open Greeks Matrix, Trends & AI Recommendation"
                   >
@@ -3047,7 +3434,6 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                         <button 
                           className="opt-mini-btn amber"
                           onClick={() => handleOpenDeepAnalytics(r.ticker, 'ai_recommendation')}
-                          onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
                           title="Plot Greeks, Multi-Parameter Trends & AI Recommendations"
                         >
                           ⚡ AI
@@ -3055,7 +3441,6 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                         <button 
                           className="opt-mini-btn cyan"
                           onClick={() => handleOpenDeepAnalytics(r.ticker, 'strike_curve')}
-                          onMouseEnter={() => prefetchDeepAnalytics(r.ticker)}
                           title="Instant Strike GEX & DEX Curve"
                         >
                           📊 GEX

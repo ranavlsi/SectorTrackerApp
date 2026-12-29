@@ -414,7 +414,16 @@ def extract_clean_slice_points(
     preventing stale after-hours `lastPrice` or canned `vendor_iv` spikes from polluting live smiles.
     """
     df_disc = math.exp(-r * T)
-    k_limit = min(0.45, max(0.07, 2.5 * 0.35 * math.sqrt(T) + 0.06))
+    if spot_ref < 5.0:
+        k_limit = min(1.25, max(0.75, 2.5 * 0.85 * math.sqrt(T) + 0.35))
+    elif spot_ref < 15.0:
+        k_limit = min(0.85, max(0.45, 2.5 * 0.55 * math.sqrt(T) + 0.18))
+    else:
+        k_limit = min(0.45, max(0.07, 2.5 * 0.35 * math.sqrt(T) + 0.06))
+    min_bid = 0.01 if spot_ref < 15.0 else 0.03
+    max_rel_sp = 0.68 if spot_ref < 15.0 else 0.45
+    min_last = 0.05 if spot_ref < 15.0 else 0.10
+    iv_upper = 3.5 if spot_ref < 15.0 else 2.6
 
     c_idx = calls_df.set_index("strike") if (calls_df is not None and not calls_df.empty and calls_df.index.name != "strike") else (calls_df if calls_df is not None else pd.DataFrame())
     p_idx = puts_df.set_index("strike") if (puts_df is not None and not puts_df.empty and puts_df.index.name != "strike") else (puts_df if puts_df is not None else pd.DataFrame())
@@ -453,23 +462,23 @@ def extract_clean_slice_points(
             oi = float(row.get("openInterest", 0) or 0) if pd.notna(row.get("openInterest", 0)) else 0.0
             raw_v = float(row.get("impliedVolatility", 0) or 0) if pd.notna(row.get("impliedVolatility", 0)) else 0.0
 
-            has_live_ba = (bid >= 0.03 and ask > bid)
+            has_live_ba = (bid >= min_bid and ask > bid)
             if has_live_ba:
                 mid = 0.5 * (bid + ask)
                 rel_sp = (ask - bid) / max(mid, 1e-4)
-                if rel_sp > 0.45:
+                if rel_sp > max_rel_sp:
                     return None, None, None, None, vol, oi
                 iv_mid = b76_iv(mid, F_T, K, T, df_disc, is_call_side)
                 iv_lo = b76_iv(bid, F_T, K, T, df_disc, is_call_side)
                 iv_hi = b76_iv(ask, F_T, K, T, df_disc, is_call_side)
-                if iv_mid is not None and 0.04 <= iv_mid <= 2.6:
+                if iv_mid is not None and 0.04 <= iv_mid <= iv_upper:
                     iv_b = iv_lo if (iv_lo is not None and 0.02 <= iv_lo <= iv_mid) else max(0.02, iv_mid - 0.01)
                     iv_a = iv_hi if (iv_hi is not None and iv_hi >= iv_mid) else iv_mid + 0.01
                     return iv_mid, iv_b, iv_a, "b76_mid", vol, oi
 
-            if last >= 0.10:
+            if last >= min_last:
                 iv_l = b76_iv(last, F_T, K, T, df_disc, is_call_side)
-                if iv_l is not None and 0.04 <= iv_l <= 2.6:
+                if iv_l is not None and 0.04 <= iv_l <= iv_upper:
                     return iv_l, max(0.02, iv_l - 0.015), iv_l + 0.015, "b76_last", vol, oi
 
             if not is_dummy_vendor_iv(raw_v) and (vol > 0 or oi > 0 or last > 0.05):
@@ -501,7 +510,7 @@ def extract_clean_slice_points(
             chosen = c_res if c_res[0] is not None else p_res
             pt_type = "atm" if abs(m_rel) <= 0.0035 else "otm_call"
 
-        if chosen and chosen[0] is not None and 0.04 <= chosen[0] <= 2.6:
+        if chosen and chosen[0] is not None and 0.04 <= chosen[0] <= iv_upper:
             iv_m, iv_b, iv_a, src, vol_u, oi_u = chosen
             iv_sp = max(0.004, iv_a - iv_b)
             is_c_side = (pt_type == "otm_call") or (pt_type == "atm" and K >= F_T)
@@ -537,7 +546,7 @@ def extract_clean_slice_points(
     if len(mid_only) >= 8:
         raw_pts = mid_only
 
-    if len(raw_pts) < 5:
+    if len(raw_pts) < 4:
         return raw_pts
 
     raw_pts.sort(key=lambda x: x["strike"])
@@ -575,7 +584,7 @@ def extract_clean_slice_points(
 
         clean_pts.append(pt)
 
-    return clean_pts if len(clean_pts) >= 5 else raw_pts
+    return clean_pts if len(clean_pts) >= 4 else raw_pts
 
 
 # ==============================================================================
@@ -607,7 +616,7 @@ def fit_svi_slice(k_arr: np.ndarray, iv_dec: np.ndarray, weights: np.ndarray, T:
       and a = w_min - b * sig * sqrt(1 - rho^2) guarantees w(k) >= w_min > 0 everywhere.
     Verified analytic Jacobian for fast ~10-20ms per slice convergence + g(k) >= 0 butterfly guard.
     """
-    if len(k_arr) < 5:
+    if len(k_arr) < 4:
         w_m = max(1e-5, float(np.median(iv_dec) ** 2) * T)
         return np.array([w_m, 0.02, -0.4, 0.0, 0.15])
 
@@ -773,7 +782,7 @@ def compute_dupire_local_vol_grid(T_list: list, k_grid: np.ndarray, W_grid: np.n
         ok = (dw_dT >= 0.0) & (denom > 1e-4)
         stable += int(np.sum(ok[core]))
         total += int(np.sum(core))
-        loc_vol[i] = np.sqrt(np.clip(dw_dT / np.maximum(denom, 0.05), 0.0025, 4.0))
+        loc_vol[i] = np.sqrt(np.clip(dw_dT / np.maximum(denom, 0.05), 0.0025, 9.0))
 
     return loc_vol, float(stable) / max(total, 1)
 
@@ -1003,7 +1012,13 @@ def calibrate_full_surface(slices_data: list, r: float = RISK_FREE_RATE_DEFAULT)
         return None
 
     slices_sorted = sorted(slices_data, key=lambda s: s["T"])
-    k_grid = np.linspace(-0.52, 0.52, 209)
+    all_ks = [float(p["k_log"]) for sl in slices_sorted for p in (sl.get("points") or [])]
+    if all_ks:
+        k_lo_g = max(-1.50, min(-0.52, round(min(all_ks) - 0.08, 2)))
+        k_hi_g = min(1.50, max(0.52, round(max(all_ks) + 0.08, 2)))
+    else:
+        k_lo_g, k_hi_g = -0.52, 0.52
+    k_grid = np.linspace(k_lo_g, k_hi_g, 241)
 
     T_list = []
     params_list = []
@@ -1015,7 +1030,7 @@ def calibrate_full_surface(slices_data: list, r: float = RISK_FREE_RATE_DEFAULT)
 
     for sl in slices_sorted:
         pts = sl["points"]
-        if len(pts) < 5:
+        if len(pts) < 4:
             continue
         k_arr = np.array([p["k_log"] for p in pts], dtype=float)
         iv_arr = np.array([p["iv_dec"] for p in pts], dtype=float)

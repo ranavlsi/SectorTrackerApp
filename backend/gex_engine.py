@@ -6041,10 +6041,26 @@ def fetch_alpaca_options(ticker: str, allow_stale: bool = False):
 
         is_open, now_et, _ = _is_us_market_open_et()
         today_et = now_et.date()
-        lo_strike = round(spot_price * 0.78, 2)
-        hi_strike = round(spot_price * 1.22, 2)
-        lo_cache = round(spot_price * 0.76, 2)
-        hi_cache = round(spot_price * 1.24, 2)
+        if spot_price < 5.0:
+            lo_strike = max(0.5, round(spot_price * 0.25, 2))
+            hi_strike = round(max(spot_price * 3.0, spot_price + 3.5), 2)
+            lo_cache = max(0.5, round(lo_strike * 0.95, 2))
+            hi_cache = round(hi_strike * 1.05, 2)
+        elif spot_price < 15.0:
+            lo_strike = max(0.5, round(spot_price * 0.45, 2))
+            hi_strike = round(spot_price * 1.75, 2)
+            lo_cache = max(0.5, round(lo_strike * 0.95, 2))
+            hi_cache = round(hi_strike * 1.05, 2)
+        elif spot_price < 25.0:
+            lo_strike = round(spot_price * 0.65, 2)
+            hi_strike = round(spot_price * 1.40, 2)
+            lo_cache = max(0.5, round(lo_strike * 0.95, 2))
+            hi_cache = round(hi_strike * 1.05, 2)
+        else:
+            lo_strike = round(spot_price * 0.78, 2)
+            hi_strike = round(spot_price * 1.22, 2)
+            lo_cache = round(spot_price * 0.76, 2)
+            hi_cache = round(spot_price * 1.24, 2)
 
         def _fetch_sv_hist():
             hist_out = pd.DataFrame()

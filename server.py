@@ -1,6 +1,8 @@
 from flask import Flask, request, jsonify, Response, stream_with_context
 from flask_cors import CORS
 import time
+import gzip
+import hashlib
 import json
 import threading
 import queue
@@ -2123,7 +2125,7 @@ def get_vol_surface():
                 spot_reconciled = True
 
             pts = extract_clean_slice_points(calls, puts, F_T, float(spot), expiry, dte, T, r=r_free)
-            if len(pts) >= 5:
+            if len(pts) >= 4:
                 raw_slices.append({
                     "expiry": expiry,
                     "dte": dte,
@@ -5032,7 +5034,15 @@ def get_options_screener_summary_api():
             sys.path.insert(0, backend_dir)
         from options_screener_engine import get_options_screener_summary_json_bytes
         body = get_options_screener_summary_json_bytes()
-        return app.response_class(body, mimetype='application/json')
+        etag = '"' + hashlib.md5(body).hexdigest()[:16] + '"'
+        if request.headers.get('If-None-Match') == etag:
+            return Response(status=304, headers={'ETag': etag, 'Cache-Control': 'no-cache'})
+        accept_enc = (request.headers.get('Accept-Encoding') or '').lower()
+        headers = {'ETag': etag, 'Cache-Control': 'no-cache', 'Vary': 'Accept-Encoding'}
+        if 'gzip' in accept_enc and len(body) > 4096:
+            headers['Content-Encoding'] = 'gzip'
+            return Response(gzip.compress(body, compresslevel=5), mimetype='application/json', headers=headers)
+        return Response(body, mimetype='application/json', headers=headers)
     except Exception as e:
         print(f"Error in /api/options_screener/summary: {e}")
         return jsonify({"error": str(e)}), 500
@@ -5237,7 +5247,28 @@ def post_options_rth_refresh_api():
         payload = request.get_json(silent=True) or {}
         top_n = int(payload.get("top_n") or 250)
         force = bool(payload.get("force", False))
+        run_async = bool(payload.get("async", False))
         overlay_path = os.path.join(backend_dir, 'data', 'options_rth_live_overlay.json')
+
+        if run_async:
+            if not _options_rth_lock.acquire(blocking=False):
+                return jsonify({"ok": True, "running": True, "already_running": True})
+
+            def _bg_rth_job():
+                try:
+                    run_rth_top_live_refresh(top_n=top_n)
+                    ose.get_options_screener_summary(force_refresh=True)
+                except Exception as _be:
+                    print(f"[Async RTH Refresh] error: {_be}")
+                finally:
+                    try:
+                        _options_rth_lock.release()
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_bg_rth_job, daemon=True).start()
+            return jsonify({"ok": True, "started": True, "running": True})
+
         with _options_rth_lock:
             if not force and os.path.exists(overlay_path):
                 age_sec = _time.time() - os.path.getmtime(overlay_path)
@@ -5686,6 +5717,7 @@ def get_options_screener_status_api():
         "last_dump_completed_label": completed_label,
         "schedule_label": "Daily 6:00 AM CST",
         "daily_status_text": daily_status_text,
+        "rth_refresh_running": bool(_options_rth_lock.locked()),
     })
     return jsonify(status)
 

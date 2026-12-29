@@ -17,7 +17,9 @@ EARNINGS_JSON_PATH = os.path.join(ROOT_DIR, 'public', 'earnings_data.json')
 SUMMARY_CACHE_JSON = os.path.join(DATA_DIR, 'options_screener_summary_cache.json')
 SUMMARY_CACHE_META = os.path.join(DATA_DIR, 'options_screener_summary_cache.meta.json')
 RTH_OVERLAY_PATH = os.path.join(DATA_DIR, 'options_rth_live_overlay.json')
-SCREENER_SUMMARY_SCHEMA_VERSION = 10
+SCREENER_SUMMARY_SCHEMA_VERSION = 12
+_DEEP_LOCK_GUARD = threading.Lock()
+_DEEP_TICKER_LOCKS: Dict[str, threading.Lock] = {}
 
 
 def _compute_52w_iv_rank_and_percentile(
@@ -894,6 +896,7 @@ def _build_options_screener_summary(db_mtime):
             load_rth_live_overlay,
             load_options_unified_calibration,
             compute_whale_stickiness,
+            compute_post_flow_ledger,
             evaluate_ticker_confluence,
             build_sector_flow_summary,
             build_theme_flow_summary,
@@ -907,6 +910,7 @@ def _build_options_screener_summary(db_mtime):
             load_rth_live_overlay,
             load_options_unified_calibration,
             compute_whale_stickiness,
+            compute_post_flow_ledger,
             evaluate_ticker_confluence,
             build_sector_flow_summary,
             build_theme_flow_summary,
@@ -919,6 +923,8 @@ def _build_options_screener_summary(db_mtime):
     rth_overlay_doc = load_rth_live_overlay()
     rth_by_tk = rth_overlay_doc.get("by_ticker") or {}
     unified_cal = load_options_unified_calibration()
+    ledger_full = compute_post_flow_ledger(by_ticker, LAKEHOUSE_PARQUET_PATH)
+    per_tk_track_record = ledger_full.get("per_ticker_track_record") or {}
 
     results = []
 
@@ -1537,6 +1543,10 @@ def _build_options_screener_summary(db_mtime):
             "sticky_contract": whale_res["sticky_contract"],
             "repeat_sweep_days": whale_res["repeat_sweep_days"],
             "repeat_sweep_side": whale_res["repeat_sweep_side"],
+            "campaign_stage": whale_res.get("campaign_stage", "NONE"),
+            "cumulative_5d_prem": whale_res.get("cumulative_5d_prem", 0.0),
+            "oi_trend_str": whale_res.get("oi_trend_str", ""),
+            "flow_track_record": per_tk_track_record.get(sym_u),
             "confluence_badges": conf_res["confluence_badges"],
             "confluence_count": conf_res["confluence_count"],
             "confluence_score": conf_res["confluence_score"],
@@ -1669,6 +1679,31 @@ def _build_options_screener_summary(db_mtime):
         "live_rth_active": bool(rth_overlay_doc.get("live_rth_active") and market_session == "REGULAR"),
     }
 
+    lub_raw = rth_overlay_doc.get("live_unusual_bullish")
+    lub_out = None
+    if isinstance(lub_raw, dict):
+        res_by_tk = {r["ticker"]: r for r in results}
+        enriched_top5 = []
+        for item in (lub_raw.get("top_5") or []):
+            it = dict(item)
+            rec_m = res_by_tk.get(str(it.get("ticker") or "").upper())
+            if rec_m:
+                it["flow_track_record"] = rec_m.get("flow_track_record")
+                it["repeat_sweep_days"] = rec_m.get("repeat_sweep_days", 0)
+                it["whale_stickiness_status"] = rec_m.get("whale_stickiness_status", "NONE")
+                it["whale_stickiness_label"] = rec_m.get("whale_stickiness_label", "")
+                it["campaign_stage"] = rec_m.get("campaign_stage", "NONE")
+                it["oi_trend_str"] = rec_m.get("oi_trend_str", "")
+            enriched_top5.append(it)
+        lub_out = {**lub_raw, "top_5": enriched_top5}
+
+    post_flow_ledger = {
+        "cohorts": ledger_full.get("cohorts") or [],
+        "recent_outcomes": ledger_full.get("recent_outcomes") or [],
+        "total_events_analyzed": ledger_full.get("total_events_analyzed", 0),
+        "matured_events": ledger_full.get("matured_events", 0),
+    }
+
     payload = sanitize_json({
         "schema_version": SCREENER_SUMMARY_SCHEMA_VERSION,
         "latest_date": latest_date,
@@ -1692,6 +1727,8 @@ def _build_options_screener_summary(db_mtime):
         "money_flow_commentary": money_flow_commentary,
         "walls_summary": walls_summary,
         "rth_live_meta": rth_live_meta,
+        "live_unusual_bullish": lub_out,
+        "post_flow_ledger": post_flow_ledger,
         "unified_calibration": unified_cal,
         "records": results
     })
@@ -1988,6 +2025,38 @@ def get_deep_options_analytics(ticker, force_refresh=False):
         cached_entry, cached_time = _DEEP_ANALYTICS_CACHE[sym]
         if now - cached_time < _DEEP_CACHE_TTL:
             return cached_entry
+
+    with _DEEP_LOCK_GUARD:
+        t_lock = _DEEP_TICKER_LOCKS.get(sym)
+        if t_lock is None:
+            t_lock = threading.Lock()
+            _DEEP_TICKER_LOCKS[sym] = t_lock
+
+    with t_lock:
+        now = time.time()
+        if (not force_refresh) and sym in _DEEP_ANALYTICS_CACHE:
+            cached_entry, cached_time = _DEEP_ANALYTICS_CACHE[sym]
+            if now - cached_time < _DEEP_CACHE_TTL:
+                return cached_entry
+        return _compute_deep_options_analytics_unlocked(sym, now, locals().get('is_etf_symbol'), force_refresh=force_refresh)
+
+
+def _compute_deep_options_analytics_unlocked(sym, now, _unused_etf=None, force_refresh=False):
+    import math
+    import sys
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    from options_terminal_engine import (
+        sanitize_json,
+        is_etf_symbol,
+        compute_realized_vol_and_stage,
+        decompose_event_vol_and_kink,
+        compute_vrp_metrics,
+        compute_true_iv_percentile,
+        compute_exact_expected_moves,
+        build_institutional_ai_playbook,
+    )
 
     # 1. 30-day SQLite history
     base_history = get_ticker_30d_history(sym)

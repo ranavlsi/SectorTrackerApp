@@ -3246,3 +3246,268 @@ thead .sticky-ticker-col {
   color: #94a3b8;
   line-height: 1.25;
 }
+
+/* -------------------------------------------------------------------------
+   TOP 5 LIVE BULLISH UNUSUAL CALLS (SINCE MARKET OPEN)
+   ------------------------------------------------------------------------- */
+.opt-live-unusual-panel {
+  margin: 0.65rem 0 0.75rem;
+  padding: 0.68rem 0.85rem;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(6, 26, 26, 0.92), rgba(10, 17, 30, 0.96));
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+}
+
+.opt-live-unusual-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.opt-live-unusual-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.82);
+  color: #e2e8f0;
+  font-family: monospace;
+  font-size: 0.67rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.opt-live-unusual-btn:hover:not(:disabled) {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.opt-live-unusual-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.opt-live-unusual-grid {
+  margin-top: 0.6rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+  gap: 0.55rem;
+}
+
+.opt-live-unusual-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  padding: 0.58rem 0.68rem;
+  border-radius: 9px;
+  background: rgba(8, 14, 24, 0.9);
+  border: 1px solid rgba(16, 185, 129, 0.26);
+  border-left: 3px solid #10b981;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.opt-live-unusual-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(52, 211, 153, 0.62);
+  box-shadow: 0 6px 16px rgba(16, 185, 129, 0.14);
+}
+
+.opt-lu-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.opt-lu-rank {
+  font-family: monospace;
+  font-size: 0.64rem;
+  font-weight: 900;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.opt-lu-score {
+  font-family: monospace;
+  font-size: 0.68rem;
+  font-weight: 900;
+  color: #ecfdf5;
+  background: rgba(16, 185, 129, 0.28);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.opt-lu-contract {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.3rem;
+  font-family: monospace;
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #e2e8f0;
+}
+
+.opt-lu-otm {
+  font-size: 0.63rem;
+  font-weight: 700;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.opt-lu-metrics {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-family: monospace;
+  font-size: 0.66rem;
+}
+
+.opt-lu-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: monospace;
+  font-size: 0.62rem;
+  margin-top: 2px;
+}
+
+.opt-lu-exec {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid;
+  font-weight: 800;
+  font-size: 0.6rem;
+}
+
+.opt-live-unusual-empty {
+  margin-top: 0.5rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.5rem 0.68rem;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  color: #94a3b8;
+  font-family: monospace;
+  font-size: 0.69rem;
+}
+
+.opt-lu-badges-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.opt-lu-mini-pill {
+  font-family: monospace;
+  font-size: 0.58rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid;
+  white-space: nowrap;
+}
+
+.opt-lu-drift-row,
+.opt-lu-track {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-family: monospace;
+  font-size: 0.61rem;
+}
+
+/* -------------------------------------------------------------------------
+   PHASE 2: 30-DAY POST-FLOW PERFORMANCE LEDGER
+   ------------------------------------------------------------------------- */
+.opt-ledger-panel {
+  margin: 0 0 0.75rem;
+  padding: 0.62rem 0.85rem;
+  border-radius: 11px;
+  background: rgba(9, 14, 25, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+}
+
+.opt-ledger-cohorts {
+  margin-top: 0.52rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.48rem;
+}
+
+.opt-ledger-cohort-card {
+  padding: 0.45rem 0.62rem;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-left: 3px solid #38bdf8;
+  font-family: monospace;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.opt-ledger-cohort-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.68rem;
+}
+
+.opt-ledger-cohort-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.62rem;
+  color: #94a3b8;
+}
+
+.opt-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: monospace;
+  font-size: 0.68rem;
+}
+
+.opt-ledger-table th {
+  text-align: left;
+  padding: 0.35rem 0.5rem;
+  color: #94a3b8;
+  font-weight: 700;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.opt-ledger-table td {
+  padding: 0.32rem 0.5rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  white-space: nowrap;
+}
+
+.opt-ledger-tkr-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #38bdf8;
+  font-family: monospace;
+  font-weight: 900;
+  font-size: 0.72rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
