@@ -17,7 +17,7 @@ EARNINGS_JSON_PATH = os.path.join(ROOT_DIR, 'public', 'earnings_data.json')
 SUMMARY_CACHE_JSON = os.path.join(DATA_DIR, 'options_screener_summary_cache.json')
 SUMMARY_CACHE_META = os.path.join(DATA_DIR, 'options_screener_summary_cache.meta.json')
 RTH_OVERLAY_PATH = os.path.join(DATA_DIR, 'options_rth_live_overlay.json')
-SCREENER_SUMMARY_SCHEMA_VERSION = 12
+SCREENER_SUMMARY_SCHEMA_VERSION = 14
 _DEEP_LOCK_GUARD = threading.Lock()
 _DEEP_TICKER_LOCKS: Dict[str, threading.Lock] = {}
 
@@ -149,6 +149,17 @@ def _load_ticker_hv20_252d(sym: str) -> List[float]:
         return []
 
 _SUMMARY_LOCK = threading.Lock()
+_REBUILD_FLAG_LOCK = threading.Lock()
+_REBUILD_IN_PROGRESS = False
+_TECH_PARQUET_CACHE = {
+    "key": None,
+    "tech_map": {},
+    "bf_progression_map": {},
+}
+_LEDGER_CACHE = {
+    "key": None,
+    "ledger": None,
+}
 _CACHE = {
     "timestamp": 0,
     "db_mtime": 0.0,
@@ -157,6 +168,29 @@ _CACHE = {
     "sig": None,
     "json_bytes": None,
 }
+
+
+def _trigger_async_summary_rebuild() -> bool:
+    """Starts at most one background daemon thread to rebuild the summary snapshot."""
+    global _REBUILD_IN_PROGRESS
+    with _REBUILD_FLAG_LOCK:
+        if _REBUILD_IN_PROGRESS:
+            return False
+        _REBUILD_IN_PROGRESS = True
+
+    def _bg_rebuild():
+        global _REBUILD_IN_PROGRESS
+        try:
+            with _SUMMARY_LOCK:
+                _build_options_screener_summary(_get_options_db_mtime())
+        except Exception as _e:
+            print(f"[Options Screener] Async summary rebuild error: {_e}")
+        finally:
+            with _REBUILD_FLAG_LOCK:
+                _REBUILD_IN_PROGRESS = False
+
+    threading.Thread(target=_bg_rebuild, daemon=True, name="options_summary_rebuild").start()
+    return True
 
 def calculate_flow_impact(
     spot_price,
@@ -423,51 +457,63 @@ def _atomic_write_bytes(path: str, raw: bytes) -> None:
 def get_options_screener_summary_json_bytes(force_refresh=False) -> bytes:
     """
     Fastest path for /api/options_screener/summary:
-    Serves pre-serialized UTF-8 JSON bytes from RAM or mtime-validated disk snapshot
-    so even cold server restarts return 6,000+ stocks in < 0.1s.
+    True stale-while-revalidate serving pre-serialized UTF-8 JSON bytes from RAM
+    or disk snapshot so HTTP readers NEVER block on _SUMMARY_LOCK during RTH rebuilds.
     """
     sig = _get_summary_source_sig()
     now = time.time()
-    if (
-        not force_refresh
-        and _CACHE.get("json_bytes") is not None
-        and _CACHE.get("sig") == sig
-        and (now - _CACHE["timestamp"] < 60)
-    ):
-        return _CACHE["json_bytes"]
+    ram_bytes = _CACHE.get("json_bytes")
+    if not force_refresh and ram_bytes is not None:
+        if _CACHE.get("sig") == sig and (now - _CACHE["timestamp"] < 60):
+            return ram_bytes
+        _trigger_async_summary_rebuild()
+        return ram_bytes
+
+    if not force_refresh and os.path.exists(SUMMARY_CACHE_JSON):
+        try:
+            with open(SUMMARY_CACHE_JSON, 'rb') as jf:
+                raw_bytes = jf.read()
+            if raw_bytes:
+                cached_sig = None
+                cached_schema = None
+                if os.path.exists(SUMMARY_CACHE_META):
+                    try:
+                        with open(SUMMARY_CACHE_META, 'r') as mf:
+                            meta = json.load(mf)
+                        cached_sig = (
+                            round(float(meta.get("db_mtime", -1.0)), 3),
+                            round(float(meta.get("parquet_mtime", -1.0)), 3),
+                            round(float(meta.get("rth_mtime", -1.0)), 3),
+                        )
+                        cached_schema = int(meta.get("schema_version", 1))
+                    except Exception:
+                        cached_sig = None
+                        cached_schema = None
+                matched = (cached_sig == sig and cached_schema == SCREENER_SUMMARY_SCHEMA_VERSION)
+                _CACHE["json_bytes"] = raw_bytes
+                _CACHE["db_mtime"] = cached_sig[0] if (matched and cached_sig) else 0.0
+                if matched:
+                    _CACHE["sig"] = sig
+                    _CACHE["timestamp"] = time.time()
+                else:
+                    _CACHE["sig"] = None
+                    _CACHE["timestamp"] = 0.0
+                    _trigger_async_summary_rebuild()
+                return raw_bytes
+        except Exception:
+            pass
 
     with _SUMMARY_LOCK:
         sig = _get_summary_source_sig()
         now = time.time()
+        ram_bytes = _CACHE.get("json_bytes")
         if (
             not force_refresh
-            and _CACHE.get("json_bytes") is not None
+            and ram_bytes is not None
             and _CACHE.get("sig") == sig
             and (now - _CACHE["timestamp"] < 60)
         ):
-            return _CACHE["json_bytes"]
-
-        if not force_refresh and os.path.exists(SUMMARY_CACHE_META) and os.path.exists(SUMMARY_CACHE_JSON):
-            try:
-                with open(SUMMARY_CACHE_META, 'r') as mf:
-                    meta = json.load(mf)
-                cached_sig = (
-                    round(float(meta.get("db_mtime", -1.0)), 3),
-                    round(float(meta.get("parquet_mtime", -1.0)), 3),
-                    round(float(meta.get("rth_mtime", -1.0)), 3),
-                )
-                cached_schema = int(meta.get("schema_version", 1))
-                if cached_sig == sig and cached_schema == SCREENER_SUMMARY_SCHEMA_VERSION:
-                    with open(SUMMARY_CACHE_JSON, 'rb') as jf:
-                        raw_bytes = jf.read()
-                    if raw_bytes:
-                        _CACHE["json_bytes"] = raw_bytes
-                        _CACHE["sig"] = sig
-                        _CACHE["db_mtime"] = sig[0]
-                        _CACHE["timestamp"] = time.time()
-                        return raw_bytes
-            except Exception:
-                pass
+            return ram_bytes
 
         _build_options_screener_summary(_get_options_db_mtime())
         if _CACHE.get("json_bytes") is not None:
@@ -587,14 +633,28 @@ def _build_options_screener_summary(db_mtime):
         })
         
     # Load DuckDB Lakehouse technicals for confluence screening & 1-3W Bottom-Fisher Cohort Progression
+    # Cached in RAM keyed by (parquet_mtime, db_mtime, latest_date) so 4-min RTH refreshes skip 400-day scans.
+    global _TECH_PARQUET_CACHE, _LEDGER_CACHE
     lakehouse_path = os.path.join(os.path.dirname(__file__), 'data', 'daily_ohlcv.parquet')
+    pq_mtime = 0.0
+    if os.path.exists(lakehouse_path):
+        try:
+            pq_mtime = round(os.path.getmtime(lakehouse_path), 3)
+        except OSError:
+            pq_mtime = 0.0
+    eod_cache_key = (pq_mtime, round(float(db_mtime or 0.0), 3), str(latest_date))
+
     tech_map = {}
     bf_progression_map = {}
-    if os.path.exists(lakehouse_path):
+    if _TECH_PARQUET_CACHE.get("key") == eod_cache_key and _TECH_PARQUET_CACHE.get("tech_map"):
+        tech_map = _TECH_PARQUET_CACHE["tech_map"]
+        bf_progression_map = _TECH_PARQUET_CACHE["bf_progression_map"]
+    elif os.path.exists(lakehouse_path):
         try:
             import duckdb
             import pandas as pd
             con_l = duckdb.connect()
+            con_l.execute("PRAGMA threads=2")
 
             # 1. Fast vectorized SQL window query for current technicals + historical daily technicals
             opt_cand_rows = []
@@ -874,6 +934,12 @@ def _build_options_screener_summary(db_mtime):
                     }
 
             con_l.close()
+            if tech_map:
+                _TECH_PARQUET_CACHE = {
+                    "key": eod_cache_key,
+                    "tech_map": tech_map,
+                    "bf_progression_map": bf_progression_map,
+                }
         except Exception as e:
             print(f"Technical cross-reference warning: {e}")
 
@@ -923,7 +989,14 @@ def _build_options_screener_summary(db_mtime):
     rth_overlay_doc = load_rth_live_overlay()
     rth_by_tk = rth_overlay_doc.get("by_ticker") or {}
     unified_cal = load_options_unified_calibration()
-    ledger_full = compute_post_flow_ledger(by_ticker, LAKEHOUSE_PARQUET_PATH)
+    if _LEDGER_CACHE.get("key") == eod_cache_key and _LEDGER_CACHE.get("ledger") is not None:
+        ledger_full = _LEDGER_CACHE["ledger"]
+    else:
+        ledger_full = compute_post_flow_ledger(by_ticker, LAKEHOUSE_PARQUET_PATH)
+        _LEDGER_CACHE = {
+            "key": eod_cache_key,
+            "ledger": ledger_full,
+        }
     per_tk_track_record = ledger_full.get("per_ticker_track_record") or {}
 
     results = []
@@ -1683,8 +1756,9 @@ def _build_options_screener_summary(db_mtime):
     lub_out = None
     if isinstance(lub_raw, dict):
         res_by_tk = {r["ticker"]: r for r in results}
-        enriched_top5 = []
-        for item in (lub_raw.get("top_5") or []):
+        raw_lub_list = lub_raw.get("top_10") or lub_raw.get("top_5") or []
+        enriched_list = []
+        for item in raw_lub_list:
             it = dict(item)
             rec_m = res_by_tk.get(str(it.get("ticker") or "").upper())
             if rec_m:
@@ -1694,8 +1768,26 @@ def _build_options_screener_summary(db_mtime):
                 it["whale_stickiness_label"] = rec_m.get("whale_stickiness_label", "")
                 it["campaign_stage"] = rec_m.get("campaign_stage", "NONE")
                 it["oi_trend_str"] = rec_m.get("oi_trend_str", "")
-            enriched_top5.append(it)
-        lub_out = {**lub_raw, "top_5": enriched_top5}
+            enriched_list.append(it)
+        lub_out = {**lub_raw, "top_10": enriched_list, "top_5": enriched_list[:5]}
+
+    lgs_raw = rth_overlay_doc.get("live_gamma_squeeze")
+    lgs_out = None
+    if isinstance(lgs_raw, dict):
+        res_by_tk_g = {r["ticker"]: r for r in results}
+        raw_lgs_list = lgs_raw.get("top_10") or []
+        enriched_lgs = []
+        for item in raw_lgs_list:
+            it = dict(item)
+            rec_m = res_by_tk_g.get(str(it.get("ticker") or "").upper())
+            if rec_m:
+                it["flow_track_record"] = rec_m.get("flow_track_record")
+                it["repeat_sweep_days"] = rec_m.get("repeat_sweep_days", 0)
+                it["whale_stickiness_status"] = rec_m.get("whale_stickiness_status", "NONE")
+                it["whale_stickiness_label"] = rec_m.get("whale_stickiness_label", "")
+                it["campaign_stage"] = rec_m.get("campaign_stage", "NONE")
+            enriched_lgs.append(it)
+        lgs_out = {**lgs_raw, "top_10": enriched_lgs}
 
     post_flow_ledger = {
         "cohorts": ledger_full.get("cohorts") or [],
@@ -1728,16 +1820,16 @@ def _build_options_screener_summary(db_mtime):
         "walls_summary": walls_summary,
         "rth_live_meta": rth_live_meta,
         "live_unusual_bullish": lub_out,
+        "live_gamma_squeeze": lgs_out,
         "post_flow_ledger": post_flow_ledger,
         "unified_calibration": unified_cal,
         "records": results
     })
     
     sig = _get_summary_source_sig()
+    raw_bytes = None
     try:
         raw_bytes = json.dumps(payload, default=str).encode('utf-8')
-        _CACHE["json_bytes"] = raw_bytes
-        _CACHE["sig"] = sig
         _atomic_write_bytes(SUMMARY_CACHE_JSON, raw_bytes)
         meta_bytes = json.dumps({
             "db_mtime": sig[0],
@@ -1749,24 +1841,13 @@ def _build_options_screener_summary(db_mtime):
     except Exception:
         pass
 
+    # Atomic in-memory swap only after full build & serialization succeed
+    if raw_bytes is not None:
+        _CACHE["json_bytes"] = raw_bytes
+        _CACHE["sig"] = sig
     _CACHE["data"] = payload
-    _CACHE["timestamp"] = time.time()
     _CACHE["db_mtime"] = db_mtime
-
-    # Pre-warm deep analytics cache at most once per DB update for top 6 symbols
-    if _CACHE.get("prewarmed_mtime") != db_mtime:
-        _CACHE["prewarmed_mtime"] = db_mtime
-        try:
-            top_syms = [r["ticker"] for r in results[:6]]
-            def _bg_prewarm(sym_list):
-                for s in sym_list:
-                    try:
-                        get_deep_options_analytics(s)
-                    except Exception:
-                        pass
-            threading.Thread(target=_bg_prewarm, args=(top_syms,), daemon=True).start()
-        except Exception:
-            pass
+    _CACHE["timestamp"] = time.time()
 
     return payload
 

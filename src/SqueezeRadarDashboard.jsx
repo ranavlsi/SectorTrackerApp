@@ -568,6 +568,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
   const [gradeFilter, setGradeFilter] = useState('ALL');
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [vduFilter, setVduFilter] = useState('ALL');
+  const [minAvgVolM, setMinAvgVolM] = useState(2);
   const [viewMode, setViewMode] = useState('CARDS');
   const [sortBy, setSortBy] = useState('score');
   const [searchQuery, setSearchQuery] = useState('');
@@ -575,10 +576,46 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
   const [showWalkForward, setShowWalkForward] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
 
-  const allSqueezes = squeezeData?.all_squeezes || [];
-  const summaryKpis = squeezeData?.summary_kpis || {};
+  const rawSqueezes = squeezeData?.all_squeezes || [];
+  const volTierCounts = useMemo(
+    () => ({
+      1: rawSqueezes.filter((s) => Number(s.avg_vol_20 || 0) >= 1_000_000).length,
+      2: rawSqueezes.filter((s) => Number(s.avg_vol_20 || 0) >= 2_000_000).length,
+      5: rawSqueezes.filter((s) => Number(s.avg_vol_20 || 0) >= 5_000_000).length,
+      10: rawSqueezes.filter((s) => Number(s.avg_vol_20 || 0) >= 10_000_000).length,
+    }),
+    [rawSqueezes]
+  );
+  const allSqueezes = useMemo(
+    () => rawSqueezes.filter((s) => Number(s.avg_vol_20 || 0) >= minAvgVolM * 1_000_000),
+    [rawSqueezes, minAvgVolM]
+  );
+  const summaryKpis = useMemo(() => {
+    const n = allSqueezes.length;
+    const avgScore = n > 0
+      ? Number((allSqueezes.reduce((acc, s) => acc + Number(s.composite_score || 0), 0) / n).toFixed(1))
+      : 0;
+    return {
+      total_coiled_squeezes: n,
+      bullish_count: allSqueezes.filter((s) => s.direction === 'BULLISH').length,
+      bearish_count: allSqueezes.filter((s) => s.direction === 'BEARISH').length,
+      firing_now_count: allSqueezes.filter(
+        (s) => s.fire_today || s.recent_fire || (s.trade_plan?.dist_to_pivot_pct ?? 99) <= 1.5
+      ).length,
+      high_squeeze_pro_count: allSqueezes.filter((s) => s.ttm_tier === 'HIGH_SQUEEZE').length,
+      neg_gex_gamma_count: allSqueezes.filter((s) => s.options_available && (s.net_gex ?? 0) < 0).length,
+      blue_dot_squeezes: allSqueezes.filter((s) => Boolean(s.is_blue_dot)).length,
+      mini_base_count: allSqueezes.filter((s) => Boolean(s.has_mini_base)).length,
+      vol_drying_count: allSqueezes.filter((s) => Boolean(s.is_vol_drying)).length,
+      options_matched_count: allSqueezes.filter((s) => Boolean(s.options_available)).length,
+      avg_compression_score: avgScore,
+    };
+  }, [allSqueezes]);
   const wfCal = squeezeData?.backtest_calibration || {};
-  const sectors = squeezeData?.sectors || [];
+  const sectors = useMemo(
+    () => Array.from(new Set(allSqueezes.map((s) => s.sector).filter(Boolean))).sort(),
+    [allSqueezes]
+  );
   const constraints = squeezeData?.constraints || {};
 
   const filteredList = useMemo(() => {
@@ -629,6 +666,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
       if (sortBy === 'neg_gex') return (a.net_gex ?? 999) - (b.net_gex ?? 999);
       if (sortBy === 'hist_win') return (b.hist_win_rate_10d ?? -1) - (a.hist_win_rate_10d ?? -1);
       if (sortBy === 'rs') return (b.rs_rating || 0) - (a.rs_rating || 0);
+      if (sortBy === 'avg_vol') return Number(b.avg_vol_20 || 0) - Number(a.avg_vol_20 || 0);
       if (sortBy === 'vdu') {
         return (a.vol_dryup_5d_ratio ?? 9.99) - (b.vol_dryup_5d_ratio ?? 9.99) || (b.composite_score || 0) - (a.composite_score || 0);
       }
@@ -642,7 +680,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
     });
   }, [allSqueezes, activeSubTab, directionFilter, gradeFilter, sectorFilter, vduFilter, searchQuery, sortBy]);
 
-  const topSpot = filteredList[0] || squeezeData?.spotlight || allSqueezes[0];
+  const topSpot = filteredList[0] || allSqueezes[0] || null;
 
   const handleCopyTicket = (e, item) => {
     e.stopPropagation();
@@ -679,7 +717,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
     URL.revokeObjectURL(url);
   };
 
-  if (!squeezeData || !allSqueezes.length) {
+  if (!squeezeData || !rawSqueezes.length) {
     return (
       <div className="sr4-root" style={{ textAlign: 'center', paddingTop: 64 }}>
         <Activity size={42} color="#10b981" style={{ marginBottom: 12 }} />
@@ -712,7 +750,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
             </span>
           </div>
           <p className="sr4-subtitle">
-            Carter TTM Squeeze Pro ({constraints.universe || '$2B+ Equities'}, ≥{(constraints.min_avg_vol_20_m ?? 1)}M Vol, ≥${constraints.min_dollar_vol_m ?? 25}M $Vol)
+            Carter TTM Squeeze Pro ({constraints.universe || '$2B+ Equities'}, ≥{minAvgVolM}M Avg Vol, ≥${constraints.min_dollar_vol_m ?? 25}M $Vol)
             paired with live <b>SQLite Options GEX / IV-Compression</b> and <b>5Y Zero-Lookahead Historical Fire Edge</b>.
           </p>
         </div>
@@ -856,7 +894,7 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
               )}
             </div>
             <div className="sr4-company-name" style={{ fontSize: '0.84rem', marginBottom: 8 }}>
-              {topSpot.name} · {topSpot.sector} · ${topSpot.market_cap_b}B Cap · ${(topSpot.dollar_vol_m ?? 0).toFixed(0)}M Avg $Vol ·{' '}
+              {topSpot.name} · {topSpot.sector} · ${topSpot.market_cap_b}B Cap · {Number(topSpot.avg_vol_20_m || 0).toFixed(1)}M Avg Vol · ${(topSpot.dollar_vol_m ?? 0).toFixed(0)}M Avg $Vol ·{' '}
               <b>${topSpot.price.toFixed(2)}</b> ({topSpot.day_change_pct >= 0 ? '+' : ''}{topSpot.day_change_pct}%)
             </div>
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: '0.78rem', color: '#cbd5e1', marginBottom: 10 }}>
@@ -957,8 +995,52 @@ const SqueezeRadarDashboard = ({ squeezeData, isLoading = false, onTickerClick, 
             <option value="NO_CHURN">🛡️ Exclude High Churn</option>
           </select>
 
+          <div
+            data-testid="sr4-vol-filter-group"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: 'rgba(15, 23, 42, 0.9)',
+              border: '1px solid rgba(148, 163, 184, 0.24)',
+              borderRadius: '8px',
+              padding: '3px 6px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 700, marginRight: '2px' }}>
+              Avg Vol:
+            </span>
+            {[1, 2, 5, 10].map((m) => {
+              const active = minAvgVolM === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  data-testid={`sr4-vol-${m}m`}
+                  onClick={() => setMinAvgVolM(m)}
+                  style={{
+                    border: active ? '1px solid rgba(56, 189, 248, 0.7)' : '1px solid transparent',
+                    borderRadius: '6px',
+                    padding: '3px 8px',
+                    fontSize: '0.7rem',
+                    fontWeight: 800,
+                    fontFamily: 'monospace',
+                    cursor: 'pointer',
+                    background: active ? 'rgba(56, 189, 248, 0.2)' : 'transparent',
+                    color: active ? '#7dd3fc' : '#cbd5e1',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {m}M+ <span style={{ opacity: 0.75 }}>({volTierCounts[m] ?? 0})</span>
+                </button>
+              );
+            })}
+          </div>
+
           <select className="sr4-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
             <option value="score">Sort: Conviction Score</option>
+            <option value="avg_vol">Sort: Highest Avg Vol</option>
             <option value="vdu">Sort: Driest Volume (VDU)</option>
             <option value="squeeze_bars">Sort: Coil Duration (Days)</option>
             <option value="bb_pctl">Sort: Tightest BB Percentile</option>

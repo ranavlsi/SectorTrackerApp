@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   Mail,
@@ -91,7 +91,8 @@ const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
 
   return (
     <td
-      style={{ padding: '10px 12px', cursor: 'pointer', position: 'relative' }}
+      className="rs-sticky-col-2"
+      style={{ padding: '10px 12px', cursor: 'pointer', zIndex: hoverInfo ? 45 : undefined }}
       onClick={() => onClick && onClick(item.ticker)}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={() => setHoverInfo(null)}
@@ -294,6 +295,37 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
   const [sortConfig, setSortConfig] = useState({ key: 'rs_alpha_score', direction: 'desc' });
   const [pageSize, setPageSize] = useState(75);
   const [currentPage, setCurrentPage] = useState(1);
+
+  // Sticky Table Scroll Navigation State
+  const tableScrollRef = useRef(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(true);
+  const [isScrolledDown, setIsScrolledDown] = useState(false);
+
+  const handleTableScroll = () => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    setIsScrolledDown(el.scrollTop > 40);
+  };
+
+  const scrollTableHoriz = (delta) => {
+    tableScrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  const scrollToColumnKey = (colId) => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const th = el.querySelector(`[data-col-group="${colId}"]`);
+    if (th) {
+      el.scrollTo({ left: Math.max(0, th.offsetLeft - 210), behavior: 'smooth' });
+    }
+  };
+
+  const scrollTableTop = () => {
+    tableScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     const saved = localStorage.getItem('rsWatchlist');
@@ -819,10 +851,12 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     return 'N/A';
   };
 
-  const SortHeader = ({ label, sortKey, align = 'left', title }) => {
+  const SortHeader = ({ label, sortKey, align = 'left', title, className = '', dataColGroup }) => {
     const isSorted = sortConfig.key === sortKey;
     return (
       <th
+        data-col-group={dataColGroup}
+        className={`${isSorted ? 'rs-th-sorted' : ''} ${className}`.trim()}
         onClick={() => handleSort(sortKey)}
         title={title || `Sort by ${label}`}
         style={{
@@ -836,8 +870,6 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
           fontFamily: 'monospace',
           textTransform: 'uppercase',
           letterSpacing: '0.04em',
-          borderBottom: isSorted ? '2px solid #38bdf8' : '1px solid rgba(148,163,184,0.18)',
-          background: isSorted ? 'rgba(56, 189, 248, 0.08)' : 'rgba(15, 23, 42, 0.9)',
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -855,6 +887,12 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       </th>
     );
   };
+
+  useEffect(() => {
+    handleTableScroll();
+    window.addEventListener('resize', handleTableScroll);
+    return () => window.removeEventListener('resize', handleTableScroll);
+  }, [paginatedData, splitView, pageSize]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', color: '#f8fafc' }}>
@@ -890,6 +928,125 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         .rs-row-flash-approaching {
           animation: rsRowPulseApproaching 2.2s infinite ease-in-out;
           box-shadow: inset 3px 0 0 #f59e0b;
+        }
+        .rs-table-scroll {
+          overflow: auto;
+          position: relative;
+          scrollbar-width: thin;
+          scrollbar-color: rgba(56, 189, 248, 0.45) #0b1120;
+        }
+        .rs-table-scroll::-webkit-scrollbar {
+          width: 10px;
+          height: 10px;
+        }
+        .rs-table-scroll::-webkit-scrollbar-track {
+          background: #0b1120;
+        }
+        .rs-table-scroll::-webkit-scrollbar-thumb {
+          background: rgba(56, 189, 248, 0.45);
+          border-radius: 5px;
+          border: 2px solid #0b1120;
+        }
+        .rs-table-scroll::-webkit-scrollbar-thumb:hover {
+          background: #38bdf8;
+        }
+        .rs-table-scroll::-webkit-scrollbar-corner {
+          background: #0b1120;
+        }
+        .rs-table {
+          width: 100%;
+          border-collapse: separate;
+          border-spacing: 0;
+          text-align: left;
+        }
+        .rs-table thead th {
+          position: sticky;
+          top: 0;
+          z-index: 20;
+          background: #0f172a;
+          border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+          box-shadow: 0 2px 6px rgba(2, 6, 23, 0.45);
+        }
+        .rs-table thead th.rs-th-sorted {
+          background: #13253e;
+          border-bottom: 2px solid #38bdf8;
+        }
+        .rs-sticky-col-1 {
+          position: sticky;
+          left: 0;
+          width: 36px;
+          min-width: 36px;
+          max-width: 36px;
+          z-index: 12;
+          background: #0b1120;
+        }
+        .rs-table thead th.rs-sticky-col-1 {
+          z-index: 30;
+          background: #0f172a;
+        }
+        .rs-sticky-col-2 {
+          position: sticky;
+          left: 36px;
+          min-width: 168px;
+          z-index: 12;
+          background: #0b1120;
+          border-right: 1px solid rgba(56, 189, 248, 0.28);
+          box-shadow: 6px 0 12px -4px rgba(2, 6, 23, 0.75);
+        }
+        .rs-table thead th.rs-sticky-col-2 {
+          z-index: 30;
+          background: #0f172a;
+        }
+        .rs-table thead th.rs-th-sorted.rs-sticky-col-2 {
+          background: #13253e;
+        }
+        .rs-table tbody tr td {
+          border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+          transition: background-color 0.12s;
+        }
+        .rs-table tbody tr:hover td {
+          background-color: #132036;
+        }
+        .rs-table tbody tr.rs-row-selected td {
+          background-color: #142a46;
+        }
+        .rs-table tbody tr.rs-row-flash-breakout td.rs-sticky-col-1,
+        .rs-table tbody tr.rs-row-flash-breakout td.rs-sticky-col-2 {
+          background-color: #0b1f1c;
+        }
+        .rs-table tbody tr.rs-row-flash-approaching td.rs-sticky-col-1,
+        .rs-table tbody tr.rs-row-flash-approaching td.rs-sticky-col-2 {
+          background-color: #1f1a0d;
+        }
+        .rs-table tbody tr.rs-row-flash-breakout:hover td.rs-sticky-col-1,
+        .rs-table tbody tr.rs-row-flash-breakout:hover td.rs-sticky-col-2 {
+          background-color: #112e29;
+        }
+        .rs-table tbody tr.rs-row-flash-approaching:hover td.rs-sticky-col-1,
+        .rs-table tbody tr.rs-row-flash-approaching:hover td.rs-sticky-col-2 {
+          background-color: #2b2412;
+        }
+        .rs-nav-btn {
+          padding: 2px 8px;
+          border-radius: 4px;
+          border: 1px solid rgba(148, 163, 184, 0.25);
+          background: rgba(15, 23, 42, 0.9);
+          color: #cbd5e1;
+          font-family: monospace;
+          font-size: 0.68rem;
+          font-weight: 700;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .rs-nav-btn:hover:not(:disabled) {
+          border-color: rgba(56, 189, 248, 0.65);
+          color: #38bdf8;
+          background: rgba(56, 189, 248, 0.12);
+        }
+        .rs-nav-btn:disabled {
+          color: #475569;
+          cursor: not-allowed;
+          opacity: 0.65;
         }
       `}</style>
       {/* ===================================================================== */}
@@ -2434,27 +2591,104 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
             </div>
           </div>
 
-          <div style={{ overflowX: 'auto', maxHeight: splitView ? '800px' : 'none' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-              <thead style={{ position: 'sticky', top: 0, zIndex: 5 }}>
+          {/* Table Quick-Navigation Bar (Horizontal Scroll, Column Jump & Top) */}
+          <div
+            data-testid="rs-table-nav-bar"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.45rem',
+              padding: '0.4rem 0.9rem',
+              background: '#0b1220',
+              borderBottom: '1px solid rgba(56, 189, 248, 0.16)',
+              fontFamily: 'monospace',
+              fontSize: '0.68rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="rs-nav-btn"
+                disabled={!canScrollLeft}
+                onClick={() => scrollTableHoriz(-420)}
+                title="Scroll table left"
+              >
+                ◀ Scroll Left
+              </button>
+              <button
+                type="button"
+                className="rs-nav-btn"
+                disabled={!canScrollRight}
+                onClick={() => scrollTableHoriz(420)}
+                title="Scroll table right"
+              >
+                Scroll Right ▶
+              </button>
+              <span style={{ color: '#475569', margin: '0 2px' }}>|</span>
+              <span style={{ color: '#64748b' }}>Jump:</span>
+              {[
+                { id: 'rs_alpha_score', label: 'RS Ratings' },
+                { id: 'dist_to_pivot_pct', label: 'Buy Pt & Trend' },
+                { id: 'avg_daily_vol_50d', label: 'Volume & MCap' },
+                { id: 'adr_pct', label: 'ADR & Earn' },
+              ].map((grp) => (
+                <button
+                  key={grp.id}
+                  type="button"
+                  className="rs-nav-btn"
+                  data-testid={`rs-jump-${grp.id}`}
+                  onClick={() => scrollToColumnKey(grp.id)}
+                >
+                  {grp.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                className="rs-nav-btn"
+                data-testid="rs-scroll-top-btn"
+                onClick={scrollTableTop}
+                style={{
+                  borderColor: isScrolledDown ? 'rgba(56, 189, 248, 0.7)' : 'rgba(148, 163, 184, 0.25)',
+                  color: isScrolledDown ? '#38bdf8' : '#94a3b8',
+                  background: isScrolledDown ? 'rgba(56, 189, 248, 0.14)' : 'rgba(15, 23, 42, 0.9)',
+                }}
+              >
+                ↑ Top
+              </button>
+              <span style={{ color: '#64748b', fontSize: '0.66rem', whiteSpace: 'nowrap' }}>
+                📌 Frozen: Ticker &amp; Headers
+              </span>
+            </div>
+          </div>
+
+          <div
+            ref={tableScrollRef}
+            data-testid="rs-table-scroll-container"
+            className="rs-table-scroll"
+            onScroll={handleTableScroll}
+            style={{ maxHeight: splitView ? '760px' : 'calc(100vh - 210px)', minHeight: '420px' }}
+          >
+            <table className="rs-table" data-testid="rs-scanner-table">
+              <thead>
                 <tr>
                   <th
+                    className="rs-sticky-col-1"
                     style={{
                       padding: '10px 8px',
-                      background: 'rgba(15, 23, 42, 0.9)',
-                      borderBottom: '1px solid rgba(148,163,184,0.18)',
                       color: '#94a3b8',
                       fontSize: '0.72rem',
                     }}
                   >
                     ★
                   </th>
-                  <SortHeader label="Ticker / Stage" sortKey="ticker" />
+                  <SortHeader label="Ticker / Stage" sortKey="ticker" className="rs-sticky-col-2" />
                   <th
                     style={{
                       padding: '10px 8px',
-                      background: 'rgba(15, 23, 42, 0.9)',
-                      borderBottom: '1px solid rgba(148,163,184,0.18)',
                       color: '#94a3b8',
                       fontSize: '0.72rem',
                       fontFamily: 'monospace',
@@ -2465,6 +2699,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   <SortHeader
                     label="RS Alpha"
                     sortKey="rs_alpha_score"
+                    dataColGroup="rs_alpha_score"
                     title="Composite RS Alpha Score (0-99) combining IBD RS Rating, 52W RS Proximity, Blue Dot Lead, Mansfield RS & Base Quality"
                   />
                   <SortHeader
@@ -2495,6 +2730,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   <SortHeader
                     label="MarketSurge Buy Pt"
                     sortKey="dist_to_pivot_pct"
+                    dataColGroup="dist_to_pivot_pct"
                     title="Detected Base Pattern, Official MarketSurge Buy Point ($), 5% Buy Zone, and Live % Distance to Pivot"
                   />
                   <SortHeader
@@ -2505,8 +2741,6 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   <th
                     style={{
                       padding: '10px 8px',
-                      background: 'rgba(15, 23, 42, 0.9)',
-                      borderBottom: '1px solid rgba(148,163,184,0.18)',
                       color: '#94a3b8',
                       fontSize: '0.72rem',
                       fontFamily: 'monospace',
@@ -2517,6 +2751,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   <SortHeader
                     label="Daily Vol (50D)"
                     sortKey="avg_daily_vol_50d"
+                    dataColGroup="avg_daily_vol_50d"
                     title="50-Day Average Daily Trading Volume (Shares/Day), Today's Daily Volume, and Daily RVOL vs 50D Avg"
                   />
                   <SortHeader
@@ -2527,6 +2762,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   <SortHeader
                     label="ADR% / Tier"
                     sortKey="adr_pct"
+                    dataColGroup="adr_pct"
                     title="Average Daily Range % and Ross Haber Position Sizing Personality"
                   />
                   <SortHeader label="Zacks / Earn" sortKey="zacks_rank" />
@@ -2566,27 +2802,14 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                   return (
                     <tr
                       key={item.ticker}
-                      className={rowFlashClass}
+                      className={`${rowFlashClass} ${isSelectedInSplit ? 'rs-row-selected' : ''}`.trim()}
                       onClick={() => {
                         if (splitView) setSelectedTicker(item.ticker);
-                      }}
-                      style={{
-                        borderBottom: '1px solid rgba(148, 163, 184, 0.08)',
-                        background: isSelectedInSplit
-                          ? 'rgba(56, 189, 248, 0.12)'
-                          : 'transparent',
-                        transition: 'background 0.15s',
-                      }}
-                      onMouseEnter={(e) => {
-                        if (!isSelectedInSplit)
-                          e.currentTarget.style.background = 'rgba(255,255,255,0.04)';
-                      }}
-                      onMouseLeave={(e) => {
-                        if (!isSelectedInSplit) e.currentTarget.style.background = 'transparent';
                       }}
                     >
                       {/* 1. Watchlist Star */}
                       <td
+                        className="rs-sticky-col-1"
                         style={{
                           padding: '10px 8px',
                           cursor: 'pointer',

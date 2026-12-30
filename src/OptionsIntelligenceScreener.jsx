@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import './OptionsIntelligenceScreener.css';
 import OptionsPnlSimulator from './OptionsPnlSimulator';
+import SpyQqqPositioningWidget from './SpyQqqPositioningWidget';
 
 // Lightweight pure SVG Sparkline
 const Sparkline = ({ data = [], color = '#38bdf8', width = 100, height = 28 }) => {
@@ -454,7 +455,9 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
   const [rotationGroupMode, setRotationGroupMode] = useState('themes'); // 'themes' | 'sectors'
   const [rotationHorizon, setRotationHorizon] = useState('live'); // 'live' | '5d'
   const [showMoneyFlowBrief, setShowMoneyFlowBrief] = useState(true);
+  const [showSpyQqqPulse, setShowSpyQqqPulse] = useState(true);
   const [showLiveUnusualBullish, setShowLiveUnusualBullish] = useState(true);
+  const [liveStripMode, setLiveStripMode] = useState('unusual'); // 'unusual' | 'gamma'
   const [showLedgerOutcomes, setShowLedgerOutcomes] = useState(false);
   const [showSectorStrip, setShowSectorStrip] = useState(true);
   const [setupFeedbackMap, setSetupFeedbackMap] = useState({});
@@ -1250,6 +1253,15 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
         <div className="opt-view-toggle">
           <button
             type="button"
+            data-testid="toggle-spy-qqq-pulse-btn"
+            className={`opt-view-btn ${showSpyQqqPulse ? 'active' : ''}`}
+            onClick={() => setShowSpyQqqPulse((v) => !v)}
+            title="Toggle Live SPY & QQQ Options Flow + Technical Positioning Widget"
+          >
+            🏛️ SPY/QQQ
+          </button>
+          <button
+            type="button"
             className={`opt-view-btn ${showMoneyFlowBrief ? 'active' : ''}`}
             onClick={() => setShowMoneyFlowBrief((v) => !v)}
             title="Toggle Live Institutional Money Flow & Rotation Desk Brief"
@@ -1283,6 +1295,13 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
           </button>
         </div>
       </div>
+
+      {/* LIVE SPY & QQQ BIG-MONEY OPTIONS FLOW + TECHNICAL POSITIONING */}
+      <SpyQqqPositioningWidget
+        visible={showSpyQqqPulse}
+        onToggleVisible={() => setShowSpyQqqPulse((v) => !v)}
+        onInspectTicker={(tk, tab) => handleOpenDeepAnalytics(tk, tab || 'strike_curve')}
+      />
 
       {/* MONEY FLOW & ROTATION DESK COMMENTARY BRIEF */}
       {showMoneyFlowBrief && data?.money_flow_commentary && (() => {
@@ -1475,19 +1494,44 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
         );
       })()}
 
-      {/* TOP 5 LIVE BULLISH UNUSUAL CALLS (SINCE MARKET OPEN) */}
+      {/* TOP 10 LIVE BULLISH UNUSUAL CALLS / GAMMA SQUEEZES (SINCE MARKET OPEN) */}
       {data?.rth_live_meta && (() => {
         const lub = data?.live_unusual_bullish || {};
+        const lgs = data?.live_gamma_squeeze || {};
         const rthMeta = data?.rth_live_meta || {};
-        const top5 = Array.isArray(lub.top_5) ? lub.top_5 : [];
+        const topUnusual = Array.isArray(lub.top_10) && lub.top_10.length > 0
+          ? lub.top_10
+          : (Array.isArray(lub.top_5) ? lub.top_5 : []);
+        const topGamma = Array.isArray(lgs.top_10) ? lgs.top_10 : [];
+        const isGammaMode = liveStripMode === 'gamma';
+        const activeMeta = isGammaMode ? lgs : lub;
+        const activeItems = isGammaMode ? topGamma : topUnusual;
         const isLiveRth = Boolean(rthMeta.live_rth_active);
         return (
-          <div className="opt-live-unusual-panel" data-testid="live-unusual-bullish-panel">
+          <div
+            className={`opt-live-unusual-panel ${isGammaMode ? 'opt-live-gamma-panel' : ''}`}
+            data-testid="live-unusual-bullish-panel"
+          >
             <div className="opt-live-unusual-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: '0.84rem', color: '#f8fafc' }}>
-                  🔥 Top 5 Live Bullish Unusual Calls (Since Market Open)
-                </strong>
+                <div className="opt-live-mode-tabs" data-testid="live-strip-mode-toggle">
+                  <button
+                    type="button"
+                    data-testid="live-mode-unusual"
+                    className={`opt-live-mode-tab ${!isGammaMode ? 'active-unusual' : ''}`}
+                    onClick={() => setLiveStripMode('unusual')}
+                  >
+                    🔥 Top 10 Unusual Calls ({topUnusual.length})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="live-mode-gamma"
+                    className={`opt-live-mode-tab ${isGammaMode ? 'active-gamma' : ''}`}
+                    onClick={() => setLiveStripMode('gamma')}
+                  >
+                    ⚡ Top 10 Gamma Squeezes ({topGamma.length})
+                  </button>
+                </div>
                 <span
                   data-testid="live-unusual-status-pill"
                   style={{
@@ -1496,19 +1540,25 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                     fontFamily: 'monospace',
                     padding: '2px 8px',
                     borderRadius: '999px',
-                    background: isLiveRth ? 'rgba(16,185,129,0.16)' : 'rgba(148,163,184,0.14)',
-                    color: isLiveRth ? '#34d399' : '#cbd5e1',
-                    border: `1px solid ${isLiveRth ? 'rgba(16,185,129,0.45)' : 'rgba(148,163,184,0.3)'}`,
+                    background: isLiveRth
+                      ? (isGammaMode ? 'rgba(168,85,247,0.16)' : 'rgba(16,185,129,0.16)')
+                      : 'rgba(148,163,184,0.14)',
+                    color: isLiveRth ? (isGammaMode ? '#d8b4fe' : '#34d399') : '#cbd5e1',
+                    border: `1px solid ${
+                      isLiveRth
+                        ? (isGammaMode ? 'rgba(168,85,247,0.45)' : 'rgba(16,185,129,0.45)')
+                        : 'rgba(148,163,184,0.3)'
+                    }`,
                   }}
                 >
                   {isLiveRth
-                    ? `🟢 LIVE SINCE 9:30 AM ET · Updated ${lub.updated_at_et || 'NOW'} · ${lub.tickers_scanned || 250} chains`
-                    : `🕒 Last RTH Session (${lub.session_date || data.latest_date}) · Updated ${lub.updated_at_et || rthMeta.updated_at || '—'}`}
+                    ? `🟢 LIVE SINCE 9:30 AM ET · Updated ${activeMeta.updated_at_et || lub.updated_at_et || 'NOW'} · ${activeMeta.tickers_scanned || lub.tickers_scanned || 250} chains`
+                    : `🕒 Last RTH Session (${activeMeta.session_date || data.latest_date}) · Updated ${activeMeta.updated_at_et || rthMeta.updated_at || '—'}`}
                 </span>
-                {lub.total_qualifying_tickers > 0 && (
+                {activeMeta.total_qualifying_tickers > 0 && (
                   <span style={{ fontSize: '0.66rem', color: '#94a3b8', fontFamily: 'monospace' }}>
-                    {lub.total_qualifying_tickers} bullish ticker{lub.total_qualifying_tickers === 1 ? '' : 's'} qualified
-                    {lub.strict_count != null ? ` (${lub.strict_count}/5 strict)` : ''}
+                    {activeMeta.total_qualifying_tickers} {isGammaMode ? 'squeeze' : 'bullish'} ticker{activeMeta.total_qualifying_tickers === 1 ? '' : 's'} qualified
+                    {activeMeta.strict_count != null && activeItems.length > 0 ? ` (${activeMeta.strict_count}/${activeItems.length} strict)` : ''}
                   </span>
                 )}
               </div>
@@ -1518,7 +1568,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                   className="opt-live-unusual-btn"
                   onClick={handleRthTopRefresh}
                   disabled={rthRefreshing || dumping}
-                  title="Scan Top-250 live chains for fresh bullish unusual calls since 9:30 AM ET"
+                  title="Scan Top-250 live chains for fresh bullish unusual calls & gamma squeezes since 9:30 AM ET"
                 >
                   {rthRefreshing ? 'Scanning...' : '⚡ Refresh'}
                 </button>
@@ -1533,9 +1583,174 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
             </div>
 
             {showLiveUnusualBullish && (
-              top5.length > 0 ? (
+              isGammaMode ? (
+                topGamma.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {topGamma.map((g, idx) => {
+                      const chg = g.day_change_pct != null ? Number(g.day_change_pct) : null;
+                      const premVal = Number(g.short_dte_call_prem || g.est_premium || 0);
+                      const premStr = premVal >= 1e6
+                        ? `$${(premVal / 1e6).toFixed(2)}M`
+                        : `$${Math.round(premVal / 1e3)}K`;
+                      const isAsk = g.execution_side === 'ASK_SIDE';
+                      const isAboveMid = g.execution_side === 'ABOVE_MID';
+                      const cwBroken = Number(g.cw_dist_pct || 0) <= 0;
+                      const ngVal = Number(g.net_gex || 0);
+                      return (
+                        <div
+                          key={`gamma-${g.ticker}-${g.contract}-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`live-gamma-card-${idx + 1}`}
+                          className="opt-live-unusual-card opt-live-gamma-card"
+                          onClick={() => handleOpenDeepAnalytics(g.ticker, 'strike_curve')}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(g.ticker, 'strike_curve');
+                          }}
+                        >
+                          <div className="opt-lu-row">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
+                              <span className="opt-lu-rank opt-lg-rank">#{idx + 1}</span>
+                              <strong style={{ fontSize: '0.94rem', color: '#f8fafc' }}>{g.ticker}</strong>
+                              <span style={{ fontSize: '0.73rem', color: '#cbd5e1', fontFamily: 'monospace' }}>
+                                ${Number(g.spot_price || 0).toFixed(2)}
+                              </span>
+                              {chg != null && (
+                                <span
+                                  style={{
+                                    fontSize: '0.66rem',
+                                    fontWeight: 700,
+                                    fontFamily: 'monospace',
+                                    color: chg >= 0 ? '#34d399' : '#f87171',
+                                  }}
+                                >
+                                  {chg >= 0 ? '+' : ''}{chg.toFixed(1)}%
+                                </span>
+                              )}
+                            </div>
+                            <span className="opt-lu-score opt-lg-score" title="Live Gamma Squeeze Score">
+                              {Math.round(g.score || 0)}
+                            </span>
+                          </div>
+
+                          <div className="opt-lu-contract">
+                            <span style={{ color: '#e9d5ff' }}>
+                              CW ${Number(g.call_wall || 0).toFixed(g.call_wall >= 100 ? 0 : 2)}{' '}
+                              <span style={{ color: cwBroken ? '#34d399' : '#fbbf24', fontSize: '0.64rem' }}>
+                                {cwBroken ? `(+${Math.abs(Number(g.cw_dist_pct)).toFixed(1)}% BRK)` : `(${Number(g.cw_dist_pct).toFixed(1)}% away)`}
+                              </span>
+                            </span>
+                            <span className="opt-lu-otm" style={{ color: '#d8b4fe', borderColor: 'rgba(168,85,247,0.4)', background: 'rgba(168,85,247,0.16)' }}>
+                              ${g.strike}C ({g.dte}d)
+                            </span>
+                          </div>
+
+                          <div className="opt-lu-metrics">
+                            <strong style={{ color: '#fbbf24' }}>{premStr} 0-14D</strong>
+                            <span style={{ color: '#94a3b8' }}>
+                              ({g.short_dte_share_pct}%) · GEX{' '}
+                              <strong style={{ color: ngVal >= 0 ? '#34d399' : '#fb7185' }}>
+                                {ngVal >= 0 ? '+' : '-'}${Math.abs(ngVal).toFixed(1)}M
+                              </strong>
+                              {g.gamma_flip ? ` · GF $${Number(g.gamma_flip).toFixed(g.gamma_flip >= 100 ? 0 : 2)}` : ''}
+                            </span>
+                          </div>
+
+                          <div className="opt-lu-badges-row">
+                            {g.squeeze_label && (
+                              <span
+                                className="opt-lu-mini-pill"
+                                style={{
+                                  color: g.squeeze_stage === 'WALL_ROLLING_UP' ? '#fbbf24' : g.squeeze_stage === 'WALL_BREAKOUT' ? '#34d399' : g.squeeze_stage === 'FLIP_IGNITION' ? '#fda4af' : '#d8b4fe',
+                                  background: g.squeeze_stage === 'WALL_ROLLING_UP' ? 'rgba(245,158,11,0.16)' : g.squeeze_stage === 'WALL_BREAKOUT' ? 'rgba(16,185,129,0.16)' : 'rgba(168,85,247,0.16)',
+                                  borderColor: g.squeeze_stage === 'WALL_ROLLING_UP' ? 'rgba(245,158,11,0.42)' : g.squeeze_stage === 'WALL_BREAKOUT' ? 'rgba(16,185,129,0.42)' : 'rgba(168,85,247,0.4)',
+                                }}
+                              >
+                                {g.squeeze_label}
+                              </span>
+                            )}
+                            {g.wave_count >= 2 && (
+                              <span
+                                className="opt-lu-mini-pill"
+                                style={{ color: '#6ee7b7', background: 'rgba(16,185,129,0.15)', borderColor: 'rgba(16,185,129,0.4)' }}
+                                title={g.wave_timeline ? `Waves: ${g.wave_timeline}` : undefined}
+                              >
+                                🔁 WAVES x{g.wave_count}
+                              </span>
+                            )}
+                          </div>
+
+                          {g.cost_basis_label && (
+                            <div className="opt-lu-drift-row">
+                              <span
+                                style={{
+                                  color: g.cost_basis_status === 'JUST_SPOTTED'
+                                    ? '#7dd3fc'
+                                    : g.cost_basis_status === 'SQUEEZING'
+                                      ? '#34d399'
+                                      : g.cost_basis_status === 'EXTENDED'
+                                        ? '#fbbf24'
+                                        : g.cost_basis_status === 'AT_ENTRY'
+                                          ? '#d8b4fe'
+                                          : '#fb7185',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {g.cost_basis_status === 'JUST_SPOTTED'
+                                  ? g.cost_basis_label
+                                  : `${g.cost_basis_label} (${g.stock_drift_pct >= 0 ? '+' : ''}${Number(g.stock_drift_pct || 0).toFixed(1)}%)`}
+                              </span>
+                              {g.option_pnl_pct != null && (
+                                <span
+                                  style={{ color: g.option_pnl_pct >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}
+                                  title={`Live option mark $${Number(g.option_mark ?? g.last_price ?? 0).toFixed(2)} vs session VWAP $${Number(g.vwap || 0).toFixed(2)}`}
+                                >
+                                  Opt {g.option_pnl_pct >= 0 ? '+' : ''}{Number(g.option_pnl_pct).toFixed(0)}%
+                                </span>
+                              )}
+                              {g.wave_count >= 2 && g.wave_timeline && (
+                                <span style={{ color: '#64748b', marginLeft: 'auto' }}>{g.wave_timeline}</span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="opt-lu-footer">
+                            <span
+                              className="opt-lu-exec"
+                              style={{
+                                color: isAsk ? '#6ee7b7' : isAboveMid ? '#67e8f9' : '#cbd5e1',
+                                background: isAsk ? 'rgba(16,185,129,0.16)' : isAboveMid ? 'rgba(6,182,212,0.16)' : 'rgba(148,163,184,0.14)',
+                                borderColor: isAsk ? 'rgba(16,185,129,0.45)' : isAboveMid ? 'rgba(6,182,212,0.4)' : 'rgba(148,163,184,0.28)',
+                              }}
+                            >
+                              {isAsk ? '🔥 AT ASK' : isAboveMid ? '🟢 ABOVE MID' : '⚪ MID'}
+                            </span>
+                            <span style={{ color: '#7dd3fc', fontWeight: 700 }}>{g.ticker_call_pct}% Calls</span>
+                            {g.opex_gex_pct > 0 && <span style={{ color: '#c4b5fd' }}>OpEx {Math.round(g.opex_gex_pct)}%</span>}
+                            <span style={{ color: '#64748b', marginLeft: 'auto' }}>{g.last_trade_et || ''}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="opt-live-unusual-empty">
+                    <span>
+                      Live gamma squeezes populate automatically on the next 4-min RTH scan when green tickers hammer or break their Call Wall on surging 0–14 DTE call volume.
+                    </span>
+                    <button
+                      type="button"
+                      className="opt-live-unusual-btn"
+                      onClick={handleRthTopRefresh}
+                      disabled={rthRefreshing || dumping}
+                    >
+                      {rthRefreshing ? 'Scanning...' : '⚡ Scan Now'}
+                    </button>
+                  </div>
+                )
+              ) : topUnusual.length > 0 ? (
                 <div className="opt-live-unusual-grid">
-                  {top5.map((u, idx) => {
+                  {topUnusual.map((u, idx) => {
                     const chg = u.day_change_pct != null ? Number(u.day_change_pct) : null;
                     const premStr = u.est_premium >= 1e6
                       ? `$${(u.est_premium / 1e6).toFixed(2)}M`
@@ -1627,14 +1842,28 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                           <div className="opt-lu-drift-row">
                             <span
                               style={{
-                                color: u.cost_basis_status === 'AT_WHALE_COST' ? '#67e8f9' : u.cost_basis_status === 'CONFIRMING' ? '#34d399' : u.cost_basis_status === 'EXTENDED' ? '#fbbf24' : '#f87171',
+                                color:
+                                  u.cost_basis_status === 'JUST_SPOTTED'
+                                    ? '#7dd3fc'
+                                    : u.cost_basis_status === 'AT_WHALE_COST'
+                                      ? '#67e8f9'
+                                      : u.cost_basis_status === 'CONFIRMING'
+                                        ? '#34d399'
+                                        : u.cost_basis_status === 'EXTENDED'
+                                          ? '#fbbf24'
+                                          : '#f87171',
                                 fontWeight: 700,
                               }}
                             >
-                              {u.cost_basis_label} ({u.stock_drift_pct >= 0 ? '+' : ''}{Number(u.stock_drift_pct || 0).toFixed(1)}%)
+                              {u.cost_basis_status === 'JUST_SPOTTED'
+                                ? u.cost_basis_label
+                                : `${u.cost_basis_label} (${u.stock_drift_pct >= 0 ? '+' : ''}${Number(u.stock_drift_pct || 0).toFixed(1)}%)`}
                             </span>
-                            {u.option_pnl_pct != null && Number(u.option_pnl_pct) !== 0 && (
-                              <span style={{ color: u.option_pnl_pct >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}>
+                            {u.option_pnl_pct != null && (
+                              <span
+                                style={{ color: u.option_pnl_pct >= 0 ? '#34d399' : '#f87171', fontWeight: 700 }}
+                                title={`Live option mark $${Number(u.option_mark ?? u.last_price ?? 0).toFixed(2)} vs session VWAP $${Number(u.vwap || 0).toFixed(2)}`}
+                              >
                                 Opt {u.option_pnl_pct >= 0 ? '+' : ''}{Number(u.option_pnl_pct).toFixed(0)}%
                               </span>
                             )}

@@ -474,10 +474,125 @@ export default function MarketHealthMacroStudio({
   // 50-Year Cycle & 10-Year Sector Flow states
   const [localCycle50y, setLocalCycle50y] = useState(cycle50yData || null);
   const [localSectorFlow, setLocalSectorFlow] = useState(null);
-  const [cycleHorizon, setCycleHorizon] = useState('50Y'); // '50Y' | '25Y' | '10Y' | '5Y'
+  const [cycleHorizon, setCycleHorizon] = useState('50Y'); // '50Y' | '25Y' | '10Y' | '5Y' | '2Y'
   const [cycleLogScale, setCycleLogScale] = useState(true);
   const [show50yBottoms, setShow50yBottoms] = useState(true);
   const [show50yTops, setShow50yTops] = useState(true);
+  const [cycleDragMode, setCycleDragMode] = useState('zoom'); // 'zoom' | 'pan'
+  const [cycleExpanded, setCycleExpanded] = useState(false);
+  const [cycleZoomed, setCycleZoomed] = useState(false);
+  const [expandedAnalogDate, setExpandedAnalogDate] = useState(null);
+  const cycle50ySeriesRef = useRef({ dates: [], spx: [], logScale: true });
+  const cycleZoomRangeRef = useRef(null);
+
+  const computeCycleYRange = (startIso, endIso, dates, spx, logScale) => {
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (let i = 0; i < dates.length; i += 1) {
+      const d = dates[i];
+      if (d >= startIso && d <= endIso) {
+        const p = Number(spx[i]);
+        if (Number.isFinite(p) && p > 0) {
+          if (p < minP) minP = p;
+          if (p > maxP) maxP = p;
+        }
+      }
+    }
+    if (!(Number.isFinite(minP) && Number.isFinite(maxP) && maxP > minP)) return null;
+    if (logScale) {
+      return [Math.log10(Math.max(1, minP * 0.94)), Math.log10(maxP * 1.06)];
+    }
+    const pad = Math.max(1, (maxP - minP) * 0.08);
+    return [minP - pad, maxP + pad];
+  };
+
+  const handleCycleZoom = (factor) => {
+    const el = mainPlotRef.current;
+    const Plotly = window.Plotly;
+    const { dates, spx, logScale } = cycle50ySeriesRef.current || {};
+    if (!el || !Plotly || !dates || dates.length < 2) return;
+
+    const toMs = (v) => {
+      if (typeof v === 'number') return v;
+      const ms = Date.parse(String(v).slice(0, 10));
+      return Number.isFinite(ms) ? ms : NaN;
+    };
+    const fullStart = toMs(dates[0]);
+    const fullEnd = toMs(dates[dates.length - 1]);
+    const fullSpan = Math.max(86400 * 1000, fullEnd - fullStart);
+
+    const xr = cycleZoomRangeRef.current?.xRange || el._fullLayout?.xaxis?.range;
+    let curStart = xr ? toMs(xr[0]) : fullStart;
+    let curEnd = xr ? toMs(xr[1]) : fullEnd;
+    if (!Number.isFinite(curStart) || !Number.isFinite(curEnd) || curEnd <= curStart) {
+      curStart = fullStart;
+      curEnd = fullEnd;
+    }
+
+    const curSpan = curEnd - curStart;
+    const minSpan = 60 * 86400 * 1000;
+    const newSpan = Math.max(minSpan, Math.min(fullSpan, curSpan * factor));
+    const center = (curSpan >= fullSpan * 0.96 && factor < 1)
+      ? fullEnd - newSpan * 0.55
+      : 0.5 * (curStart + curEnd);
+    let newStart = center - newSpan * 0.5;
+    let newEnd = center + newSpan * 0.5;
+    if (newStart < fullStart) {
+      newStart = fullStart;
+      newEnd = Math.min(fullEnd, fullStart + newSpan);
+    }
+    if (newEnd > fullEnd) {
+      newEnd = fullEnd;
+      newStart = Math.max(fullStart, fullEnd - newSpan);
+    }
+
+    const startIso = new Date(newStart).toISOString().slice(0, 10);
+    const endIso = new Date(newEnd).toISOString().slice(0, 10);
+    const yRange = computeCycleYRange(startIso, endIso, dates, spx, logScale);
+
+    const relayoutObj = { 'xaxis.range': [startIso, endIso] };
+    if (yRange) relayoutObj['yaxis.range'] = yRange;
+    cycleZoomRangeRef.current = { xRange: [startIso, endIso], yRange };
+    Plotly.relayout(el, relayoutObj);
+    setCycleZoomed(newSpan < fullSpan * 0.98);
+  };
+
+  const handleCycleZoomReset = () => {
+    const el = mainPlotRef.current;
+    const Plotly = window.Plotly;
+    cycleZoomRangeRef.current = null;
+    setCycleZoomed(false);
+    if (!el || !Plotly) return;
+    Plotly.relayout(el, { 'xaxis.autorange': true, 'yaxis.autorange': true });
+  };
+
+  const handleZoomToAnalog = (dateStr) => {
+    if (!dateStr) return;
+    const targetMs = Date.parse(String(dateStr).slice(0, 10));
+    if (!Number.isFinite(targetMs)) return;
+    const wkAll = cycleData?.series_50y_weekly || [];
+    const dates = wkAll.map((r) => r.date);
+    const spx = wkAll.map((r) => Number(r.spx ?? 100));
+    if (dates.length < 2) return;
+    const fullStart = Date.parse(dates[0]);
+    const fullEnd = Date.parse(dates[dates.length - 1]);
+    const startMs = Math.max(fullStart, targetMs - 365 * 86400 * 1000);
+    const endMs = Math.min(fullEnd, targetMs + 730 * 86400 * 1000);
+    const startIso = new Date(startMs).toISOString().slice(0, 10);
+    const endIso = new Date(endMs).toISOString().slice(0, 10);
+    const yRange = computeCycleYRange(startIso, endIso, dates, spx, cycleLogScale);
+
+    cycleZoomRangeRef.current = { xRange: [startIso, endIso], yRange };
+    setCycleZoomed(true);
+    if (cycleHorizon !== '50Y') {
+      setCycleHorizon('50Y');
+    } else if (mainPlotRef.current && window.Plotly) {
+      const relayoutObj = { 'xaxis.range': [startIso, endIso] };
+      if (yRange) relayoutObj['yaxis.range'] = yRange;
+      window.Plotly.relayout(mainPlotRef.current, relayoutObj);
+    }
+    mainPlotRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const [macroSubView, setMacroSubView] = useState('simulator'); // 'simulator' | 'playbooks' | 'heatmap' | 'betas'
   const [selectedDriver, setSelectedDriver] = useState('10-Yr Yield');
@@ -1438,7 +1553,7 @@ export default function MarketHealthMacroStudio({
         // =========================================================================
         // VIEW 6: 50-YEAR S&P 500 TOP & BOTTOM SIGNALS + EMPIRICAL EDGE
         // =========================================================================
-        const yrsBack = cycleHorizon === '5Y' ? 5 : cycleHorizon === '10Y' ? 10 : cycleHorizon === '25Y' ? 25 : 50;
+        const yrsBack = cycleHorizon === '2Y' ? 2 : cycleHorizon === '5Y' ? 5 : cycleHorizon === '10Y' ? 10 : cycleHorizon === '25Y' ? 25 : 50;
         const wkAll = cycleData?.series_50y_weekly || [];
         const endDateStr = wkAll[wkAll.length - 1]?.date || '2026-11-20';
         const endYr = Number(endDateStr.slice(0, 4)) - yrsBack;
@@ -1448,6 +1563,7 @@ export default function MarketHealthMacroStudio({
         const wSpx = wkSlice.map((r) => Number(r.spx ?? 100));
         const wBot = wkSlice.map((r) => Number(r.bottom_score ?? 0));
         const wTop = wkSlice.map((r) => Number(r.top_score ?? 0));
+        cycle50ySeriesRef.current = { dates: wDates, spx: wSpx, logScale: cycleLogScale };
 
         const bSigs = (cycleData?.bottom_signals || []).filter((s) => s.date >= startCut);
         const tSigs = (cycleData?.top_signals || []).filter((s) => s.date >= startCut);
@@ -1574,19 +1690,32 @@ export default function MarketHealthMacroStudio({
         layout = {
           paper_bgcolor: '#060910',
           plot_bgcolor: '#090d16',
-          height: isNarrow ? 395 : 408,
+          height: cycleExpanded ? 640 : (isNarrow ? 395 : 408),
           margin: { l: 46, r: 12, t: 25, b: 24 },
           barmode: 'group',
           showlegend: false,
           hovermode: 'closest',
-          dragmode: 'pan',
+          dragmode: cycleDragMode,
           annotations: annotations50,
           shapes: [
             { type: 'line', xref: 'x', yref: 'y5', x0: wDates[0], x1: wDates[wDates.length - 1], y0: 70, y1: 70, line: { color: 'rgba(251,191,36,0.65)', width: 1.2, dash: 'dash' } },
           ],
           xaxis5: { domain: [0, leftEnd], anchor: 'y', matches: 'x', showticklabels: false, gridcolor: 'rgba(255,255,255,0.04)' },
-          yaxis: { domain: [0.39, 1.00], type: cycleLogScale ? 'log' : 'linear', tickfont: { size: 8.5, color: '#cbd5e1', family: 'JetBrains Mono, monospace' }, gridcolor: 'rgba(255,255,255,0.05)' },
-          xaxis: { domain: [0, leftEnd], anchor: 'y5', tickfont: { size: 8.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' }, gridcolor: 'rgba(255,255,255,0.04)', nticks: 10 },
+          yaxis: {
+            domain: [0.39, 1.00],
+            type: cycleLogScale ? 'log' : 'linear',
+            ...(cycleZoomRangeRef.current?.yRange ? { range: cycleZoomRangeRef.current.yRange } : {}),
+            tickfont: { size: 8.5, color: '#cbd5e1', family: 'JetBrains Mono, monospace' },
+            gridcolor: 'rgba(255,255,255,0.05)',
+          },
+          xaxis: {
+            domain: [0, leftEnd],
+            anchor: 'y5',
+            ...(cycleZoomRangeRef.current?.xRange ? { range: cycleZoomRangeRef.current.xRange } : {}),
+            tickfont: { size: 8.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' },
+            gridcolor: 'rgba(255,255,255,0.04)',
+            nticks: 10,
+          },
           yaxis5: { domain: [0.00, 0.285], anchor: 'x', range: [0, 104], tickfont: { size: 8.5, color: '#94a3b8', family: 'JetBrains Mono, monospace' }, gridcolor: 'rgba(255,255,255,0.05)' },
           xaxis3: { domain: [rightStart, 0.995], anchor: 'y3', range: [0, 118], tickfont: { size: 8, color: '#94a3b8', family: 'JetBrains Mono, monospace' }, gridcolor: 'rgba(255,255,255,0.04)' },
           yaxis3: { domain: [0.56, 1.00], anchor: 'x3', tickfont: { size: 8.5, color: '#e2e8f0', family: 'JetBrains Mono, monospace' }, showgrid: false },
@@ -1596,7 +1725,44 @@ export default function MarketHealthMacroStudio({
       }
 
       delete layout.y6Config_unused;
-      Plotly.react(el, traces, layout, { responsive: true, displayModeBar: false });
+      Plotly.react(el, traces, layout, {
+        responsive: true,
+        displayModeBar: false,
+        scrollZoom: viewMode === 'cycle_50y',
+      });
+
+      const onRelayout = (ev) => {
+        if (!ev) return;
+        if (ev['xaxis.autorange'] === true) {
+          cycleZoomRangeRef.current = null;
+          setCycleZoomed(false);
+        } else if (ev['xaxis.range[0]'] !== undefined && ev['xaxis.range[1]'] !== undefined) {
+          const xR = [String(ev['xaxis.range[0]']).slice(0, 10), String(ev['xaxis.range[1]']).slice(0, 10)];
+          const yR = (ev['yaxis.range[0]'] !== undefined && ev['yaxis.range[1]'] !== undefined)
+            ? [Number(ev['yaxis.range[0]']), Number(ev['yaxis.range[1]'])]
+            : (cycleZoomRangeRef.current?.yRange || null);
+          cycleZoomRangeRef.current = { xRange: xR, yRange: yR };
+          setCycleZoomed(true);
+        } else if (Array.isArray(ev['xaxis.range']) && ev['xaxis.range'].length === 2) {
+          const xR = [String(ev['xaxis.range'][0]).slice(0, 10), String(ev['xaxis.range'][1]).slice(0, 10)];
+          const yR = Array.isArray(ev['yaxis.range']) && ev['yaxis.range'].length === 2
+            ? [Number(ev['yaxis.range'][0]), Number(ev['yaxis.range'][1])]
+            : (cycleZoomRangeRef.current?.yRange || null);
+          cycleZoomRangeRef.current = { xRange: xR, yRange: yR };
+          setCycleZoomed(true);
+        }
+      };
+      if (viewMode === 'cycle_50y' && typeof el.on === 'function') {
+        el.on('plotly_relayout', onRelayout);
+      }
+      return () => {
+        if (el && typeof el.removeListener === 'function') {
+          try { el.removeListener('plotly_relayout', onRelayout); } catch (_) { /* noop */ }
+        }
+        if (el && window.Plotly) {
+          try { window.Plotly.purge(el); } catch (_) { /* noop */ }
+        }
+      };
     } catch (err) {
       console.error('MarketHealthMacroStudio Plotly render error:', err);
     }
@@ -1610,7 +1776,7 @@ export default function MarketHealthMacroStudio({
     plotlyReady, viewMode, histSlice, lookbackDays, lowerRibbon, showSignals,
     showRegimes, plotWidth, factorAttribs, regimeTrail, qMeta.color, qMeta.title,
     cycleData, cycleVerdict, cycleEmp, recent252Map, cycleHorizon, cycleLogScale,
-    show50yBottoms, show50yTops,
+    show50yBottoms, show50yTops, cycleDragMode, cycleExpanded,
   ]);
 
   // =========================================================================
@@ -1860,16 +2026,68 @@ export default function MarketHealthMacroStudio({
               <>
                 <div className="mhm-pill-group">
                   <span className="mhm-group-lbl">HORIZON</span>
-                  {['50Y', '25Y', '10Y', '5Y'].map((hz) => (
+                  {['50Y', '25Y', '10Y', '5Y', '2Y'].map((hz) => (
                     <button
                       key={hz}
                       type="button"
-                      onClick={() => setCycleHorizon(hz)}
+                      onClick={() => {
+                        cycleZoomRangeRef.current = null;
+                        setCycleHorizon(hz);
+                        setCycleZoomed(false);
+                      }}
                       className={`mhm-btn ${cycleHorizon === hz ? 'active amber' : ''}`}
                     >
                       {hz}
                     </button>
                   ))}
+                </div>
+                <div className="mhm-pill-group" data-testid="cycle-50y-zoom-controls">
+                  <span className="mhm-group-lbl">ZOOM</span>
+                  <button
+                    type="button"
+                    data-testid="cycle-50y-zoom-in"
+                    onClick={() => handleCycleZoom(0.55)}
+                    className="mhm-btn"
+                    title="Zoom In on S&P 500 & 50Y Signals (mouse wheel also zooms)"
+                  >
+                    ＋
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-50y-zoom-out"
+                    onClick={() => handleCycleZoom(1.75)}
+                    className="mhm-btn"
+                    title="Zoom Out"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-50y-dragmode"
+                    onClick={() => setCycleDragMode((m) => (m === 'zoom' ? 'pan' : 'zoom'))}
+                    className={`mhm-btn ${cycleDragMode === 'zoom' ? 'active cyan' : ''}`}
+                    title={cycleDragMode === 'zoom' ? 'Drag to Box-Zoom (click to switch to Pan)' : 'Drag to Pan (click to switch to Box-Zoom)'}
+                  >
+                    {cycleDragMode === 'zoom' ? '🔍 Zoom' : '✋ Pan'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-50y-zoom-reset"
+                    onClick={handleCycleZoomReset}
+                    className={`mhm-btn ${cycleZoomed ? 'active amber' : ''}`}
+                    title="Reset Zoom to full horizon"
+                  >
+                    ↺ Reset
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-50y-expand"
+                    onClick={() => setCycleExpanded((v) => !v)}
+                    className={`mhm-btn ${cycleExpanded ? 'active emerald' : ''}`}
+                    title={cycleExpanded ? 'Compact chart height' : 'Expand chart height (640px)'}
+                  >
+                    {cycleExpanded ? '⤡ Compact' : '⤢ Expand'}
+                  </button>
                 </div>
                 <div className="mhm-pill-group">
                   <button type="button" onClick={() => setShow50yBottoms((v) => !v)} className={`mhm-btn ${show50yBottoms ? 'active emerald' : ''}`}>
@@ -2523,44 +2741,180 @@ export default function MarketHealthMacroStudio({
             ))}
           </div>
 
-          <div className="mhm-cycle-card" style={{ borderTop: '2px solid #00F0FF' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-              <strong style={{ fontSize: 11, color: '#f8fafc' }}>TOP 5 NEAREST 50-YEAR HISTORICAL ANALOGS (1976–2026)</strong>
-              <span className="mhm-action-badge">FWD SPX RETURNS</span>
-            </div>
-            <div className="mhm-table-wrap">
-              <table className="mhm-analog-table">
-                <thead>
-                  <tr>
-                    <th>Episode Date</th>
-                    <th>Sim</th>
-                    <th>52W DD</th>
-                    <th>Vol</th>
-                    <th>3M</th>
-                    <th>6M</th>
-                    <th>12M</th>
-                    <th>MaxDD 3M</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(cycleData?.nearest_analogs || []).map((a) => (
-                    <tr key={a.date}>
-                      <td>
-                        <strong style={{ color: '#f8fafc' }}>{a.date}</strong>{' '}
-                        <span style={{ color: '#94a3b8' }}>· {a.event}</span>
-                      </td>
-                      <td style={{ color: '#00F0FF', fontWeight: 800 }}>{a.similarity_pct}%</td>
-                      <td style={{ color: '#fbbf24' }}>{a.dd252}%</td>
-                      <td>{a.vol_50y}</td>
-                      <td style={{ color: Number(a.fwd_3m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 700 }}>{fmtSigned(a.fwd_3m, 1, '%')}</td>
-                      <td style={{ color: Number(a.fwd_6m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 700 }}>{fmtSigned(a.fwd_6m, 1, '%')}</td>
-                      <td style={{ color: Number(a.fwd_12m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 700 }}>{fmtSigned(a.fwd_12m, 1, '%')}</td>
-                      <td style={{ color: '#ff3366' }}>{fmtSigned(a.max_dd_63d, 1, '%')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          <div className="mhm-cycle-card" data-testid="mhm-analogs-card" style={{ borderTop: '2px solid #00F0FF' }}>
+            {(() => {
+              const analogs = cycleData?.nearest_analogs || [];
+              const aSum = cycleData?.nearest_analogs_summary || {};
+              const activeAnalogDate = expandedAnalogDate === '__NONE__'
+                ? null
+                : (expandedAnalogDate || analogs[0]?.date || null);
+              const renderPathSvg = (pts = [], fwd12 = 0) => {
+                const valid = (pts || []).filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)));
+                if (valid.length < 2) return <span style={{ color: '#64748b' }}>—</span>;
+                const W = 68;
+                const H = 22;
+                const pad = 2.5;
+                const minV = Math.min(0, ...valid.map(Number));
+                const maxV = Math.max(0, ...valid.map(Number));
+                const span = Math.max(1, maxV - minV);
+                const toX = (i) => pad + (i / Math.max(1, valid.length - 1)) * (W - pad * 2);
+                const toY = (v) => pad + (1 - (Number(v) - minV) / span) * (H - pad * 2);
+                const linePts = valid.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+                const col = Number(fwd12) >= 0 ? '#00E676' : '#ff3366';
+                return (
+                  <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }}>
+                    <line x1={pad} y1={toY(0)} x2={W - pad} y2={toY(0)} stroke="rgba(148,163,184,0.45)" strokeDasharray="2,2" strokeWidth="1" />
+                    <polyline fill="none" stroke={col} strokeWidth="1.5" strokeLinejoin="round" points={linePts} />
+                    <circle cx={toX(valid.length - 1)} cy={toY(valid[valid.length - 1])} r="2" fill={col} />
+                  </svg>
+                );
+              };
+
+              return (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 11, color: '#f8fafc' }}>TOP 5 NEAREST 50-YEAR HISTORICAL ANALOGS (1976–2026)</strong>
+                      <span style={{ fontSize: 9.5, color: '#64748b' }}>Click any row for macro fingerprint &amp; path</span>
+                    </div>
+                    <span className="mhm-action-badge">7-FACTOR k-NN · FWD SPX</span>
+                  </div>
+
+                  {aSum.count > 0 && (
+                    <div className="mhm-analog-summary" data-testid="mhm-analogs-summary">
+                      <span className={`mhm-analog-cons ${aSum.consensus_tone || 'warn'}`}>
+                        {aSum.consensus_badge}
+                      </span>
+                      <span className="mhm-analog-stat">
+                        1M Med: <strong style={{ color: Number(aSum.med_1m) >= 0 ? '#00E676' : '#ff3366' }}>{fmtSigned(aSum.med_1m, 1, '%')}</strong>
+                      </span>
+                      <span className="mhm-analog-stat">
+                        3M Med: <strong style={{ color: Number(aSum.med_3m) >= 0 ? '#00E676' : '#ff3366' }}>{fmtSigned(aSum.med_3m, 1, '%')}</strong> ({aSum.win_rate_3m_pct ?? '—'}% WR)
+                      </span>
+                      <span className="mhm-analog-stat">
+                        6M Med: <strong style={{ color: Number(aSum.med_6m) >= 0 ? '#00E676' : '#ff3366' }}>{fmtSigned(aSum.med_6m, 1, '%')}</strong>
+                      </span>
+                      <span className="mhm-analog-stat">
+                        12M Med: <strong style={{ color: Number(aSum.med_12m) >= 0 ? '#00E676' : '#ff3366' }}>{fmtSigned(aSum.med_12m, 1, '%')}</strong>
+                      </span>
+                      <span className="mhm-analog-stat">
+                        Avg DD: <strong style={{ color: '#ff3366' }}>{fmtSigned(aSum.avg_dd_3m, 1, '%')}</strong> (3M) · <strong style={{ color: '#ff3366' }}>{fmtSigned(aSum.avg_dd_12m, 1, '%')}</strong> (12M)
+                      </span>
+                      <span className="mhm-analog-stat">
+                        Avg 12M Peak: <strong style={{ color: '#38bdf8' }}>{fmtSigned(aSum.avg_mfe_12m, 1, '%')}</strong>
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="mhm-table-wrap">
+                    <table className="mhm-analog-table">
+                      <thead>
+                        <tr>
+                          <th>Episode Date</th>
+                          <th>Sim</th>
+                          <th>Macro (DD / 200D / Vol / YC)</th>
+                          <th>1M</th>
+                          <th>3M</th>
+                          <th>6M</th>
+                          <th>12M</th>
+                          <th>MaxDD (3M / 12M)</th>
+                          <th>12M Path</th>
+                          <th>Chart</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {analogs.map((a, idx) => {
+                          const isExp = activeAnalogDate === a.date;
+                          return (
+                            <React.Fragment key={a.date}>
+                              <tr
+                                className={`mhm-analog-row ${isExp ? 'expanded' : ''}`}
+                                onClick={() => setExpandedAnalogDate(isExp ? '__NONE__' : a.date)}
+                                title="Click to toggle episode deep-dive"
+                              >
+                                <td>
+                                  <span style={{ color: '#38bdf8', marginRight: 5, fontSize: 9 }}>{isExp ? '▾' : '▸'}</span>
+                                  <strong style={{ color: '#f8fafc' }}>{a.date}</strong>{' '}
+                                  <span style={{ color: '#94a3b8' }}>· {a.event}</span>
+                                </td>
+                                <td style={{ color: '#00F0FF', fontWeight: 800 }}>{a.similarity_pct}%</td>
+                                <td style={{ color: '#cbd5e1', fontFamily: 'monospace', fontSize: 9.5 }}>
+                                  <span style={{ color: '#fbbf24' }}>{a.dd252}%</span>
+                                  {' · '}
+                                  <span style={{ color: Number(a.ext200) >= 0 ? '#6ee7b7' : '#fda4af' }}>{a.ext200 != null ? fmtSigned(a.ext200, 1, '%') : '—'}</span>
+                                  {' · '}
+                                  <span>V{a.vol_50y}</span>
+                                  {' · '}
+                                  <span style={{ color: Number(a.yc) < 0 ? '#ff3366' : '#94a3b8' }}>{a.yc != null ? fmtSigned(a.yc, 2, '%') : '—'}</span>
+                                </td>
+                                <td style={{ color: Number(a.fwd_1m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 700 }}>{fmtSigned(a.fwd_1m, 1, '%')}</td>
+                                <td style={{ color: Number(a.fwd_3m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 700 }}>{fmtSigned(a.fwd_3m, 1, '%')}</td>
+                                <td style={{ color: Number(a.fwd_6m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 700 }}>{fmtSigned(a.fwd_6m, 1, '%')}</td>
+                                <td style={{ color: Number(a.fwd_12m) >= 0 ? '#00E676' : '#ff3366', fontWeight: 800 }}>{fmtSigned(a.fwd_12m, 1, '%')}</td>
+                                <td style={{ color: '#ff3366', fontFamily: 'monospace' }}>
+                                  {fmtSigned(a.max_dd_63d, 1, '%')} / {a.max_dd_252d != null ? fmtSigned(a.max_dd_252d, 1, '%') : '—'}
+                                </td>
+                                <td>{renderPathSvg(a.fwd_path_12m, a.fwd_12m)}</td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    data-testid={`analog-zoom-btn-${idx}`}
+                                    className="mhm-analog-plot-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleZoomToAnalog(a.date);
+                                    }}
+                                    title={`Zoom 50Y S&P 500 chart to ${a.date} episode`}
+                                  >
+                                    🔍 Plot
+                                  </button>
+                                </td>
+                              </tr>
+                              {isExp && (
+                                <tr className="mhm-analog-detail-tr" data-testid="analog-detail-row">
+                                  <td colSpan={10}>
+                                    <div className="mhm-analog-detail">
+                                      <div className="mhm-analog-detail-top">
+                                        <span className={`mhm-analog-outcome ${a.outcome_tone || 'warn'}`}>
+                                          {a.outcome_label || 'Historical Episode'}
+                                        </span>
+                                        <span className="mhm-analog-narr">{a.what_happened_next}</span>
+                                      </div>
+
+                                      {(a.why_similar || []).length > 0 && (
+                                        <div className="mhm-analog-why-row">
+                                          <span className="mhm-analog-sub-lbl">Why It Matches Today:</span>
+                                          {a.why_similar.map((w) => (
+                                            <span key={`${a.date}-${w.key}`} className="mhm-analog-why-chip">
+                                              <strong>{w.label}</strong>: {w.analog_val} <span style={{ color: '#64748b' }}>vs Today</span> {w.today_val}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+
+                                      <div className="mhm-analog-fp-grid">
+                                        <div><span>SPX Level</span><strong>{a.spx != null ? a.spx.toLocaleString() : '—'}</strong></div>
+                                        <div><span>vs 200D SMA</span><strong>{a.ext200 != null ? fmtSigned(a.ext200, 1, '%') : '—'}</strong></div>
+                                        <div><span>D-RSI / W-RSI</span><strong>{a.rsi14 ?? '—'} / {a.w_rsi14 ?? '—'}</strong></div>
+                                        <div><span>Vol / Z-Shock</span><strong>{a.vol_50y ?? '—'} ({a.vol_z != null ? fmtSigned(a.vol_z, 2, 'σ') : '—'})</strong></div>
+                                        <div><span>10Y / 10Y-3M</span><strong>{a.tnx != null ? `${a.tnx}%` : '—'} / {a.yc != null ? fmtSigned(a.yc, 2, '%') : '—'}</strong></div>
+                                        <div><span>Prior 1Y Ret</span><strong>{a.ret_252d != null ? fmtSigned(a.ret_252d, 1, '%') : '—'}</strong></div>
+                                        <div><span>50Y Bot / Top</span><strong>B {a.bottom_score ?? '—'} / T {a.top_score ?? '—'}</strong></div>
+                                        <div><span>12M Peak (MFE)</span><strong style={{ color: '#38bdf8' }}>{a.max_gain_252d != null ? fmtSigned(a.max_gain_252d, 1, '%') : '—'}</strong></div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

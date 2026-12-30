@@ -5047,6 +5047,21 @@ def get_options_screener_summary_api():
         print(f"Error in /api/options_screener/summary: {e}")
         return jsonify({"error": str(e)}), 500
 
+@app.route('/api/options_screener/index_pulse', methods=['GET'])
+def get_options_index_pulse_api():
+    """Live SPY & QQQ Options Flow + Technical Positioning snapshot (non-blocking SWR)."""
+    try:
+        force = (request.args.get('force') or '').lower() in ('1', 'true', 'yes')
+        from backend.index_flow_pulse import get_spy_qqq_index_pulse
+        payload = get_spy_qqq_index_pulse(force=force)
+        resp = jsonify(payload)
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
+    except Exception as e:
+        print(f"Error in /api/options_screener/index_pulse: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route('/api/options_screener/ticker_history', methods=['GET'])
 def get_options_screener_ticker_history_api():
     ticker = request.args.get('ticker')
@@ -5255,9 +5270,10 @@ def post_options_rth_refresh_api():
                 return jsonify({"ok": True, "running": True, "already_running": True})
 
             def _bg_rth_job():
+                refreshed = False
                 try:
                     run_rth_top_live_refresh(top_n=top_n)
-                    ose.get_options_screener_summary(force_refresh=True)
+                    refreshed = True
                 except Exception as _be:
                     print(f"[Async RTH Refresh] error: {_be}")
                 finally:
@@ -5265,6 +5281,11 @@ def post_options_rth_refresh_api():
                         _options_rth_lock.release()
                     except Exception:
                         pass
+                if refreshed:
+                    try:
+                        ose.get_options_screener_summary(force_refresh=True)
+                    except Exception as _se:
+                        print(f"[Async RTH Refresh] summary rebuild error: {_se}")
 
             threading.Thread(target=_bg_rth_job, daemon=True).start()
             return jsonify({"ok": True, "started": True, "running": True})
@@ -6866,11 +6887,41 @@ def api_rrg_dashboard_refresh():
     finally:
         _rrg_dashboard_refresh_lock.release()
 
+_sector_flow_pred_lock = threading.Lock()
+
 @app.route('/api/sector_flow_predictor', methods=['GET'])
 def get_sector_flow_predictor_api():
     """Returns 10-Year Sector Flow Market Top/Bottom Predictor model, checklist, 13-sector rankings, and 60D trajectory."""
     force = request.args.get('force', default='false').lower() == 'true'
     try:
+        sf_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'sector_flow_predictor.json')
+        if not force and os.path.exists(sf_file):
+            try:
+                age_s = time.time() - os.path.getmtime(sf_file)
+                with open(sf_file, 'r') as f:
+                    cached = json.load(f)
+                if isinstance(cached, dict) and cached:
+                    if age_s >= 1800 and _sector_flow_pred_lock.acquire(blocking=False):
+                        def _bg_sf_refresh():
+                            try:
+                                import sys as _sys
+                                _bd = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+                                if _bd not in _sys.path:
+                                    _sys.path.insert(0, _bd)
+                                from sector_flow_predictor_engine import compute_sector_flow_predictor
+                                compute_sector_flow_predictor(force_refresh=False)
+                            except Exception as _sfe:
+                                print(f"Background sector_flow_predictor refresh error: {_sfe}")
+                            finally:
+                                try:
+                                    _sector_flow_pred_lock.release()
+                                except Exception:
+                                    pass
+                        threading.Thread(target=_bg_sf_refresh, daemon=True).start()
+                    return jsonify(cached)
+            except Exception:
+                pass
+
         import sys
         backend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
         if backend_dir not in sys.path:
@@ -7188,7 +7239,24 @@ def api_squeeze_radar():
                 age_s = time.time() - os.path.getmtime(out_file)
                 with open(out_file, 'r') as f:
                     cached = json.load(f)
-                if isinstance(cached, dict) and cached.get('schema_version', 0) >= 5 and age_s < 3600:
+                if isinstance(cached, dict) and cached.get('schema_version', 0) >= 6:
+                    if age_s >= 3600 and _squeeze_scan_lock.acquire(blocking=False):
+                        def _bg_squeeze_refresh():
+                            try:
+                                import sys as _sys
+                                _bd = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend')
+                                if _bd not in _sys.path:
+                                    _sys.path.insert(0, _bd)
+                                from squeeze_engine import run_apex_squeeze_engine
+                                run_apex_squeeze_engine(write_output=True)
+                            except Exception as _sqe:
+                                print(f"Background squeeze refresh error: {_sqe}")
+                            finally:
+                                try:
+                                    _squeeze_scan_lock.release()
+                                except Exception:
+                                    pass
+                        threading.Thread(target=_bg_squeeze_refresh, daemon=True).start()
                     return jsonify(cached)
             except Exception:
                 cached = None
@@ -7567,13 +7635,17 @@ def options_rth_live_worker():
             session = get_market_session()
             if session == 'REGULAR':
                 if _options_rth_lock.acquire(timeout=2):
+                    refreshed = False
+                    ose = None
                     try:
                         from backend.options_upgrade_engine import run_rth_top_live_refresh
                         import options_screener_engine as ose
                         run_rth_top_live_refresh(top_n=250)
-                        ose.get_options_screener_summary(force_refresh=True)
+                        refreshed = True
                     finally:
                         _options_rth_lock.release()
+                    if refreshed and ose is not None:
+                        ose.get_options_screener_summary(force_refresh=True)
                 time.sleep(240)
             else:
                 time.sleep(300)

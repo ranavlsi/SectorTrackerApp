@@ -43,7 +43,7 @@ OPTIONS_DB_PATH = os.path.join(BASE_DIR, "data", "options_intelligence.db")
 MCAP_CACHE_PATH = os.path.join(BASE_DIR, "data", "market_cap_cache.json")
 OUTPUT_FILE = os.path.join(PUBLIC_DIR, "squeeze_results.json")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MIN_PRICE = 10.0
 MIN_AVG_VOL_20 = 1_000_000
 MIN_DOLLAR_VOL_20 = 25_000_000
@@ -1429,6 +1429,7 @@ def run_apex_squeeze_engine(write_output: bool = True) -> dict:
     ticker_sql_list = ",".join(repr(t) for t in tickers_in)
 
     con = duckdb.connect()
+    con.execute("PRAGMA threads=2")
     df_all = con.execute(
         f"SELECT Ticker, strftime(Date, '%Y-%m-%d') AS DateStr, Date, Open, High, Low, Close, Volume "
         f"FROM '{LAKEHOUSE_PATH}' "

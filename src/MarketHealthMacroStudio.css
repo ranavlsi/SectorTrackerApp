@@ -795,6 +795,162 @@
   text-transform: uppercase;
 }
 
+.mhm-analog-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  font-size: 10px;
+}
+
+.mhm-analog-cons {
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 9.5px;
+}
+.mhm-analog-cons.bull { background: rgba(0, 230, 118, 0.14); color: #00E676; border: 1px solid rgba(0, 230, 118, 0.4); }
+.mhm-analog-cons.warn { background: rgba(251, 191, 36, 0.14); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.4); }
+.mhm-analog-cons.bear { background: rgba(255, 51, 102, 0.14); color: #ff3366; border: 1px solid rgba(255, 51, 102, 0.4); }
+
+.mhm-analog-stat {
+  color: #94a3b8;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.mhm-analog-row {
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+.mhm-analog-row:hover td {
+  background: rgba(56, 189, 248, 0.08);
+}
+.mhm-analog-row.expanded td {
+  background: rgba(56, 189, 248, 0.11);
+  border-bottom-color: rgba(56, 189, 248, 0.25);
+}
+
+.mhm-analog-plot-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mhm-analog-plot-btn:hover {
+  background: rgba(56, 189, 248, 0.26);
+  color: #ffffff;
+}
+
+.mhm-analog-detail-tr td {
+  padding: 0;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+  white-space: normal;
+}
+
+.mhm-analog-detail {
+  background: rgba(2, 6, 23, 0.72);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mhm-analog-detail-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mhm-analog-outcome {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.mhm-analog-outcome.bull { background: rgba(0, 230, 118, 0.14); color: #00E676; border: 1px solid rgba(0, 230, 118, 0.38); }
+.mhm-analog-outcome.warn { background: rgba(251, 191, 36, 0.14); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.38); }
+.mhm-analog-outcome.bear { background: rgba(255, 51, 102, 0.14); color: #ff3366; border: 1px solid rgba(255, 51, 102, 0.38); }
+
+.mhm-analog-narr {
+  color: #cbd5e1;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.mhm-analog-why-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mhm-analog-sub-lbl {
+  font-size: 9px;
+  font-weight: 800;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.mhm-analog-why-chip {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.2px;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(0, 240, 255, 0.25);
+  border-radius: 5px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.mhm-analog-fp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px 10px;
+}
+
+@media (max-width: 900px) {
+  .mhm-analog-fp-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.mhm-analog-fp-grid > div {
+  display: flex;
+  flex-direction: column;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 5px;
+  padding: 3px 6px;
+}
+
+.mhm-analog-fp-grid span {
+  font-size: 8.5px;
+  color: #64748b;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.mhm-analog-fp-grid strong {
+  font-size: 9.8px;
+  color: #e2e8f0;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 700;
+}
+
 /* ========================================================================= */
 /* SIGNAL INTELLIGENCE DECK (Breadth / Vol-Cred / Macro Lab)                 */
 /* ========================================================================= */

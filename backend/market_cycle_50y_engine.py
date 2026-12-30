@@ -255,6 +255,7 @@ def generate_market_cycle_50y_json(force_refresh: bool = False) -> Dict[str, Any
     df['fwd_min_63d'] = (df['spx'].rolling(63).min().shift(-63) / df['spx'] - 1.0) * 100.0
     df['fwd_min_126d'] = (df['spx'].rolling(126).min().shift(-126) / df['spx'] - 1.0) * 100.0
     df['fwd_min_252d'] = (df['spx'].rolling(252).min().shift(-252) / df['spx'] - 1.0) * 100.0
+    df['fwd_max_252d'] = (df['spx'].rolling(252).max().shift(-252) / df['spx'] - 1.0) * 100.0
 
     # Exact trailing 50-year window
     end_dt = df.index.max()
@@ -472,8 +473,17 @@ def generate_market_cycle_50y_json(force_refresh: bool = False) -> Dict[str, Any
             'event': _label_episode(dt_s, False),
         })
 
-    # Nearest 50-Year Historical Analogs via standardized Euclidean distance (at least 180d ago, spaced >= 120d)
+    # Nearest 50-Year Historical Analogs via standardized Euclidean distance (at least 180d ago, spaced >= 170d)
     feat_cols = ['dd252', 'ext200', 'vol_50y', 'vol_z', 'rsi14', 'w_rsi14', 'yc']
+    feat_meta = {
+        'dd252': ('52W DD', lambda v: f"{float(v):+.1f}%"),
+        'ext200': ('vs 200D', lambda v: f"{float(v):+.1f}%"),
+        'vol_50y': ('Vol', lambda v: f"{float(v):.1f}"),
+        'vol_z': ('Vol Z', lambda v: f"{float(v):+.2f}σ"),
+        'rsi14': ('D-RSI', lambda v: f"{float(v):.1f}"),
+        'w_rsi14': ('W-RSI', lambda v: f"{float(v):.1f}"),
+        'yc': ('10Y-3M', lambda v: f"{float(v):+.2f}%"),
+    }
     feat_df = df50[feat_cols].iloc[:-180].dropna()
     nearest_analogs = []
     if len(feat_df) > 250 and pd.notna(curr_row[feat_cols]).all():
@@ -483,6 +493,7 @@ def generate_market_cycle_50y_json(force_refresh: bool = False) -> Dict[str, Any
         z_now = (curr_row[feat_cols].astype(float) - means) / stds
         dists = np.sqrt(((z_mat - z_now) ** 2).sum(axis=1)).sort_values()
         picked_dates = []
+        n_rows_50 = len(df50)
         for dt_a, dist_v in dists.items():
             if any(abs((dt_a - pd.Timestamp(p)).days) < 170 for p in picked_dates):
                 continue
@@ -490,22 +501,147 @@ def generate_market_cycle_50y_json(force_refresh: bool = False) -> Dict[str, Any
             r_a = df50.loc[dt_a]
             dt_str = dt_a.strftime('%Y-%m-%d')
             sim_pct = round(max(5.0, min(99.5, 100.0 * math.exp(-0.18 * float(dist_v)))), 1)
+
+            # Monthly 12M forward return path (13 points: M0..M12)
+            pos_raw = df50.index.get_loc(dt_a)
+            pos_i = int(pos_raw.start if isinstance(pos_raw, slice) else (pos_raw[0] if hasattr(pos_raw, '__len__') else pos_raw))
+            spx_a = float(r_a['spx']) if pd.notna(r_a['spx']) and float(r_a['spx']) > 0 else 1.0
+            fwd_path_12m = []
+            for m_idx in range(13):
+                idx_m = pos_i + m_idx * 21
+                if idx_m < n_rows_50 and pd.notna(df50['spx'].iloc[idx_m]):
+                    fwd_path_12m.append(round((float(df50['spx'].iloc[idx_m]) / spx_a - 1.0) * 100.0, 1))
+                else:
+                    break
+
+            # Top 3 closest feature matches (smallest standardized z-distance)
+            z_diffs = (z_mat.loc[dt_a, feat_cols] - z_now).abs().sort_values()
+            why_similar = []
+            for col_k in z_diffs.index[:3]:
+                lbl, fmt_fn = feat_meta[col_k]
+                why_similar.append({
+                    'key': col_k,
+                    'label': lbl,
+                    'analog_val': fmt_fn(r_a[col_k]),
+                    'today_val': fmt_fn(curr_row[col_k]),
+                    'z_gap': round(float(z_diffs[col_k]), 2),
+                })
+
+            f1m = _safe_float(r_a['fwd_1m'], 1)
+            f3m = _safe_float(r_a['fwd_3m'], 1)
+            f6m = _safe_float(r_a['fwd_6m'], 1)
+            f12m = _safe_float(r_a['fwd_12m'], 1)
+            dd3m = _safe_float(r_a['fwd_min_63d'], 1)
+            dd6m = _safe_float(r_a['fwd_min_126d'], 1)
+            dd12m = _safe_float(r_a['fwd_min_252d'], 1)
+            mfe12m = _safe_float(r_a['fwd_max_252d'], 1)
+
+            if f12m is not None and f12m >= 12.0:
+                outcome_label, outcome_tone = '🟢 Strong Rally', 'bull'
+            elif f12m is not None and f12m >= 0.0:
+                outcome_label, outcome_tone = '🟡 Modest Gain / Chop', 'warn'
+            else:
+                outcome_label, outcome_tone = '🔴 Drawdown / Bear', 'bear'
+
+            parts = []
+            if f1m is not None and f3m is not None:
+                parts.append(f"1M {f1m:+.1f}% → 3M {f3m:+.1f}%")
+            if f6m is not None:
+                parts.append(f"6M {f6m:+.1f}%")
+            if f12m is not None:
+                parts.append(f"12M {f12m:+.1f}%")
+            risk_parts = []
+            if dd3m is not None:
+                risk_parts.append(f"3M MaxDD {dd3m:+.1f}%")
+            if dd12m is not None:
+                risk_parts.append(f"12M MaxDD {dd12m:+.1f}%")
+            if mfe12m is not None:
+                risk_parts.append(f"12M peak {mfe12m:+.1f}%")
+            what_happened_next = (
+                f"After {dt_str}, S&P 500 tracked {', '.join(parts)}"
+                + (f" ({', '.join(risk_parts)})." if risk_parts else ".")
+            )
+
             nearest_analogs.append({
                 'date': dt_str,
                 'event': _label_episode(dt_str, b_now >= t_now),
                 'similarity_pct': sim_pct,
                 'spx': _safe_float(r_a['spx'], 1),
                 'dd252': _safe_float(r_a['dd252'], 1),
+                'ext200': _safe_float(r_a['ext200'], 1),
                 'vol_50y': _safe_float(r_a['vol_50y'], 1),
+                'vol_z': _safe_float(r_a['vol_z'], 2),
                 'rsi14': _safe_float(r_a['rsi14'], 1),
-                'fwd_1m': _safe_float(r_a['fwd_1m'], 1),
-                'fwd_3m': _safe_float(r_a['fwd_3m'], 1),
-                'fwd_6m': _safe_float(r_a['fwd_6m'], 1),
-                'fwd_12m': _safe_float(r_a['fwd_12m'], 1),
-                'max_dd_63d': _safe_float(r_a['fwd_min_63d'], 1),
+                'w_rsi14': _safe_float(r_a['w_rsi14'], 1),
+                'yc': _safe_float(r_a['yc'], 2),
+                'tnx': _safe_float(r_a['tnx'], 2),
+                'ret_252d': _safe_float(r_a['ret_252d'], 1),
+                'bottom_score': _safe_float(r_a['bottom_score'], 1),
+                'top_score': _safe_float(r_a['top_score'], 1),
+                'fwd_1m': f1m,
+                'fwd_3m': f3m,
+                'fwd_6m': f6m,
+                'fwd_12m': f12m,
+                'max_dd_63d': dd3m,
+                'max_dd_126d': dd6m,
+                'max_dd_252d': dd12m,
+                'max_gain_252d': mfe12m,
+                'outcome_label': outcome_label,
+                'outcome_tone': outcome_tone,
+                'why_similar': why_similar,
+                'what_happened_next': what_happened_next,
+                'fwd_path_12m': fwd_path_12m,
             })
             if len(nearest_analogs) >= 5:
                 break
+
+    # Consensus summary across the Top 5 analogs
+    def _med(vals):
+        v = [float(x) for x in vals if x is not None and math.isfinite(float(x))]
+        return round(float(np.median(v)), 1) if v else None
+
+    def _avg(vals):
+        v = [float(x) for x in vals if x is not None and math.isfinite(float(x))]
+        return round(float(np.mean(v)), 1) if v else None
+
+    def _wr(vals):
+        v = [float(x) for x in vals if x is not None and math.isfinite(float(x))]
+        return (round(100.0 * sum(1 for x in v if x > 0) / len(v), 0), sum(1 for x in v if x > 0), len(v)) if v else (None, 0, 0)
+
+    wr3, _, _ = _wr([a['fwd_3m'] for a in nearest_analogs])
+    wr6, _, _ = _wr([a['fwd_6m'] for a in nearest_analogs])
+    wr12, wins12, n12 = _wr([a['fwd_12m'] for a in nearest_analogs])
+    med12 = _med([a['fwd_12m'] for a in nearest_analogs])
+    valid_12 = [a for a in nearest_analogs if a.get('fwd_12m') is not None]
+    best_a = max(valid_12, key=lambda a: a['fwd_12m']) if valid_12 else None
+    worst_a = min(valid_12, key=lambda a: a['fwd_12m']) if valid_12 else None
+    if wr12 is not None and wr12 >= 75 and (med12 or 0) >= 5:
+        c_tone = 'bull'
+        c_badge = f"🟢 {wins12}/{n12} Higher in 12M · Med {med12:+.1f}%"
+    elif wr12 is not None and wr12 >= 50:
+        c_tone = 'warn'
+        c_badge = f"🟡 {wins12}/{n12} Higher in 12M · Med {med12:+.1f}%"
+    else:
+        c_tone = 'bear'
+        c_badge = f"🔴 {wins12}/{n12} Higher in 12M · Med {(med12 or 0):+.1f}%"
+    nearest_analogs_summary = {
+        'count': len(nearest_analogs),
+        'wins_12m': wins12,
+        'win_rate_3m_pct': wr3,
+        'win_rate_6m_pct': wr6,
+        'win_rate_12m_pct': wr12,
+        'med_1m': _med([a['fwd_1m'] for a in nearest_analogs]),
+        'med_3m': _med([a['fwd_3m'] for a in nearest_analogs]),
+        'med_6m': _med([a['fwd_6m'] for a in nearest_analogs]),
+        'med_12m': med12,
+        'avg_dd_3m': _avg([a['max_dd_63d'] for a in nearest_analogs]),
+        'avg_dd_12m': _avg([a['max_dd_252d'] for a in nearest_analogs]),
+        'avg_mfe_12m': _avg([a['max_gain_252d'] for a in nearest_analogs]),
+        'best_12m': {'date': best_a['date'], 'event': best_a['event'], 'fwd_12m': best_a['fwd_12m']} if best_a else None,
+        'worst_12m': {'date': worst_a['date'], 'event': worst_a['event'], 'fwd_12m': worst_a['fwd_12m']} if worst_a else None,
+        'consensus_badge': c_badge,
+        'consensus_tone': c_tone,
+    }
 
     # Weekly 50Y Series (Fridays + latest exact trading day so current point is never clipped)
     wk_df = df50[df50.index.weekday == 4].copy()
@@ -575,6 +711,7 @@ def generate_market_cycle_50y_json(force_refresh: bool = False) -> Dict[str, Any
         },
         'empirical_stats': empirical_stats,
         'nearest_analogs': nearest_analogs,
+        'nearest_analogs_summary': nearest_analogs_summary,
         'bottom_signals': bottom_signals,
         'top_signals': top_signals,
         'series_50y_weekly': series_50y_weekly,
