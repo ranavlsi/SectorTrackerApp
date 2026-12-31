@@ -624,23 +624,114 @@ def generate_market_cycle_50y_json(force_refresh: bool = False) -> Dict[str, Any
     else:
         c_tone = 'bear'
         c_badge = f"🔴 {wins12}/{n12} Higher in 12M · Med {(med12 or 0):+.1f}%"
+    # Today vs Top-5 Analog 7-Factor Alignment & Implied SPX Roadmap
+    today_vs_analogs = []
+    strongest_matches = []
+    biggest_divergence = None
+    avg_similarity_pct = _avg([a['similarity_pct'] for a in nearest_analogs])
+    if nearest_analogs and len(feat_df) > 250 and pd.notna(curr_row[feat_cols]).all():
+        for col_k in feat_cols:
+            lbl, fmt_fn = feat_meta[col_k]
+            an_vals = [float(df50.loc[dt_p, col_k]) for dt_p in picked_dates if pd.notna(df50.loc[dt_p, col_k])]
+            z_gaps = [abs(float(z_mat.loc[dt_p, col_k] - z_now[col_k])) for dt_p in picked_dates]
+            mean_an = float(np.mean(an_vals)) if an_vals else float(curr_row[col_k])
+            avg_z_gap = round(float(np.mean(z_gaps)), 2) if z_gaps else 0.0
+            if avg_z_gap <= 0.35:
+                mq = 'TIGHT'
+            elif avg_z_gap <= 0.70:
+                mq = 'CLOSE'
+            else:
+                mq = 'DIVERGENT'
+            today_vs_analogs.append({
+                'key': col_k,
+                'label': lbl,
+                'today_val': fmt_fn(curr_row[col_k]),
+                'analog_avg': fmt_fn(mean_an),
+                'avg_z_gap': avg_z_gap,
+                'match_quality': mq,
+            })
+        by_gap = sorted(today_vs_analogs, key=lambda x: x['avg_z_gap'])
+        strongest_matches = by_gap[:3]
+        biggest_divergence = by_gap[-1] if by_gap else None
+
+    med_1m = _med([a['fwd_1m'] for a in nearest_analogs])
+    med_3m = _med([a['fwd_3m'] for a in nearest_analogs])
+    med_6m = _med([a['fwd_6m'] for a in nearest_analogs])
+    avg_dd_3m = _avg([a['max_dd_63d'] for a in nearest_analogs])
+    avg_dd_12m = _avg([a['max_dd_252d'] for a in nearest_analogs])
+    avg_mfe_12m = _avg([a['max_gain_252d'] for a in nearest_analogs])
+
+    spx_today = round(float(curr_row['spx']), 1)
+    dd12_vals = [float(a['max_dd_252d']) for a in nearest_analogs if a.get('max_dd_252d') is not None]
+    worst_dd_12m_pct = round(min(dd12_vals), 1) if dd12_vals else None
+    implied_spx = {
+        'spx_today': spx_today,
+        'spx_3m_med': round(spx_today * (1.0 + (med_3m or 0.0) / 100.0), 0),
+        'spx_6m_med': round(spx_today * (1.0 + (med_6m or 0.0) / 100.0), 0),
+        'spx_12m_med': round(spx_today * (1.0 + (med12 or 0.0) / 100.0), 0),
+        'spx_3m_dd_floor': round(spx_today * (1.0 + min(0.0, avg_dd_3m or 0.0) / 100.0), 0),
+        'spx_12m_dd_floor': round(spx_today * (1.0 + min(0.0, avg_dd_12m or 0.0) / 100.0), 0),
+        'worst_dd_12m_pct': worst_dd_12m_pct,
+        'spx_worst_dd_floor': round(spx_today * (1.0 + min(0.0, worst_dd_12m_pct or 0.0) / 100.0), 0),
+    }
+
+    match_names = ", ".join(m['label'] for m in strongest_matches) if strongest_matches else "7 macro factors"
+    div_str = (
+        f" Biggest gap vs history: {biggest_divergence['label']} (Today {biggest_divergence['today_val']} vs Analog avg {biggest_divergence['analog_avg']}, {biggest_divergence['avg_z_gap']:.2f}σ)."
+        if biggest_divergence else ""
+    )
+    today_correlation_summary = (
+        f"Today's tape ({spx_today:,.0f}) averages {avg_similarity_pct:.1f}% similarity to these 5 regimes, anchored tightly by {match_names}.{div_str}"
+        if avg_similarity_pct is not None else "Insufficient historical analog overlap for today's readings."
+    )
+
+    worst_evt_note = (
+        f" (weakest analog: {worst_a['date']} {worst_a['fwd_12m']:+.1f}% 12M"
+        + (f", max DD {worst_a['max_dd_252d']:+.1f}%" if worst_a.get('max_dd_252d') is not None else "")
+        + ")"
+        if worst_a else ""
+    )
+    if c_tone == 'bull':
+        today_action_playbook = (
+            f"Constructive 3–12M bias ({wins12}/{n12} higher, med {med12:+.1f}% → SPX {implied_spx['spx_12m_med']:,.0f}); "
+            f"use pullbacks toward {avg_dd_3m:+.1f}% ({implied_spx['spx_3m_dd_floor']:,.0f}) to add RS leaders, while sizing for up to {worst_dd_12m_pct:+.1f}% ({implied_spx['spx_worst_dd_floor']:,.0f}) air pockets{worst_evt_note}. "
+            f"Invalidate if SPX loses 200-SMA with VIX surging."
+        )
+    elif c_tone == 'warn':
+        today_action_playbook = (
+            f"Selective / balanced posture ({wins12}/{n12} higher, med {(med12 or 0):+.1f}% → SPX {implied_spx['spx_12m_med']:,.0f}); "
+            f"demand tight setups and respect {(avg_dd_12m or 0):+.1f}% avg drawdown risk{worst_evt_note}. Tighten stops on a 200-SMA breakdown."
+        )
+    else:
+        today_action_playbook = (
+            f"Defensive posture ({wins12}/{n12} higher, med {(med12 or 0):+.1f}% → SPX {implied_spx['spx_12m_med']:,.0f}); "
+            f"reduce high-beta exposure and prioritize hedging until breadth/volatility stabilize above the 200-SMA{worst_evt_note}."
+        )
+
     nearest_analogs_summary = {
         'count': len(nearest_analogs),
         'wins_12m': wins12,
         'win_rate_3m_pct': wr3,
         'win_rate_6m_pct': wr6,
         'win_rate_12m_pct': wr12,
-        'med_1m': _med([a['fwd_1m'] for a in nearest_analogs]),
-        'med_3m': _med([a['fwd_3m'] for a in nearest_analogs]),
-        'med_6m': _med([a['fwd_6m'] for a in nearest_analogs]),
+        'med_1m': med_1m,
+        'med_3m': med_3m,
+        'med_6m': med_6m,
         'med_12m': med12,
-        'avg_dd_3m': _avg([a['max_dd_63d'] for a in nearest_analogs]),
-        'avg_dd_12m': _avg([a['max_dd_252d'] for a in nearest_analogs]),
-        'avg_mfe_12m': _avg([a['max_gain_252d'] for a in nearest_analogs]),
+        'avg_dd_3m': avg_dd_3m,
+        'avg_dd_12m': avg_dd_12m,
+        'avg_mfe_12m': avg_mfe_12m,
         'best_12m': {'date': best_a['date'], 'event': best_a['event'], 'fwd_12m': best_a['fwd_12m']} if best_a else None,
         'worst_12m': {'date': worst_a['date'], 'event': worst_a['event'], 'fwd_12m': worst_a['fwd_12m']} if worst_a else None,
         'consensus_badge': c_badge,
         'consensus_tone': c_tone,
+        'avg_similarity_pct': avg_similarity_pct,
+        'today_vs_analogs': today_vs_analogs,
+        'strongest_matches': strongest_matches,
+        'biggest_divergence': biggest_divergence,
+        'implied_spx': implied_spx,
+        'today_correlation_summary': today_correlation_summary,
+        'today_action_playbook': today_action_playbook,
     }
 
     # Weekly 50Y Series (Fridays + latest exact trading day so current point is never clipped)

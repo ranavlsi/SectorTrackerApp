@@ -9,6 +9,103 @@ import {
 import TerminalInfoGuide, { ICT_GUIDE_TABS } from './TerminalInfoGuide';
 import './ICTScreener.css';
 
+/* ── Formatting & Micro-Components ── */
+const fmtPx = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(2) : '—';
+};
+
+const fmtSignedPct = (v, digits = 2) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return `${n >= 0 ? '+' : ''}${n.toFixed(digits)}%`;
+};
+
+const fmtCountdown = (mins) => {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  if (m >= 1440) {
+    const d = Math.floor(m / 1440);
+    const h = Math.floor((m % 1440) / 60);
+    return `${d}d ${h}h`;
+  }
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return `${h}h ${rm}m`;
+  }
+  return `${m}m`;
+};
+
+function DealingRangeBar({ pct = 50, direction = 'LONG', compact = false }) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 50));
+  const isLong = direction !== 'SHORT';
+  // Highlight favorable OTE pocket (Long: 21.4%–38.2% of range; Short: 61.8%–78.6%)
+  const oteLeft = isLong ? 21.4 : 61.8;
+  const oteWidth = 16.8;
+  return (
+    <div className={`ict-dr-wrap ${compact ? 'compact' : ''}`} title={`Dealing Range Position: ${clamped.toFixed(1)}% (0%=Low, 50%=EQ, 100%=High)`}>
+      {!compact && (
+        <div className="ict-dr-labels">
+          <span style={{ color: '#34d399' }}>DISC 0%</span>
+          <span style={{ color: '#fbbf24' }}>EQ 50%</span>
+          <span style={{ color: '#fb7185' }}>PREM 100%</span>
+        </div>
+      )}
+      <div className="ict-dr-track">
+        <div
+          className="ict-dr-ote"
+          style={{ left: `${oteLeft}%`, width: `${oteWidth}%` }}
+          title={isLong ? 'Bull OTE Pocket (62–79% retrace)' : 'Bear OTE Pocket (62–79% retrace)'}
+        />
+        <div className="ict-dr-eq" />
+        <div
+          className="ict-dr-dot"
+          style={{ left: `${clamped}%`, borderColor: isLong ? '#34d399' : '#fb7185' }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function KillzoneTimelineBar({ killzone }) {
+  if (!killzone || !Array.isArray(killzone.timeline) || !killzone.timeline.length) return null;
+  const isLiveHighlight = Boolean(killzone.is_macro_window || killzone.is_silver_bullet_window);
+  return (
+    <div className="ict-kz-bar" data-testid="ict-killzone-timeline">
+      <div className="ict-kz-segments">
+        {killzone.timeline.map((seg) => (
+          <div
+            key={seg.id}
+            className={`ict-kz-seg ${seg.active ? 'active' : ''} ${seg.id.includes('_SB') ? 'is-sb' : ''}`}
+            title={`${seg.short} (${seg.range} ET)`}
+          >
+            <span className="ict-kz-seg-name">{seg.short}</span>
+            <span className="ict-kz-seg-range">{seg.range}</span>
+          </div>
+        ))}
+      </div>
+      <div className="ict-kz-status">
+        {killzone.is_macro_window && killzone.active_macro_label && (
+          <span className="ict-kz-macro-badge pulse">
+            ⚡ {killzone.active_macro_label}
+          </span>
+        )}
+        {!killzone.is_macro_window && isLiveHighlight && killzone.silver_bullet_label && (
+          <span className="ict-kz-macro-badge pulse">
+            🎯 {killzone.silver_bullet_label}
+          </span>
+        )}
+        <span className="ict-kz-next">
+          {killzone.et_hhmm ? <strong style={{ color: '#e2e8f0' }}>{killzone.et_hhmm}</strong> : null}
+          {killzone.next_window_label ? (
+            <> · Next: <strong style={{ color: '#7dd3fc' }}>{killzone.next_window_label}</strong> in {fmtCountdown(killzone.minutes_to_next)}</>
+          ) : null}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /* ── Compact Mini ICT Sparkline SVG (Closes + Active FVG/OB + 50% EQ + DOL Target) ── */
 function IctMiniSparkline({ spark, direction = 'LONG', width = 320, height = 58 }) {
   if (!spark || !Array.isArray(spark.closes) || spark.closes.length < 5) {
@@ -129,17 +226,18 @@ function IctInteractiveChart({
   );
 
   const W = 1000;
-  const H = isFullChart ? 580 : 495;
+  const H = isFullChart ? 580 : 455;
   const leftPad = 14;
-  const rightAxisW = 176;
-  const topPad = 26;
-  const botPad = 28;
+  const rightAxisW = 182;
+  const topPad = 24;
+  const botPad = 26;
   const chartW = W - leftPad - rightAxisW;
   const chartRight = W - rightAxisW;
   const plotH = H - topPad - botPad;
 
   const tp = data?.trade_plan;
   const dr = data?.dealing_range;
+  const openingGaps = data?.opening_gaps || {};
 
   const scaleState = useMemo(() => {
     if (!visCandles.length) {
@@ -300,7 +398,7 @@ function IctInteractiveChart({
   const handleResetView = useCallback(() => {
     setPanOffsetBars(DEFAULT_PAN);
     setManualY(null);
-    if (onZoomBarsChange) onZoomBarsChange(90);
+    if (onZoomBarsChange) onZoomBarsChange(65);
   }, [onZoomBarsChange]);
 
   // Direct SVG canvas mouse click-and-hold drag panning (all 4 directions)
@@ -522,19 +620,22 @@ function IctInteractiveChart({
         .slice(-(showAll ? 6 : 3))
     : [];
 
-  // Unified Right-Margin Pill Rail Solver (Strict zero-overlap >= 17px center-to-center, expanded ±102px offsets)
+  // Unified Right-Margin Monotonic Price Pill Rail Solver
+  // Phase 1: Select top candidates by priority (cap to fit cleanly)
+  // Phase 2: Sort strictly by rawY ascending (highest price at top -> lowest at bottom)
+  // Phase 3: Top-down push + bottom-up clamp guarantees ZERO overlap & 100% monotonic price ordering
   const railCandidates = [];
   const pillH = 15;
   const pillMinGap = 17;
-  const railTop = topPad + 11;
-  const railBot = H - botPad - 12;
+  const railTop = topPad + 10;
+  const railBot = H - botPad - 11;
 
   if (lastSpot >= pMin && lastSpot <= pMax) {
     railCandidates.push({
       id: 'spot',
       rawY: yOf(lastSpot),
       priority: 100,
-      text: `SPOT $${lastSpot.toFixed(2)}`,
+      text: `SPOT $${fmtPx(lastSpot)}`,
       color: (lastBar?.close ?? spot) >= (lastBar?.open ?? spot) ? '#34d399' : '#fb7185',
       drawGuide: false,
     });
@@ -545,8 +646,8 @@ function IctInteractiveChart({
       railCandidates.push({
         id: 't1',
         rawY: yOf(tp.target_1),
-        priority: 92,
-        text: `T1 $${Number(tp.target_1).toFixed(2)}`,
+        priority: 95,
+        text: `T1 $${fmtPx(tp.target_1)}`,
         color: '#34d399',
         drawGuide: true,
       });
@@ -555,12 +656,30 @@ function IctInteractiveChart({
       railCandidates.push({
         id: 'stop',
         rawY: yOf(tp.invalidation_stop),
-        priority: 92,
-        text: `STOP $${Number(tp.invalidation_stop).toFixed(2)}`,
+        priority: 95,
+        text: `STOP $${fmtPx(tp.invalidation_stop)}`,
         color: '#fb7185',
         drawGuide: true,
       });
     }
+  }
+
+  if (toggles.gaps !== false) {
+    ['nwog', 'ndog'].forEach((gk) => {
+      const g = openingGaps[gk];
+      if (!g || g.status === 'FILLED') return;
+      const mid = Number(g.ce_50);
+      if (Number.isFinite(mid) && mid >= pMin && mid <= pMax) {
+        railCandidates.push({
+          id: `gap-${gk}`,
+          rawY: yOf(mid),
+          priority: gk === 'nwog' ? 90 : 87,
+          text: `${gk.toUpperCase()} $${fmtPx(mid)}`,
+          color: gk === 'nwog' ? '#c4b5fd' : '#7dd3fc',
+          drawGuide: true,
+        });
+      }
+    });
   }
 
   unicorns.forEach((u, idx) => {
@@ -571,7 +690,7 @@ function IctInteractiveChart({
       id: `uni-${idx}`,
       rawY: yOf(uPx),
       priority: 86 - idx,
-      text: `${isBull ? 'UNI+' : 'UNI-'} $${uPx.toFixed(1)}`,
+      text: `${isBull ? 'UNI+' : 'UNI-'} $${fmtPx(uPx)}`,
       color: isBull ? '#c084fc' : '#f0abfc',
       drawGuide: true,
     });
@@ -584,7 +703,7 @@ function IctInteractiveChart({
       id: `ifvg-${idx}`,
       rawY: yOf(mid),
       priority: 84 - idx,
-      text: `${isBull ? 'IFVG+' : 'IFVG-'} $${mid.toFixed(1)}`,
+      text: `${isBull ? 'IFVG+' : 'IFVG-'} $${fmtPx(mid)}`,
       color: isBull ? '#2dd4bf' : '#fb923c',
       drawGuide: true,
     });
@@ -595,7 +714,7 @@ function IctInteractiveChart({
       id: 'eq50',
       rawY: yOf(dr.equilibrium_50),
       priority: 82,
-      text: `EQ 50% $${Number(dr.equilibrium_50).toFixed(2)}`,
+      text: `EQ 50% $${fmtPx(dr.equilibrium_50)}`,
       color: '#fbbf24',
       drawGuide: true,
     });
@@ -608,8 +727,8 @@ function IctInteractiveChart({
     railCandidates.push({
       id: `fvg-${idx}`,
       rawY: yOf(mid),
-      priority: 78 - idx,
-      text: `${tag} $${mid.toFixed(1)}`,
+      priority: 76 - idx,
+      text: `${tag} $${fmtPx(mid)}`,
       color: isBull ? '#34d399' : '#fb7185',
       drawGuide: true,
     });
@@ -624,8 +743,8 @@ function IctInteractiveChart({
     railCandidates.push({
       id: `ob-${idx}`,
       rawY: yOf(mid),
-      priority: 72 - idx,
-      text: `${tag} $${mid.toFixed(1)}`,
+      priority: 70 - idx,
+      text: `${tag} $${fmtPx(mid)}`,
       color: col,
       drawGuide: true,
     });
@@ -641,7 +760,7 @@ function IctInteractiveChart({
       id: `lp-${idx}`,
       rawY: yOf(lp.price),
       priority: 62 - idx,
-      text: `${shortLbl} $${Number(lp.price).toFixed(1)}`,
+      text: `${shortLbl} $${fmtPx(lp.price)}`,
       color: lp.side === 'BSL' ? '#38bdf8' : '#f472b6',
       drawGuide: true,
     });
@@ -652,26 +771,41 @@ function IctInteractiveChart({
       id: 'ote',
       rawY: yOf(dr.bull_ote_mid),
       priority: 50,
-      text: `OTE 70.5% $${Number(dr.bull_ote_mid).toFixed(1)}`,
+      text: `OTE $${fmtPx(dr.bull_ote_mid)}`,
       color: '#fde68a',
       drawGuide: true,
     });
   }
 
-  railCandidates.sort((a, b) => b.priority - a.priority);
-  const placedRail = [];
-  const railOffsets = [0, -17, 17, -34, 34, -51, 51, -68, 68, -85, 85, -102, 102];
-  railCandidates.forEach((cand) => {
-    const clampedRaw = Math.max(railTop, Math.min(railBot, cand.rawY));
-    for (const off of railOffsets) {
-      const tryY = Math.max(railTop, Math.min(railBot, clampedRaw + off));
-      if (Math.abs(tryY - cand.rawY) > 105) continue;
-      if (placedRail.every((p) => Math.abs(tryY - p.placedY) >= pillMinGap)) {
-        placedRail.push({ ...cand, placedY: tryY });
-        break;
+  const maxRailPills = Math.max(4, Math.floor((railBot - railTop) / pillMinGap) + 1);
+  const selectedRail = [...railCandidates]
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, Math.min(maxRailPills, 18))
+    .sort((a, b) => a.rawY - b.rawY);
+
+  const placedRail = selectedRail.map((cand) => ({
+    ...cand,
+    placedY: Math.max(railTop, Math.min(railBot, cand.rawY)),
+  }));
+  // Top-down relaxation pass
+  for (let i = 1; i < placedRail.length; i += 1) {
+    if (placedRail[i].placedY < placedRail[i - 1].placedY + pillMinGap) {
+      placedRail[i].placedY = placedRail[i - 1].placedY + pillMinGap;
+    }
+  }
+  // Bottom-up clamp pass
+  if (placedRail.length && placedRail[placedRail.length - 1].placedY > railBot) {
+    placedRail[placedRail.length - 1].placedY = railBot;
+    for (let i = placedRail.length - 2; i >= 0; i -= 1) {
+      if (placedRail[i].placedY > placedRail[i + 1].placedY - pillMinGap) {
+        placedRail[i].placedY = placedRail[i + 1].placedY - pillMinGap;
       }
     }
-  });
+  }
+  // Final top bound safety clamp
+  for (let i = 0; i < placedRail.length; i += 1) {
+    placedRail[i].placedY = Math.max(railTop, Math.min(railBot, placedRail[i].placedY));
+  }
 
   // 2D Bounding-Box Collision Solver for Inline Badges (Off-scale Banners + Sweeps + BOS/MSS)
   const placedInlineBoxes = [];
@@ -815,7 +949,7 @@ function IctInteractiveChart({
     }
   };
 
-  const isIntraday = ['15m', '1H', '4H'].includes(data?.timeframe);
+  const isIntraday = ['5m', '15m', '1H', '4H'].includes(data?.timeframe);
   const hThumbLeftPct = totalN > 0 ? Math.max(0, Math.min(92, (sliceStart / totalN) * 100)) : 0;
   const hThumbRightPct = totalN > 0 ? Math.max(hThumbLeftPct + 8, Math.min(100, (sliceEnd / totalN) * 100)) : 100;
   const hThumbWidthPct = Math.max(8, hThumbRightPct - hThumbLeftPct);
@@ -921,6 +1055,37 @@ function IctInteractiveChart({
 
             {/* Clipped Plot Area (Zones, Candles, Structures, Sweeps) */}
             <g clipPath="url(#ict-plot-clip)">
+              {/* NWOG / NDOG Opening Gaps */}
+              {toggles.gaps !== false && ['nwog', 'ndog'].map((gk) => {
+                const g = openingGaps[gk];
+                if (!g || g.status === 'FILLED' || g.high < pMin || g.low > pMax) return null;
+                const y1 = Math.max(topPad, yOf(Math.min(pMax, g.high)));
+                const y2 = Math.min(H - botPad, yOf(Math.max(pMin, g.low)));
+                const gH = Math.max(3, y2 - y1);
+                const col = gk === 'nwog' ? '#a78bfa' : '#38bdf8';
+                const fill = gk === 'nwog' ? 'rgba(167, 139, 250, 0.10)' : 'rgba(56, 189, 248, 0.08)';
+                const gx = Math.max(leftPad, chartRight - chartW * (gk === 'nwog' ? 0.55 : 0.28));
+                const tag = tryPlaceZoneTag(gx, y1, y1 + gH, chartRight, gk === 'nwog' ? 'NWOG' : 'NDOG', col);
+                return (
+                  <g key={`gap-${gk}`}>
+                    <rect x={gx} y={y1} width={chartRight - gx} height={gH} fill={fill} stroke={col} strokeWidth="0.85" strokeDasharray="5 3">
+                      <title>{`${g.label} $${fmtPx(g.low)}–$${fmtPx(g.high)} (${g.status}, ${fmtSignedPct(g.gap_pct)})`}</title>
+                    </rect>
+                    {g.ce_50 >= pMin && g.ce_50 <= pMax && (
+                      <line x1={gx} y1={yOf(g.ce_50)} x2={chartRight} y2={yOf(g.ce_50)} stroke={col} strokeWidth="0.7" strokeDasharray="2 3" opacity="0.8" />
+                    )}
+                    {tag && (
+                      <g pointerEvents="none">
+                        <rect x={tag.x} y={tag.y} width={tag.w} height={tag.h} rx="3" fill="rgba(6, 10, 18, 0.88)" stroke={col} strokeWidth="0.65" />
+                        <text x={tag.x + 4} y={tag.y + 9.2} fill={col} fontSize="8.5" fontFamily="monospace" fontWeight="900">
+                          {tag.text}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+
               {/* Premium / Equilibrium 50% / OTE 61.8-78.6% */}
               {toggles.ote && dr && (
                 <g pointerEvents="none">
@@ -1516,10 +1681,13 @@ export default function ICTScreener({
   const [playbookFilter, setPlaybookFilter] = useState('ALL');
   const [directionFilter, setDirectionFilter] = useState('ALL');
   const [zoneFilter, setZoneFilter] = useState('ALL');
+  const [cleanOnly, setCleanOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [lookupInput, setLookupInput] = useState('');
   const [sortBy, setSortBy] = useState('ict_score');
+  const [sortDir, setSortDir] = useState('desc');
   const [viewMode, setViewMode] = useState('cards');
+  const [visibleLimit, setVisibleLimit] = useState(60);
 
   const [showBacktest, setShowBacktest] = useState(false);
   const [showInfoGuide, setShowInfoGuide] = useState(false);
@@ -1530,7 +1698,7 @@ export default function ICTScreener({
   const [detailData, setDetailData] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [isFullChart, setIsFullChart] = useState(false);
-  const [zoomBars, setZoomBars] = useState(90);
+  const [zoomBars, setZoomBars] = useState(65);
   const [navResetSeq, setNavResetSeq] = useState(0);
   const [copiedTicket, setCopiedTicket] = useState(false);
   const [riskDollars, setRiskDollars] = useState(() => {
@@ -1547,6 +1715,7 @@ export default function ICTScreener({
     unicorns: true,
     obs: true,
     liquidity: true,
+    gaps: true,
     structure: true,
     ote: true,
     tradePlan: true,
@@ -1634,6 +1803,7 @@ export default function ICTScreener({
       if (searchQuery.trim() && !s.ticker.toUpperCase().includes(searchQuery.trim().toUpperCase())) return false;
       if (directionFilter !== 'ALL' && s.direction !== directionFilter) return false;
       if (zoneFilter !== 'ALL' && s.pd_zone !== zoneFilter) return false;
+      if (cleanOnly && (s.vetoes || []).length > 0) return false;
       if (playbookFilter === 'A_PLUS_PLUS') return s.grade === 'A++' || s.grade === 'A+';
       if (playbookFilter !== 'ALL') {
         return s.playbook_key === playbookFilter || (s.all_playbooks || []).includes(playbookFilter);
@@ -1641,13 +1811,38 @@ export default function ICTScreener({
       return true;
     });
 
+    const mult = sortDir === 'asc' ? -1 : 1;
     return [...list].sort((a, b) => {
-      if (sortBy === 'rr') return (b.trade_plan?.risk_reward_ratio || 0) - (a.trade_plan?.risk_reward_ratio || 0);
-      if (sortBy === 'pct_change') return (b.pct_change || 0) - (a.pct_change || 0);
-      if (sortBy === 'dol_dist') return Math.abs(a.draw_on_liquidity?.dist_pct ?? 99) - Math.abs(b.draw_on_liquidity?.dist_pct ?? 99);
-      return (b.ict_score || 0) - (a.ict_score || 0);
+      if (sortBy === 'ticker') return mult * a.ticker.localeCompare(b.ticker);
+      if (sortBy === 'rr') return mult * ((b.trade_plan?.risk_reward_ratio || 0) - (a.trade_plan?.risk_reward_ratio || 0));
+      if (sortBy === 'pct_change') return mult * ((b.pct_change || 0) - (a.pct_change || 0));
+      if (sortBy === 'dol_dist') return mult * (Math.abs(a.draw_on_liquidity?.dist_pct ?? 99) - Math.abs(b.draw_on_liquidity?.dist_pct ?? 99));
+      if (sortBy === 'pos_pct') return mult * ((b.position_pct || 0) - (a.position_pct || 0));
+      return mult * ((b.ict_score || 0) - (a.ict_score || 0));
     });
-  }, [stocks, playbookFilter, directionFilter, zoneFilter, searchQuery, sortBy]);
+  }, [stocks, playbookFilter, directionFilter, zoneFilter, cleanOnly, searchQuery, sortBy, sortDir]);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [playbookFilter, directionFilter, zoneFilter, cleanOnly, searchQuery, sortBy, sortDir]);
+
+  const spotlightStocks = useMemo(() => {
+    return [...stocks]
+      .filter((s) => (s.grade === 'A++' || s.grade === 'A+') && !(s.vetoes || []).length)
+      .sort((a, b) => (b.ict_score || 0) - (a.ict_score || 0) || (b.trade_plan?.risk_reward_ratio || 0) - (a.trade_plan?.risk_reward_ratio || 0))
+      .slice(0, 4);
+  }, [stocks]);
+
+  const handleSortHeader = (col) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'ticker' || col === 'dol_dist' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortArrow = (col) => (sortBy === col ? (sortDir === 'desc' ? ' ↓' : ' ↑') : '');
 
   const gradeBadgeStyle = (grade) => {
     if (grade === 'A++') return { color: '#e9d5ff', borderColor: 'rgba(192,132,252,0.75)', background: 'linear-gradient(135deg, rgba(168,85,247,0.3), rgba(16,185,129,0.28))' };
@@ -1811,7 +2006,10 @@ Reason: ${dSum.setup_reason}`;
           </div>
         )}
 
-        {/* 6-KPI Strip */}
+        {/* Killzone & 20-Min Algorithmic Macro Timeline */}
+        <KillzoneTimelineBar killzone={killzone} />
+
+        {/* Balanced 6-KPI Strip */}
         <div className="ict-kpi-strip" data-testid="ict-kpi-strip">
           <div className="ict-kpi-card">
             <span className="ict-kpi-label">ICT Market Posture</span>
@@ -1819,16 +2017,18 @@ Reason: ${dSum.setup_reason}`;
               className="ict-kpi-val"
               style={{ color: posture.bias_state === 'BULLISH' ? '#34d399' : posture.bias_state === 'BEARISH' ? '#fb7185' : '#38bdf8' }}
             >
-              {posture.bias_state || '—'} ({posture.pct_htf_bullish ?? 0}% &gt;50SMA)
+              {posture.bias_state || '—'} · {posture.pct_htf_bullish ?? 0}%
             </span>
-            <span className="ict-kpi-sub">{posture.long_count ?? 0} Long • {posture.short_count ?? 0} Short</span>
+            <span className="ict-kpi-sub">{posture.long_count ?? 0}L · {posture.short_count ?? 0}S (&gt;50SMA)</span>
           </div>
           <div className="ict-kpi-card">
-            <span className="ict-kpi-label">Discount vs Premium</span>
+            <span className="ict-kpi-label">Dealing Range Split</span>
             <span className="ict-kpi-val" style={{ color: '#7dd3fc' }}>
               {posture.pct_discount ?? 0}% Discount
             </span>
-            <span className="ict-kpi-sub">{posture.discount_count ?? 0} Discount • {posture.premium_count ?? 0} Premium</span>
+            <span className="ict-kpi-sub">
+              {posture.discount_count ?? 0} Disc · {posture.equilibrium_count ?? 0} EQ · {posture.premium_count ?? 0} Prem
+            </span>
           </div>
           <div className="ict-kpi-card">
             <span className="ict-kpi-label">ICT 2022 Models</span>
@@ -1836,24 +2036,80 @@ Reason: ${dSum.setup_reason}`;
             <span className="ict-kpi-sub">Sweep → MSS → PD Retrace</span>
           </div>
           <div className="ict-kpi-card">
-            <span className="ict-kpi-label">Turtle Soups (Sweeps)</span>
+            <span className="ict-kpi-label">Turtle Soups</span>
             <span className="ict-kpi-val" style={{ color: '#38bdf8' }}>{pbCounts.ICT_TURTLE_SOUP ?? 0}</span>
-            <span className="ict-kpi-sub">{posture.sweep_count ?? 0} total active sweeps</span>
+            <span className="ict-kpi-sub">{posture.sweep_count ?? 0} active liquidity sweeps</span>
           </div>
           <div className="ict-kpi-card">
-            <span className="ict-kpi-label">IFVG &amp; Unicorns</span>
+            <span className="ict-kpi-label">IFVG / Unicorn</span>
             <span className="ict-kpi-val" style={{ color: '#c084fc' }}>
-              {pbCounts.ICT_IFVG_FLIP ?? 0} / {posture.unicorn_count ?? 0}
+              {pbCounts.ICT_IFVG_FLIP ?? 0} / {pbCounts.ICT_UNICORN ?? 0}
             </span>
-            <span className="ict-kpi-sub">IFVG Flips / Breaker+FVG Unicorns</span>
+            <span className="ict-kpi-sub">Aligned IFVGs / Unicorns</span>
           </div>
           <div className="ict-kpi-card">
-            <span className="ict-kpi-label">A++ / A+ Conviction</span>
-            <span className="ict-kpi-val" style={{ color: '#fbbf24' }}>{posture.a_plus_count ?? 0}</span>
-            <span className="ict-kpi-sub">Universe: {data?.universe_count ?? 0} liquid stocks</span>
+            <span className="ict-kpi-label">A++/A+ · SMT Div</span>
+            <span className="ict-kpi-val" style={{ color: '#fbbf24' }}>
+              {posture.a_plus_count ?? 0} <span style={{ color: '#a78bfa', fontSize: '0.84rem' }}>/ {pbCounts.ICT_SMT_DIVERGENCE ?? 0}</span>
+            </span>
+            <span className="ict-kpi-sub">{posture.clean_a_plus_count ?? posture.a_plus_count ?? 0} clean · {data?.universe_count ?? 0} universe</span>
           </div>
         </div>
       </div>
+
+      {/* 1.5 TOP A++ / A+ INSTITUTIONAL SPOTLIGHT RIBBON */}
+      {spotlightStocks.length > 0 && (
+        <div className="ict-spotlight" data-testid="ict-spotlight">
+          <div className="ict-spotlight-hdr">
+            <span>🔥 TOP INSTITUTIONAL CONVICTION SPOTLIGHT (ZERO-VETO A++ / A+)</span>
+            <span style={{ color: '#94a3b8', fontSize: '0.68rem' }}>Click any card to open ICT Workbench</span>
+          </div>
+          <div className="ict-spotlight-grid">
+            {spotlightStocks.map((s) => {
+              const isLong = s.direction !== 'SHORT';
+              const tp = s.trade_plan || {};
+              return (
+                <button
+                  key={`spot-${s.ticker}`}
+                  type="button"
+                  className="ict-spot-card"
+                  onClick={() => openModal(s.ticker, '1D')}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: '1.02rem', color: '#f8fafc' }}>
+                      {s.ticker} <span style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: 700 }}>${fmtPx(s.price)}</span>
+                    </span>
+                    <span className="ict-tag" style={gradeBadgeStyle(s.grade)}>
+                      {s.grade} · {s.ict_score}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <span className="ict-tag" style={{ color: isLong ? '#34d399' : '#fda4af', borderColor: isLong ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)' }}>
+                      {isLong ? 'LONG' : 'SHORT'}
+                    </span>
+                    <span className="ict-tag" style={{ color: s.playbook_color || '#7dd3fc' }}>{s.playbook_short}</span>
+                    {s.has_smt && (
+                      <span className="ict-tag" style={{ color: '#ddd6fe', borderColor: 'rgba(167,139,250,0.55)', background: 'rgba(139,92,246,0.18)' }}>
+                        ⚡ SMT
+                      </span>
+                    )}
+                    {s.has_unicorn && (
+                      <span className="ict-tag" style={{ color: '#f0abfc', borderColor: 'rgba(232,121,249,0.5)' }}>
+                        🦄 UNI
+                      </span>
+                    )}
+                  </div>
+                  <DealingRangeBar pct={s.position_pct} direction={s.direction} compact />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'monospace', fontSize: '0.67rem', color: '#94a3b8' }}>
+                    <span>{s.pd_zone} ({Number(s.position_pct).toFixed(0)}%)</span>
+                    <span style={{ color: '#34d399', fontWeight: 800 }}>T1 ${fmtPx(tp.target_1)} ({tp.risk_reward_ratio}R)</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 2. FILTERS & VIEW CONTROLS */}
       <div className="ict-controls-bar">
@@ -1866,6 +2122,7 @@ Reason: ${dSum.setup_reason}`;
             { id: 'ICT_UNICORN', label: `🦄 Unicorn (${pbCounts.ICT_UNICORN ?? 0})` },
             { id: 'ICT_OTE_DISCOUNT', label: `📐 OTE + PD (${pbCounts.ICT_OTE_DISCOUNT ?? 0})` },
             { id: 'ICT_SILVER_BULLET', label: `🎯 Silver Bullet (${pbCounts.ICT_SILVER_BULLET ?? 0})` },
+            { id: 'ICT_SMT_DIVERGENCE', label: `⚡ SMT Div (${pbCounts.ICT_SMT_DIVERGENCE ?? 0})` },
             { id: 'A_PLUS_PLUS', label: `🔥 A++/A+ Only (${posture.a_plus_count ?? 0})` },
           ].map((f) => (
             <button
@@ -1901,6 +2158,14 @@ Reason: ${dSum.setup_reason}`;
                 {zn === 'ALL' ? 'All Zones' : zn}
               </button>
             ))}
+            <button
+              type="button"
+              className={`ict-pill ${cleanOnly ? 'active' : ''}`}
+              onClick={() => setCleanOnly((v) => !v)}
+              title="Hide setups carrying any risk veto"
+            >
+              🛡 Clean Only
+            </button>
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
@@ -1913,11 +2178,11 @@ Reason: ${dSum.setup_reason}`;
                 background: 'rgba(6,10,18,0.88)',
                 border: '1px solid rgba(148,163,184,0.28)',
                 borderRadius: 7,
-                padding: '0.34rem 0.6rem',
+                padding: '0.34rem 0.65rem',
                 color: '#f8fafc',
                 fontFamily: 'monospace',
                 fontSize: '0.74rem',
-                width: 130,
+                width: 160,
               }}
             />
             <select
@@ -1968,177 +2233,223 @@ Reason: ${dSum.setup_reason}`;
           Scanning liquid equities for ICT sweeps, FVGs, IFVGs, Order Blocks, and Breakers...
         </div>
       ) : viewMode === 'cards' ? (
-        <div className="ict-cards-grid" data-testid="ict-cards-grid">
-          {filteredStocks.slice(0, 90).map((s) => {
-            const tp = s.trade_plan || {};
-            const dol = s.draw_on_liquidity || {};
-            const hasVeto = (s.vetoes || []).length > 0;
-            const gStyle = gradeBadgeStyle(s.grade);
-            const isLong = s.direction !== 'SHORT';
-            return (
-              <div key={s.ticker} className={`ict-card ${hasVeto ? 'ict-card-veto' : ''}`} data-testid="ict-card">
-                <div className="ict-card-top">
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                      <span className="ict-card-ticker">{s.ticker}</span>
-                      <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#e2e8f0', fontSize: '0.92rem' }}>
-                        ${Number(s.price || 0).toFixed(2)}
-                      </span>
-                      <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.74rem', color: s.pct_change >= 0 ? '#10b981' : '#f43f5e' }}>
-                        {s.pct_change >= 0 ? '+' : ''}{Number(s.pct_change || 0).toFixed(2)}%
-                      </span>
+        <>
+          <div className="ict-cards-grid" data-testid="ict-cards-grid">
+            {filteredStocks.slice(0, visibleLimit).map((s) => {
+              const tp = s.trade_plan || {};
+              const dol = s.draw_on_liquidity || {};
+              const hasVeto = (s.vetoes || []).length > 0;
+              const gStyle = gradeBadgeStyle(s.grade);
+              const isLong = s.direction !== 'SHORT';
+              return (
+                <div key={s.ticker} className={`ict-card ${hasVeto ? 'ict-card-veto' : ''}`} data-testid="ict-card">
+                  <div className="ict-card-top">
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span className="ict-card-ticker">{s.ticker}</span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#e2e8f0', fontSize: '0.92rem' }}>
+                          ${fmtPx(s.price)}
+                        </span>
+                        <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.74rem', color: s.pct_change >= 0 ? '#10b981' : '#f43f5e' }}>
+                          {fmtSignedPct(s.pct_change)}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.71rem', color: '#94a3b8', fontFamily: 'monospace', marginTop: 3, lineHeight: 1.35 }}>
+                        Vol {(Number(s.avg_daily_vol_50d || 0) / 1e6).toFixed(1)}M/d · RVOL {s.rvol}x · DOL {dol.target_label} ${fmtPx(dol.target_price)}
+                      </div>
                     </div>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontFamily: 'monospace', marginTop: 3, lineHeight: 1.4 }}>
-                      Vol {(Number(s.avg_daily_vol_50d || 0) / 1e6).toFixed(1)}M/d · RVOL {s.rvol}x · DOL {dol.target_label} ${dol.target_price}
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
+                      <span className="ict-tag" style={gStyle}>
+                        {s.grade} · {s.ict_score}/100
+                      </span>
+                      <span
+                        className="ict-tag"
+                        style={{
+                          color: isLong ? '#34d399' : '#fda4af',
+                          borderColor: isLong ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)',
+                        }}
+                      >
+                        {isLong ? '🟢 LONG' : '🔴 SHORT'}
+                      </span>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-                    <span className="ict-tag" style={gStyle}>
-                      {s.grade} · {s.ict_score}/100
+
+                  {/* Badges */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.32rem' }}>
+                    <span className="ict-tag" style={{ color: s.playbook_color || '#7dd3fc', borderColor: `${s.playbook_color || '#38bdf8'}55` }}>
+                      {s.playbook_short}
                     </span>
                     <span
                       className="ict-tag"
                       style={{
-                        color: isLong ? '#34d399' : '#fda4af',
-                        borderColor: isLong ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)',
+                        color: s.pd_zone === 'DISCOUNT' ? '#34d399' : s.pd_zone === 'PREMIUM' ? '#fda4af' : '#fde68a',
                       }}
                     >
-                      {isLong ? '🟢 LONG' : '🔴 SHORT'}
+                      {s.pd_zone} ({Number(s.position_pct).toFixed(1)}%)
                     </span>
-                  </div>
-                </div>
-
-                {/* Badges */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-                  <span className="ict-tag" style={{ color: s.playbook_color || '#7dd3fc', borderColor: `${s.playbook_color || '#38bdf8'}55` }}>
-                    {s.playbook_short}
-                  </span>
-                  <span
-                    className="ict-tag"
-                    style={{
-                      color: s.pd_zone === 'DISCOUNT' ? '#34d399' : s.pd_zone === 'PREMIUM' ? '#fda4af' : '#fde68a',
-                    }}
-                  >
-                    {s.pd_zone} ({s.position_pct}%)
-                  </span>
-                  <span className="ict-tag" style={{ color: s.htf_aligned ? '#6ee7b7' : '#fbbf24' }}>
-                    HTF {s.htf_bias}
-                  </span>
-                  <span className="ict-tag" style={{ color: '#94a3b8' }}>
-                    {s.latest_structure}
-                  </span>
-                  {(s.vetoes || []).map((v, vi) => (
-                    <span key={vi} className="ict-tag" style={{ color: '#fda4af', borderColor: 'rgba(244,63,94,0.55)', background: 'rgba(244,63,94,0.14)' }}>
-                      ⚠ {v.replace(/_/g, ' ')}
+                    <span className="ict-tag" style={{ color: s.htf_aligned ? '#6ee7b7' : '#fbbf24' }}>
+                      HTF {s.htf_bias}
                     </span>
-                  ))}
-                </div>
-
-                {/* Mini Sparkline + Level Micro-Legend */}
-                <div>
-                  <IctMiniSparkline spark={s.sparkline} direction={s.direction} />
-                  {s.sparkline && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.67rem', fontFamily: 'monospace', color: '#94a3b8', marginTop: 4, padding: '0 2px' }}>
-                      <span style={{ color: '#fbbf24' }}>EQ ${Number(s.sparkline.eq_50 || 0).toFixed(2)}</span>
-                      <span style={{ color: '#fb7185' }}>Stop ${Number(s.sparkline.stop_price || 0).toFixed(2)}</span>
-                      <span style={{ color: '#38bdf8' }}>T1 ${Number(s.sparkline.dol_price || 0).toFixed(2)}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Setup Reason */}
-                <div className="ict-reason-box" title={s.setup_reason}>
-                  <strong style={{ color: '#7dd3fc' }}>Why:</strong> {s.setup_reason}
-                </div>
-
-                {/* Trade Plan 3-Column Strip */}
-                <div className="ict-trade-strip">
-                  <div>
-                    <div className="ict-trade-k">ENTRY ZONE</div>
-                    <div className="ict-trade-v" style={{ color: '#e2e8f0' }}>{tp.entry_zone}</div>
-                  </div>
-                  <div>
-                    <div className="ict-trade-k">STOP LOSS</div>
-                    <div className="ict-trade-v" style={{ color: '#fb7185' }}>${tp.invalidation_stop}</div>
-                  </div>
-                  <div>
-                    <div className="ict-trade-k">T1 DOL ({tp.risk_reward_ratio}R)</div>
-                    <div className="ict-trade-v" style={{ color: '#34d399' }}>${tp.target_1}</div>
-                  </div>
-                </div>
-
-                {/* Actions */}
-                <div className="ict-card-actions">
-                  <button
-                    type="button"
-                    className="ict-btn-primary"
-                    data-testid="ict-inspect-btn"
-                    onClick={() => openModal(s.ticker, '1D')}
-                  >
-                    <Activity size={13} /> Inspect ICT Workbench
-                  </button>
-                  {onInspectFootprint && (
-                    <button type="button" className="ict-btn-secondary" onClick={() => onInspectFootprint(s.ticker)}>
-                      👣 Footprint
-                    </button>
-                  )}
-                  {onInspectMarketProfile && (
-                    <button type="button" className="ict-btn-secondary" onClick={() => onInspectMarketProfile(s.ticker)}>
-                      📊 Profile
-                    </button>
-                  )}
-                  {onInspectDeepChart && (
-                    <button type="button" className="ict-btn-secondary" onClick={() => onInspectDeepChart(s.ticker)}>
-                      <BarChart2 size={13} /> Deep Chart
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="ict-table-wrap">
-          <table className="ict-table">
-            <thead>
-              <tr>
-                <th>Ticker</th>
-                <th>Price / 1D</th>
-                <th>Side &amp; Score</th>
-                <th>Playbook</th>
-                <th>Zone &amp; HTF</th>
-                <th>DOL Target</th>
-                <th>Entry / Stop / T1</th>
-                <th>Why Triggered</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredStocks.slice(0, 120).map((s) => {
-                const tp = s.trade_plan || {};
-                const dol = s.draw_on_liquidity || {};
-                return (
-                  <tr key={s.ticker} onClick={() => openModal(s.ticker, '1D')} style={{ cursor: 'pointer' }}>
-                    <td><strong style={{ color: '#38bdf8' }}>{s.ticker}</strong></td>
-                    <td>
-                      ${Number(s.price).toFixed(2)}{' '}
-                      <span style={{ color: s.pct_change >= 0 ? '#10b981' : '#f43f5e' }}>
-                        ({s.pct_change >= 0 ? '+' : ''}{Number(s.pct_change).toFixed(2)}%)
+                    {s.has_smt && (
+                      <span
+                        className="ict-tag"
+                        title={s.smt_divergence?.detail}
+                        style={{
+                          color: '#ddd6fe',
+                          borderColor: 'rgba(167,139,250,0.58)',
+                          background: 'rgba(139,92,246,0.18)',
+                        }}
+                      >
+                        ⚡ {s.smt_type === 'BULL_SMT' ? 'BULL SMT' : 'BEAR SMT'}
                       </span>
-                    </td>
-                    <td>
-                      <span style={{ color: s.direction === 'LONG' ? '#34d399' : '#fb7185' }}>{s.direction}</span> · {s.grade} ({s.ict_score})
-                    </td>
-                    <td>{s.playbook_short}</td>
-                    <td>{s.pd_zone} ({s.position_pct}%) · {s.htf_bias}</td>
-                    <td>{dol.target_label} ${dol.target_price}</td>
-                    <td>{tp.entry_zone} | S:${tp.invalidation_stop} | T:${tp.target_1} ({tp.risk_reward_ratio}R)</td>
-                    <td style={{ maxWidth: 320, color: '#94a3b8' }}>{s.setup_reason}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    )}
+                    <span className="ict-tag" style={{ color: '#94a3b8' }}>
+                      {s.latest_structure}
+                    </span>
+                    {(s.vetoes || []).map((v, vi) => (
+                      <span key={vi} className="ict-tag" style={{ color: '#fda4af', borderColor: 'rgba(244,63,94,0.55)', background: 'rgba(244,63,94,0.14)' }}>
+                        ⚠ {v.replace(/_/g, ' ')}
+                      </span>
+                    ))}
+                  </div>
+
+                  {/* Dealing Range Bar + Mini Sparkline */}
+                  <DealingRangeBar pct={s.position_pct} direction={s.direction} />
+                  <div>
+                    <IctMiniSparkline spark={s.sparkline} direction={s.direction} />
+                    {s.sparkline && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.67rem', fontFamily: 'monospace', color: '#94a3b8', marginTop: 4, padding: '0 2px' }}>
+                        <span style={{ color: '#fbbf24' }}>EQ ${fmtPx(s.sparkline.eq_50)}</span>
+                        <span style={{ color: '#fb7185' }}>Stop ${fmtPx(s.sparkline.stop_price)}</span>
+                        <span style={{ color: '#38bdf8' }}>T1 ${fmtPx(s.sparkline.dol_price)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Setup Reason */}
+                  <div className="ict-reason-box" title={s.setup_reason}>
+                    <strong style={{ color: '#7dd3fc' }}>Why: </strong>{s.setup_reason}
+                  </div>
+
+                  {/* Trade Plan 3-Column Strip */}
+                  <div className="ict-trade-strip">
+                    <div>
+                      <div className="ict-trade-k">ENTRY ZONE</div>
+                      <div className="ict-trade-v" style={{ color: '#e2e8f0' }}>${fmtPx(tp.entry_low)}–${fmtPx(tp.entry_high)}</div>
+                    </div>
+                    <div>
+                      <div className="ict-trade-k">STOP LOSS</div>
+                      <div className="ict-trade-v" style={{ color: '#fb7185' }}>${fmtPx(tp.invalidation_stop)}</div>
+                    </div>
+                    <div>
+                      <div className="ict-trade-k">T1 DOL ({tp.risk_reward_ratio}R)</div>
+                      <div className="ict-trade-v" style={{ color: '#34d399' }}>${fmtPx(tp.target_1)}</div>
+                    </div>
+                  </div>
+
+                  {/* Single-Row Actions */}
+                  <div className="ict-card-actions">
+                    <button
+                      type="button"
+                      className="ict-btn-primary"
+                      data-testid="ict-inspect-btn"
+                      onClick={() => openModal(s.ticker, '1D')}
+                    >
+                      <Activity size={13} /> Inspect Workbench
+                    </button>
+                    {onInspectFootprint && (
+                      <button type="button" className="ict-btn-secondary" title="Open Footprint Chart" onClick={() => onInspectFootprint(s.ticker)}>
+                        👣 FP
+                      </button>
+                    )}
+                    {onInspectMarketProfile && (
+                      <button type="button" className="ict-btn-secondary" title="Open Market Profile" onClick={() => onInspectMarketProfile(s.ticker)}>
+                        📊 MP
+                      </button>
+                    )}
+                    {onInspectDeepChart && (
+                      <button type="button" className="ict-btn-secondary" title="Open Deep Chart" onClick={() => onInspectDeepChart(s.ticker)}>
+                        📈 Chart
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="ict-pagination-bar" data-testid="ict-pagination-bar">
+            <span>
+              Showing <strong style={{ color: '#f8fafc' }}>{Math.min(visibleLimit, filteredStocks.length)}</strong> of <strong style={{ color: '#7dd3fc' }}>{filteredStocks.length}</strong> matching setups
+              {filteredStocks.length !== stocks.length && ` (filtered from ${stocks.length})`}
+            </span>
+            {visibleLimit < filteredStocks.length && (
+              <div style={{ display: 'flex', gap: '0.45rem' }}>
+                <button type="button" className="ict-pill" onClick={() => setVisibleLimit((v) => v + 60)}>
+                  Load More (+60)
+                </button>
+                <button type="button" className="ict-pill" onClick={() => setVisibleLimit(filteredStocks.length)}>
+                  Show All ({filteredStocks.length})
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="ict-table-wrap">
+            <table className="ict-table">
+              <thead>
+                <tr>
+                  <th className="sortable" onClick={() => handleSortHeader('ticker')}>Ticker{sortArrow('ticker')}</th>
+                  <th className="sortable" onClick={() => handleSortHeader('pct_change')}>Price / 1D{sortArrow('pct_change')}</th>
+                  <th className="sortable" onClick={() => handleSortHeader('ict_score')}>Side &amp; Score{sortArrow('ict_score')}</th>
+                  <th>Playbook / SMT</th>
+                  <th className="sortable" onClick={() => handleSortHeader('pos_pct')}>Dealing Range{sortArrow('pos_pct')}</th>
+                  <th className="sortable" onClick={() => handleSortHeader('dol_dist')}>DOL Target{sortArrow('dol_dist')}</th>
+                  <th className="sortable" onClick={() => handleSortHeader('rr')}>Entry / Stop / T1{sortArrow('rr')}</th>
+                  <th>Why Triggered</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredStocks.slice(0, Math.max(visibleLimit, 120)).map((s) => {
+                  const tp = s.trade_plan || {};
+                  const dol = s.draw_on_liquidity || {};
+                  return (
+                    <tr key={s.ticker} onClick={() => openModal(s.ticker, '1D')} style={{ cursor: 'pointer' }}>
+                      <td><strong style={{ color: '#38bdf8' }}>{s.ticker}</strong></td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        ${fmtPx(s.price)}{' '}
+                        <span style={{ color: s.pct_change >= 0 ? '#10b981' : '#f43f5e' }}>
+                          ({fmtSignedPct(s.pct_change)})
+                        </span>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <span style={{ color: s.direction === 'LONG' ? '#34d399' : '#fb7185' }}>{s.direction}</span> · {s.grade} ({s.ict_score})
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {s.playbook_short}
+                        {s.has_smt && <span style={{ color: '#c4b5fd', marginLeft: 5 }}>⚡SMT</span>}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <DealingRangeBar pct={s.position_pct} direction={s.direction} compact />
+                          <span style={{ fontSize: '0.66rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>{Number(s.position_pct).toFixed(0)}% · {s.htf_bias}</span>
+                        </div>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{dol.target_label} ${fmtPx(dol.target_price)}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>${fmtPx(tp.entry_low)}–${fmtPx(tp.entry_high)} | S:${fmtPx(tp.invalidation_stop)} | T:${fmtPx(tp.target_1)} ({tp.risk_reward_ratio}R)</td>
+                      <td style={{ maxWidth: 300, color: '#94a3b8' }}>{s.setup_reason}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="ict-pagination-bar">
+            <span>Showing <strong style={{ color: '#f8fafc' }}>{Math.min(Math.max(visibleLimit, 120), filteredStocks.length)}</strong> of <strong style={{ color: '#7dd3fc' }}>{filteredStocks.length}</strong> matching setups</span>
+          </div>
+        </>
       )}
 
       {/* 4. INTERACTIVE ICT WORKBENCH MODAL */}
@@ -2163,14 +2474,14 @@ Reason: ${dSum.setup_reason}`;
                   )}
                 </div>
                 {dSum && (
-                  <div style={{ fontSize: '0.76rem', color: '#94a3b8', marginTop: 4, fontFamily: 'monospace' }}>
-                    Price ${dSum.price} ({dSum.pct_change >= 0 ? '+' : ''}{dSum.pct_change}%) • ATR14 ${dSum.atr14} • RVOL {dSum.rvol}x • Zone: {dSum.pd_zone} ({dSum.position_pct}%) • {dSum.amd_label}
+                  <div style={{ fontSize: '0.74rem', color: '#94a3b8', marginTop: 3, fontFamily: 'monospace' }}>
+                    Price ${fmtPx(dSum.price)} ({fmtSignedPct(dSum.pct_change)}) • ATR14 ${fmtPx(dSum.atr14)} • RVOL {dSum.rvol}x • Zone: {dSum.pd_zone} ({Number(dSum.position_pct).toFixed(1)}%) • {dSum.amd_label}
                   </div>
                 )}
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                {['1W', '1D', '4H', '1H', '15m'].map((tf) => (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                {['1W', '1D', '4H', '1H', '15m', '5m'].map((tf) => (
                   <button
                     key={tf}
                     type="button"
@@ -2232,6 +2543,7 @@ Reason: ${dSum.setup_reason}`;
                         { key: 'unicorns', label: '🦄 Unicorns' },
                         { key: 'obs', label: 'OBs / Breakers' },
                         { key: 'liquidity', label: 'Liquidity & Sweeps' },
+                        { key: 'gaps', label: 'NWOG / NDOG' },
                         { key: 'structure', label: 'BOS / MSS' },
                         { key: 'ote', label: 'EQ & OTE 62–79%' },
                         { key: 'tradePlan', label: 'Trade Plan' },
@@ -2256,7 +2568,7 @@ Reason: ${dSum.setup_reason}`;
                       <button type="button" className="ict-pill" style={{ padding: '0.24rem 0.48rem' }} onClick={() => setZoomBars((z) => Math.min(Math.max(180, detailData?.candles?.length || 180), z + 20))} title="Zoom Out Horizontal">
                         <ZoomOut size={13} />
                       </button>
-                      <button type="button" className="ict-pill" style={{ padding: '0.24rem 0.48rem' }} onClick={() => { setZoomBars(90); setNavResetSeq((s) => s + 1); }} title="Reset View">
+                      <button type="button" className="ict-pill" style={{ padding: '0.24rem 0.48rem' }} onClick={() => { setZoomBars(65); setNavResetSeq((s) => s + 1); }} title="Reset View">
                         <RotateCcw size={13} />
                       </button>
                       <button type="button" className={`ict-pill ${isFullChart ? 'active' : ''}`} style={{ padding: '0.24rem 0.55rem' }} onClick={() => setIsFullChart((v) => !v)}>
@@ -2313,82 +2625,124 @@ Reason: ${dSum.setup_reason}`;
                     </span>
                   </div>
 
-                  {/* Setup Reason + Active PD Arrays & Liquidity Inventory */}
+                  {/* Setup Reason + Price-Ordered PD Array Ladder */}
                   {dSum?.setup_reason && (
                     <div className="ict-reason-box" style={{ WebkitLineClamp: 'unset' }}>
-                      <strong style={{ color: '#7dd3fc' }}>Setup Trigger &amp; Thesis:</strong> {dSum.setup_reason}
+                      <strong style={{ color: '#7dd3fc' }}>Setup Trigger &amp; Thesis: </strong>{dSum.setup_reason}
                     </div>
                   )}
 
-                  <div>
-                    <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#94a3b8', fontFamily: 'monospace', marginBottom: '0.35rem' }}>
-                      ACTIVE PD ARRAYS &amp; LIQUIDITY INVENTORY ({(detailData.pd_inventory || []).length} Closest to Spot)
-                    </div>
-                    <div className="ict-table-wrap">
-                      <table className="ict-table">
-                        <thead>
-                          <tr>
-                            <th>Type</th>
-                            <th>Zone / Level</th>
-                            <th>Status</th>
-                            <th>Dist %</th>
-                            <th>Institutional Role</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(detailData.pd_inventory || []).map((row, idx) => (
-                            <tr key={idx}>
-                              <td style={{ color: row.side === 'BULL' || row.side === 'BSL' ? '#34d399' : '#fda4af', fontWeight: 800 }}>
-                                {row.kind}
-                              </td>
-                              <td>{row.zone}</td>
-                              <td>{row.status}</td>
-                              <td style={{ color: row.dist_pct >= 0 ? '#7dd3fc' : '#f472b6' }}>
-                                {row.dist_pct >= 0 ? '+' : ''}{row.dist_pct}%
-                              </td>
-                              <td style={{ color: '#94a3b8' }}>{row.role}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                  {(() => {
+                    const spotPx = Number(dSum?.price || 0);
+                    const sortedLadder = [...(detailData.pd_inventory || [])].sort((a, b) => Number(b.price) - Number(a.price));
+                    const overhead = sortedLadder.filter((r) => Number(r.price) > spotPx);
+                    const underfoot = sortedLadder.filter((r) => Number(r.price) <= spotPx);
+                    const renderLadderRow = (row, idx, cls) => (
+                      <div key={`${cls}-${idx}`} className={`ict-ladder-row ${cls}`}>
+                        <span style={{ color: row.side === 'BULL' || row.side === 'BSL' ? '#34d399' : '#fda4af', fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {row.kind}
+                        </span>
+                        <span style={{ color: '#e2e8f0', whiteSpace: 'nowrap' }}>{row.zone}</span>
+                        <span style={{ color: row.status === 'FRESH' || row.status === 'UNFILLED' || row.status === 'RETESTING' ? '#fde68a' : '#94a3b8', fontSize: '0.64rem', whiteSpace: 'nowrap' }}>
+                          {row.status}
+                        </span>
+                        <span style={{ color: row.dist_pct >= 0 ? '#7dd3fc' : '#f472b6', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                          {fmtSignedPct(row.dist_pct)}
+                        </span>
+                        <span style={{ color: '#94a3b8', fontSize: '0.64rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {row.role}
+                        </span>
+                      </div>
+                    );
+                    return (
+                      <div>
+                        <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#94a3b8', fontFamily: 'monospace', marginBottom: '0.3rem' }}>
+                          VERTICAL PRICE-ORDERED PD ARRAY LADDER ({sortedLadder.length} LEVELS AROUND SPOT)
+                        </div>
+                        <div className="ict-ladder-wrap" data-testid="ict-pd-ladder">
+                          <div className="ict-ladder-hdr" style={{ color: '#fda4af' }}>
+                            <span>▲ OVERHEAD PREMIUM / BSL MAGNETS ({overhead.length})</span>
+                            <span>DIST FROM SPOT</span>
+                          </div>
+                          {overhead.length ? overhead.map((r, i) => renderLadderRow(r, i, 'above')) : (
+                            <div style={{ padding: '0.25rem 0.5rem', color: '#64748b', fontSize: '0.66rem' }}>No overhead PD arrays in range</div>
+                          )}
+                          <div className="ict-ladder-spot">
+                            <span>● LIVE SPOT</span>
+                            <span>${fmtPx(spotPx)} · {dSum?.pd_zone} ({Number(dSum?.position_pct || 0).toFixed(1)}%)</span>
+                          </div>
+                          <div className="ict-ladder-hdr" style={{ color: '#6ee7b7' }}>
+                            <span>▼ UNDERFOOT DISCOUNT / SSL SUPPORT ({underfoot.length})</span>
+                            <span>DIST FROM SPOT</span>
+                          </div>
+                          {underfoot.length ? underfoot.map((r, i) => renderLadderRow(r, i, 'below')) : (
+                            <div style={{ padding: '0.25rem 0.5rem', color: '#64748b', fontSize: '0.66rem' }}>No underfoot PD arrays in range</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Right Execution Panel */}
                 {!isFullChart && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                    {/* MTF & AMD Alignment */}
-                    <div className="ict-panel">
-                      <div style={{ fontSize: '0.76rem', fontWeight: 900, color: '#38bdf8', fontFamily: 'monospace', marginBottom: '0.5rem' }}>
-                        🧭 MTF BIAS, DEALING RANGE &amp; AMD
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.62rem' }}>
+                    {/* MTF Alignment, Dealing Range, SMT & Opening Gaps */}
+                    <div className="ict-panel" style={{ display: 'flex', flexDirection: 'column', gap: '0.48rem' }}>
+                      <div style={{ fontSize: '0.73rem', fontWeight: 900, color: '#38bdf8', fontFamily: 'monospace' }}>
+                        🧭 MTF BIAS, DEALING RANGE, SMT &amp; GAPS
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', fontFamily: 'monospace', fontSize: '0.72rem' }}>
-                        <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
-                          <span className="ict-kpi-label">Weekly / Daily HTF</span>
-                          <strong style={{ color: dSum?.htf_aligned ? '#34d399' : '#fbbf24' }}>
-                            {detailData.htf_alignment?.weekly_bias} / {detailData.htf_alignment?.daily_bias}
-                          </strong>
+                      {Array.isArray(detailData.mtf_matrix) && detailData.mtf_matrix.length > 0 && (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.35rem', fontFamily: 'monospace', fontSize: '0.66rem' }}>
+                          {detailData.mtf_matrix.map((row) => (
+                            <div key={row.tf} style={{ padding: '0.3rem 0.42rem', borderRadius: 6, background: 'rgba(6,10,18,0.82)', border: '1px solid rgba(148,163,184,0.18)', textAlign: 'center' }}>
+                              <div style={{ color: '#94a3b8', fontSize: '0.58rem', fontWeight: 800 }}>{row.tf.toUpperCase()}</div>
+                              <div style={{ fontWeight: 900, color: row.bias === 'BULLISH' ? '#34d399' : row.bias === 'BEARISH' ? '#fb7185' : '#fbbf24' }}>{row.bias}</div>
+                            </div>
+                          ))}
                         </div>
-                        <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
-                          <span className="ict-kpi-label">Dealing Zone (50% EQ)</span>
+                      )}
+                      <DealingRangeBar pct={dSum?.position_pct} direction={dSum?.direction} />
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.38rem', fontFamily: 'monospace', fontSize: '0.7rem' }}>
+                        <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
+                          <span className="ict-kpi-label">50% EQ · Zone</span>
                           <strong style={{ color: dSum?.pd_zone === 'DISCOUNT' ? '#34d399' : '#fda4af' }}>
-                            {dSum?.pd_zone} · ${detailData.dealing_range?.equilibrium_50}
+                            ${fmtPx(detailData.dealing_range?.equilibrium_50)} · {dSum?.pd_zone}
                           </strong>
                         </div>
-                        <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
+                        <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
                           <span className="ict-kpi-label">Bull / Bear OTE 70.5%</span>
                           <strong style={{ color: '#fcd34d' }}>
-                            ${detailData.dealing_range?.bull_ote_mid} / ${detailData.dealing_range?.bear_ote_mid}
+                            ${fmtPx(detailData.dealing_range?.bull_ote_mid)} / ${fmtPx(detailData.dealing_range?.bear_ote_mid)}
                           </strong>
                         </div>
-                        <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
+                        <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
                           <span className="ict-kpi-label">Weekly Open / AMD</span>
                           <strong style={{ color: '#7dd3fc' }}>
-                            ${detailData.amd_power_of_3?.weekly_open} ({detailData.amd_power_of_3?.vs_weekly_open_pct >= 0 ? '+' : ''}{detailData.amd_power_of_3?.vs_weekly_open_pct}%)
+                            ${fmtPx(detailData.amd_power_of_3?.weekly_open)} ({fmtSignedPct(detailData.amd_power_of_3?.vs_weekly_open_pct)})
+                          </strong>
+                        </div>
+                        <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }} title={detailData.smt_divergence?.detail}>
+                          <span className="ict-kpi-label">SMT vs SPY/QQQ</span>
+                          <strong style={{ color: detailData.smt_divergence?.type === 'BULL_SMT' ? '#34d399' : detailData.smt_divergence?.type === 'BEAR_SMT' ? '#fda4af' : '#94a3b8' }}>
+                            {detailData.smt_divergence?.type === 'NONE' ? 'Aligned' : detailData.smt_divergence?.label}
                           </strong>
                         </div>
                       </div>
+                      {(detailData.opening_gaps?.nwog || detailData.opening_gaps?.ndog) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.32rem' }}>
+                          {detailData.opening_gaps?.nwog && (
+                            <span className="ict-tag" style={{ color: '#c4b5fd', borderColor: 'rgba(167,139,250,0.45)', fontSize: '0.62rem' }}>
+                              NWOG ${fmtPx(detailData.opening_gaps.nwog.low)}–${fmtPx(detailData.opening_gaps.nwog.high)} ({detailData.opening_gaps.nwog.status})
+                            </span>
+                          )}
+                          {detailData.opening_gaps?.ndog && (
+                            <span className="ict-tag" style={{ color: '#7dd3fc', borderColor: 'rgba(56,189,248,0.45)', fontSize: '0.62rem' }}>
+                              NDOG ${fmtPx(detailData.opening_gaps.ndog.low)}–${fmtPx(detailData.opening_gaps.ndog.high)} ({detailData.opening_gaps.ndog.status})
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Execution Trade Plan & $RISK Sizer */}
@@ -2396,35 +2750,35 @@ Reason: ${dSum.setup_reason}`;
                       const sz = computeSizing(dPlan, dSum?.price);
                       return (
                         <div className="ict-panel">
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                            <strong style={{ fontSize: '0.76rem', color: '#34d399', fontFamily: 'monospace' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                            <strong style={{ fontSize: '0.73rem', color: '#34d399', fontFamily: 'monospace' }}>
                               🎯 EXECUTION PLAN ({dPlan.direction})
                             </strong>
-                            <button type="button" className="ict-pill" style={{ padding: '0.2rem 0.5rem', fontSize: '0.67rem' }} onClick={handleCopyTicket}>
+                            <button type="button" className="ict-pill" style={{ padding: '0.18rem 0.46rem', fontSize: '0.65rem' }} onClick={handleCopyTicket}>
                               {copiedTicket ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy Ticket</>}
                             </button>
                           </div>
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', fontFamily: 'monospace', fontSize: '0.72rem' }}>
-                            <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.38rem', fontFamily: 'monospace', fontSize: '0.7rem' }}>
+                            <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
                               <span className="ict-kpi-label">Entry Zone</span>
-                              <strong>{dPlan.entry_zone}</strong>
+                              <strong>${fmtPx(dPlan.entry_low)} – ${fmtPx(dPlan.entry_high)}</strong>
                             </div>
-                            <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
+                            <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
                               <span className="ict-kpi-label">Invalidation Stop</span>
-                              <strong style={{ color: '#fb7185' }}>${dPlan.invalidation_stop} ({dPlan.risk_pct}%)</strong>
+                              <strong style={{ color: '#fb7185' }}>${fmtPx(dPlan.invalidation_stop)} ({Number(dPlan.risk_pct).toFixed(2)}%)</strong>
                             </div>
-                            <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
+                            <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
                               <span className="ict-kpi-label">T1 DOL ({dPlan.risk_reward_ratio}R)</span>
-                              <strong style={{ color: '#34d399' }}>${dPlan.target_1}</strong>
+                              <strong style={{ color: '#34d399' }}>${fmtPx(dPlan.target_1)}</strong>
                             </div>
-                            <div className="ict-kpi-card" style={{ padding: '0.45rem 0.6rem' }}>
+                            <div className="ict-kpi-card" style={{ padding: '0.38rem 0.55rem' }}>
                               <span className="ict-kpi-label">Runner T2 DOL</span>
-                              <strong style={{ color: '#10b981' }}>${dPlan.target_2}</strong>
+                              <strong style={{ color: '#10b981' }}>${fmtPx(dPlan.target_2)}</strong>
                             </div>
                           </div>
 
                           {/* $RISK Live Share Sizer */}
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.6rem', padding: '0.45rem 0.6rem', borderRadius: 8, background: 'rgba(6,10,18,0.82)', border: '1px solid rgba(56,189,248,0.25)', fontFamily: 'monospace', fontSize: '0.72rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.48rem', padding: '0.36rem 0.55rem', borderRadius: 8, background: 'rgba(6,10,18,0.82)', border: '1px solid rgba(56,189,248,0.25)', fontFamily: 'monospace', fontSize: '0.7rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                               <span style={{ color: '#94a3b8' }}>$RISK</span>
                               <input
@@ -2446,25 +2800,25 @@ Reason: ${dSum.setup_reason}`;
 
                     {/* 6-Point ICT Checklist & Vetoes */}
                     <div className="ict-panel">
-                      <div style={{ fontSize: '0.76rem', fontWeight: 900, color: '#fbbf24', fontFamily: 'monospace', marginBottom: '0.5rem' }}>
+                      <div style={{ fontSize: '0.73rem', fontWeight: 900, color: '#fbbf24', fontFamily: 'monospace', marginBottom: '0.4rem' }}>
                         ✅ 6-POINT INSTITUTIONAL ICT CHECKLIST
                       </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.72rem', fontFamily: 'monospace' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.28rem', fontSize: '0.68rem', fontFamily: 'monospace' }}>
                         {(detailData.ict_checklist || []).map((c, idx) => (
                           <div
                             key={idx}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
-                              gap: '0.45rem',
-                              padding: '0.35rem 0.55rem',
+                              gap: '0.4rem',
+                              padding: '0.28rem 0.5rem',
                               borderRadius: 6,
                               background: c.pass ? 'rgba(16,185,129,0.1)' : 'rgba(244,63,94,0.08)',
                               border: `1px solid ${c.pass ? 'rgba(16,185,129,0.32)' : 'rgba(244,63,94,0.28)'}`,
                               color: c.pass ? '#6ee7b7' : '#fda4af',
                             }}
                           >
-                            {c.pass ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+                            {c.pass ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
                             <span>{c.label}</span>
                           </div>
                         ))}

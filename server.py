@@ -3931,8 +3931,8 @@ def premarket_council_worker():
             
             # Execute the new Master Scanner for Top 3 Trade Plans
             try:
-                import subprocess
-                subprocess.Popen(["python3", "/Users/amitkumar/Desktop/SectorTrackerApp/backend/top_3_generator.py"])
+                import subprocess, sys
+                subprocess.Popen([sys.executable, "/Users/amitkumar/Desktop/SectorTrackerApp/backend/top_3_generator.py"])
             except Exception as e:
                 print(f"Failed to trigger top_3_generator: {e}")
                 
@@ -4925,9 +4925,157 @@ def run_ai_playbook_api():
 @app.route('/api/run_rs_scanner', methods=['POST'])
 def run_rs_scanner_api():
     try:
-        import subprocess
-        subprocess.Popen(["python3", "/Users/amitkumar/Desktop/SectorTrackerApp/backend/rs_line_scanner.py"])
+        import subprocess, sys
+        subprocess.Popen([sys.executable, "/Users/amitkumar/Desktop/SectorTrackerApp/backend/rs_line_scanner.py"])
         return jsonify({"status": "started", "message": "RS Line Scanner triggered successfully."}), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/rs_etf_rotation_telegram', methods=['POST'])
+def post_rs_etf_rotation_telegram():
+    """Builds and sends (or dry-run previews) the RS Bird's-Eye Sector/Theme Rotation Telegram brief."""
+    import html as _html
+    import math as _math
+    try:
+        body = request.get_json(silent=True) or {}
+        dry_run = bool(body.get('dry_run', False))
+        rs_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'public', 'rs_scanner_results.json')
+        if not os.path.exists(rs_path):
+            return jsonify({"error": "rs_scanner_results.json missing"}), 404
+        with open(rs_path, 'r') as f:
+            rs_data = json.load(f)
+
+        etfs = [e for e in (rs_data.get('sector_theme_etfs') or []) if e.get('etf_group') != 'INDEX']
+        stocks = rs_data.get('results') or []
+        scan_ts = str(rs_data.get('last_updated') or '').replace('T', ' ')[:16]
+
+        def _fmt_drivers(e):
+            ds = (e.get('top_drivers') or [])[:2]
+            if not ds:
+                return ""
+            return " [" + ", ".join(_html.escape(str(d.get('ticker', ''))) for d in ds) + "]"
+
+        accel = sorted(
+            [e for e in etfs if e.get('lifecycle_stage') == 'ACCELERATING_LEADER'],
+            key=lambda x: max(int(x.get('rs_alpha_score') or 0), int(x.get('breadth_alpha_score') or 0)),
+            reverse=True,
+        )
+        emerging = sorted(
+            [e for e in etfs if e.get('lifecycle_stage') == 'EARLY_EMERGING'],
+            key=lambda x: int(x.get('next_leader_score') or 0),
+            reverse=True,
+        )[:5]
+        next_rally = sorted(
+            [e for e in etfs if e.get('lifecycle_stage') == 'NEXT_RALLY_WATCH'],
+            key=lambda x: int(x.get('next_leader_score') or 0),
+            reverse=True,
+        )[:5]
+        fastest_5d = sorted(
+            etfs,
+            key=lambda x: float(x.get('breadth_velocity_5d') or 0.0),
+            reverse=True,
+        )[:3]
+        tiring = sorted(
+            [e for e in etfs if e.get('lifecycle_stage') == 'TIRING_LEADER'],
+            key=lambda x: float(x.get('rs_roc_4w') or 0.0),
+        )[:5]
+
+        # Dynamic Top 3 Liquid Next-Day RS Stock Ideas (mirrors frontend scoring)
+        def _score_stk(r):
+            rs = float(r.get('rs_rating') or 0)
+            ts = float(r.get('trend_strength_score') or rs)
+            dist = float(r.get('dist_to_pivot_pct') or 0)
+            rvol = float(r.get('daily_rvol') or 0)
+            roc4 = float(r.get('rs_roc_4w') or 0)
+            pb = 16 if r.get('pattern_status') == 'c_and_h' else (11 if r.get('pattern_status') == 'cup' else 0)
+            bd = 11 if r.get('is_blue_dot_today') else (6 if r.get('is_blue_dot') else 0)
+            dtl = 7 if r.get('rs_dtl_breakout') else 0
+            acc = 3 if r.get('rs_accel_state') == 'ACCELERATING' else 0
+            fresh = bd + dtl + max(-6.0, min(8.0, roc4 * 1.1)) + acc
+            prox = max(0.0, 12.0 - abs(dist) * 2.4)
+            vq = min(10.0, max(0.0, (rvol - 0.95) * 10.0)) if dist >= 0 else (7.0 if rvol <= 0.75 else (4.0 if rvol <= 1.0 else min(9.0, (rvol - 0.9) * 8.0)))
+            return rs * 0.16 + ts * 0.16 + pb + fresh + prox + vq
+
+        strict_stks = [
+            r for r in stocks
+            if not r.get('is_etf')
+            and float(r.get('price') or 0) >= 10
+            and float(r.get('earnings_days') if r.get('earnings_days') is not None else 999) > 7
+            and float(r.get('avg_daily_vol_50d') or 0) >= 2000000
+            and float(r.get('dollar_vol_m') or 0) >= 50
+            and float(r.get('rs_rating') or 0) >= 85
+            and float(r.get('trend_strength_score') or r.get('rs_rating') or 0) >= 85
+            and -5.0 <= float(r.get('dist_to_pivot_pct') if r.get('dist_to_pivot_pct') is not None else -99) <= 2.0
+            and float(r.get('adr_pct') or 0) <= 8.0
+            and (float(r.get('daily_rvol') or 0) >= 1.05 if float(r.get('dist_to_pivot_pct') or 0) >= 0 else float(r.get('daily_rvol') or 0) >= 0.2)
+        ]
+        strict_stks.sort(key=lambda r: (_score_stk(r), float(r.get('rs_roc_4w') or 0), float(r.get('rs_rating') or 0)), reverse=True)
+        top3 = strict_stks[:3]
+
+        lines = [
+            f"<b>🦅 RS BIRD'S-EYE SECTOR &amp; THEME ROTATION BRIEF</b>",
+            f"<i>Scan: {_html.escape(scan_ts)} ET · 37 Sector/Theme ETFs</i>",
+            "",
+            "<b>🚀 Accelerating Leaders:</b>",
+        ]
+        for e in accel[:5]:
+            lines.append(f"• <b>{_html.escape(e['ticker'])}</b> ({_html.escape(e.get('etf_label', ''))}) — {e.get('rs_alpha_score')}P/{e.get('breadth_alpha_score')}B{_fmt_drivers(e)}")
+        if not accel:
+            lines.append("• None")
+
+        lines.extend(["", "<b>🌱 Early Emerging Leaders:</b>"])
+        for e in emerging:
+            vel = float(e.get('breadth_velocity_5d') or 0.0)
+            lines.append(f"• <b>{_html.escape(e['ticker'])}</b> (NL {e.get('next_leader_score')}, 5D Δ {vel:+.1f}%){_fmt_drivers(e)}")
+        if not emerging:
+            lines.append("• None")
+
+        lines.extend(["", "<b>🎯 Next Possible Rally Leaders:</b>"])
+        for e in next_rally:
+            lines.append(f"• <b>{_html.escape(e['ticker'])}</b> (NL {e.get('next_leader_score')}, 20d:{int(round(float(e.get('breadth_pct_20') or 0)))}%){_fmt_drivers(e)}")
+        if not next_rally:
+            lines.append("• None")
+
+        lines.extend(["", "<b>⚡ Fastest Rising Breadth (5D):</b>"])
+        for e in fastest_5d:
+            vel = float(e.get('breadth_velocity_5d') or 0.0)
+            d20 = float(e.get('breadth_delta_20_5d') or 0.0)
+            lines.append(f"• <b>{_html.escape(e['ticker'])}</b> ({_html.escape(e.get('etf_label', ''))}): {vel:+.1f}% comp (Δ20d {d20:+.1f}%)")
+
+        lines.extend(["", "<b>😮‍💨 Tiring / Exhausting Warnings:</b>"])
+        for e in tiring:
+            lines.append(f"• <b>{_html.escape(e['ticker'])}</b> — 4W RS {float(e.get('rs_roc_4w') or 0):+.1f}% ({_html.escape(e.get('breadth_quadrant', ''))})")
+        if not tiring:
+            lines.append("• None")
+
+        lines.extend(["", "<b>🎯 Top 3 Liquid Next-Day RS Stock Ideas:</b>"])
+        for idx_p, s in enumerate(top3, 1):
+            px = float(s.get('price') or 0)
+            bp = float(s.get('buy_point') or px)
+            sl = bp * 0.925
+            lines.append(f"{idx_p}. <b>{_html.escape(s['ticker'])}</b> ${px:.2f} | Pivot ${bp:.2f} ({float(s.get('dist_to_pivot_pct') or 0):+.1f}%) | Stop ${sl:.2f} | RS {s.get('rs_rating')}")
+        if not top3:
+            lines.append("• None qualified under strict liquidity rules")
+
+        msg_text = "\n".join(lines)
+
+        if dry_run:
+            return jsonify({"status": "dry_run", "chars": len(msg_text), "preview": msg_text}), 200
+
+        token = os.getenv('TELEGRAM_BOT_TOKEN')
+        chat_id = os.getenv('TELEGRAM_CHAT_ID')
+        if not token or not chat_id or token == "PUT_YOUR_BOT_TOKEN_HERE":
+            return jsonify({"error": "Telegram bot token or chat ID not configured in .env"}), 400
+
+        resp = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": msg_text, "parse_mode": "HTML"},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return jsonify({"error": f"Telegram API error {resp.status_code}: {resp.text[:200]}"}), 502
+        return jsonify({"status": "sent", "chars": len(msg_text)}), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -5299,19 +5447,29 @@ def post_options_rth_refresh_api():
                             cached_overlay = _json.load(f)
                     except Exception:
                         cached_overlay = {}
-                    summary = ose.get_options_screener_summary(force_refresh=False)
-                    return jsonify({
-                        "ok": True,
-                        "coalesced": True,
-                        "rth_meta": {
-                            "updated_at": cached_overlay.get("updated_at"),
-                            "tickers_refreshed": cached_overlay.get("tickers_refreshed", 0),
-                            "duration_sec": cached_overlay.get("duration_sec", 0),
-                        },
-                        "screener": summary,
-                    })
-            rth_res = run_rth_top_live_refresh(top_n=top_n)
-            summary = ose.get_options_screener_summary(force_refresh=True)
+                    coalesced_meta = {
+                        "updated_at": cached_overlay.get("updated_at"),
+                        "tickers_refreshed": cached_overlay.get("tickers_refreshed", 0),
+                        "duration_sec": cached_overlay.get("duration_sec", 0),
+                    }
+                    rth_res = None
+                else:
+                    coalesced_meta = None
+                    rth_res = run_rth_top_live_refresh(top_n=top_n)
+            else:
+                coalesced_meta = None
+                rth_res = run_rth_top_live_refresh(top_n=top_n)
+
+        if coalesced_meta is not None:
+            summary = ose.get_options_screener_summary(force_refresh=False)
+            return jsonify({
+                "ok": True,
+                "coalesced": True,
+                "rth_meta": coalesced_meta,
+                "screener": summary,
+            })
+
+        summary = ose.get_options_screener_summary(force_refresh=True)
         return jsonify({
             "ok": True,
             "rth_meta": {

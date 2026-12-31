@@ -118,6 +118,17 @@ export const MARKET_PROFILE_GUIDE_TABS = [
         ],
       },
       {
+        heading: 'Dalton Opening Types (Conviction Hierarchy)',
+        summary: 'Classifies the first 30–60 minutes (A & B periods) relative to prior Value Area to reveal who controls the bell.',
+        bullets: [
+          '🚀 Open-Drive (OD ↑/↓ · HIGHEST): Opens near extreme and drives immediately away with minimal tail — do not fade; buy/sell shallow pullbacks above/below A-midpoint.',
+          '⚡ Open-Test-Drive (OTD ↑/↓ · HIGH): Tests a key level first, confirms rejection/demand, then drives strongly — second-highest trend conviction.',
+          '🔄 Open-Rejection-Reverse (ORR ↑/↓ · MODERATE): Probes one way in A-period, then reverses back through the open in B-period — sweep & reclaim playbook.',
+          '🌐 Open-Auction Out-of-VA (OA-Out · EVENT): Opens outside prior VA with two-sided rotation — watch acceptance vs 80% rule re-entry.',
+          '⚖️ Open-Auction In-VA (OA-In · LOW): Rotational balance inside prior VA — fade extremes toward POC until a range break.',
+        ],
+      },
+      {
         heading: 'Structural Strength & Options GEX Overlay',
         summary: 'Scores how heavily defended each VAL, VAH, and HVN node is, plus plots live gamma walls.',
         bullets: [
@@ -658,6 +669,50 @@ export const RS_LINE_SCANNER_GUIDE_TABS = [
       },
     ],
   },
+  {
+    id: 'sector_theme_etf',
+    label: '5. Sectors, Themes & Breadth RS',
+    cards: [
+      {
+        heading: 'Sector / Theme Filters & 🏆 Leading Groups Only',
+        summary: 'Focus on William O’Neil’s rule: buy leading stocks inside leading industry groups.',
+        bullets: [
+          'Canonical 11 GICS Sectors & 20+ RRG Themes filter the entire stock universe alongside Daily Volume & RVOL.',
+          '🏆 Leading Groups Only keeps stocks whose Sector ranks Top 4/11 OR Theme ranks Top 7/26 by Price or Breadth Alpha.',
+          'Hover any stock ticker to inspect its live Sector Rank (#/11) and Theme Rank (#/26).',
+        ],
+      },
+      {
+        heading: '🦅 42-ETF Bird’s-Eye View & Drill-Down',
+        summary: 'Rank all 11 Sector ETFs, 26 Theme ETFs, and 5 Indexes side-by-side (leaders & laggards).',
+        bullets: [
+          'Stock floors (RS ≥80, Daily Vol) are bypassed in ETF mode so you see the complete market rotation map.',
+          'Click → Stocks on any Sector or Theme ETF row to jump straight back to its constituent stocks.',
+        ],
+      },
+      {
+        heading: 'Price RS vs. SMA Breadth RS & Stealth Accumulation',
+        summary: 'Compare ETF Price Relative Strength (vs SPY) against RRG_SMA constituent participation (% > 20/50/200 SMA).',
+        bullets: [
+          '🟢 Stealth Accum (Breadth Alpha ≥ +18 above Price Alpha): Internal stocks are turning up BEFORE the ETF breaks out.',
+          '🔴 Hollow Rally (Price Alpha ≥ +18 above Breadth Alpha): Only a few mega-caps lift the ETF — narrow participation warning.',
+          'Dynamic Top 3 Playbook weighs fresh 4W RS acceleration, RS DTL breakouts, Blue Dot Today, and live flashing pivot alerts without a 99-ceiling tie pileup.',
+        ],
+      },
+      {
+        heading: '🧭 Rotation Lifecycle Radar & Next-Leader Score',
+        summary: 'Classifies all 37 Sector & Theme ETFs into 5 actionable rally stages (click any card to filter, or click a ticker chip to drill into its constituent stocks).',
+        bullets: [
+          '🚀 Accelerating Leader: High Price/Breadth RS with holding or accelerating 4W momentum.',
+          '🌱 Early Emerging: Breadth Leading/Improving with turning momentum or Stealth Accum.',
+          '🎯 Next Rally Leader: Strong breadth thrust (Y ≥ 101.0, 20d% ≥ 28%) while price bases — ranked by Next-Leader Score (1–99).',
+          '😮‍💨 Tiring / Exhausting: Prior 13W/Price leaders fading on 4W RS and breadth weakening.',
+          '🧊 Lagging / Avoid: Weak Price & Breadth RS lagging SPY.',
+          '5D Velocity (Δ20d/Δ50d), 🗺️ 2×2 Price vs Breadth Quadrant Map, Top 2 Stock Drivers, Cross-Engine Confluence (Options Flow, ICT A+, Squeeze), and on-demand 📨 Telegram Brief are all built directly into Bird’s-Eye ETF mode.',
+        ],
+      },
+    ],
+  },
 ];
 
 export const ICT_GUIDE_TABS = [
@@ -684,11 +739,21 @@ export const ICT_GUIDE_TABS = [
         ],
       },
       {
-        heading: 'Premium / Discount & OTE (61.8%–78.6%)',
-        summary: 'Always buy in Discount (<50% Equilibrium of the dealing range) and sell/short in Premium (>50% Equilibrium).',
+        heading: 'Premium / Discount, OTE & WRONG_PD_ZONE Veto',
+        summary: 'Institutional rule: buy strictly in Discount (<50% Equilibrium) and sell/short strictly in Premium (>50% Equilibrium).',
         bullets: [
           'Equilibrium (50%): Fair-value midpoint between the external dealing range High and Low.',
           'Optimal Trade Entry (OTE): 61.8%–78.6% retracement pocket (70.5% sweet spot) aligned with an FVG or Order Block.',
+          'WRONG_PD_ZONE Veto (-14 pts): Blocks A++ grading when chasing Longs ≥72% Premium or shorting ≤28% Discount.',
+        ],
+      },
+      {
+        heading: 'NWOG & NDOG Opening Gaps + SMT Divergence',
+        summary: 'Intermarket non-confirmation and algorithmic opening gaps reveal institutional sponsorship.',
+        bullets: [
+          'NWOG / NDOG (50% CE): New Week & New Day Opening Gaps act as magnetic fair-value draw targets until filled.',
+          'Bullish SMT Divergence (vs SPY/QQQ): Index makes a Lower Low while the stock holds a Higher Low (accumulation).',
+          'Bearish SMT Divergence (vs SPY/QQQ): Index makes a Higher High while the stock prints a Lower High (distribution).',
         ],
       },
     ],
@@ -711,6 +776,7 @@ export const ICT_GUIDE_TABS = [
         summary: 'Hard algorithmic guardrails penalize low-expectancy traps automatically.',
         bullets: [
           'COUNTER_HTF_SHORT_VETO (-24 pts): Shorting BSL sweeps or Unicorns above a rising >50SMA yielded PF 0.82–0.96 in backtests — flagged & penalized.',
+          'WRONG_PD_ZONE (-14 pts): Buying deep Premium (≥72%) or shorting deep Discount (≤28%) is downgraded and blocked from A++.',
           'NO_REACTION_CLOSE (-12 pts): Tapping an FVG/OB without a confirming green/red close cuts expectancy ~5x.',
           'POOR_DOL_RR (-14 pts): Setups offering <1.5R to the nearest Draw on Liquidity are automatically downgraded.',
         ],
@@ -730,11 +796,13 @@ export const ICT_GUIDE_TABS = [
         ],
       },
       {
-        heading: 'NY Killzones & Silver Bullet Windows',
-        summary: 'Switch to 15m or 1H inside the ICT Workbench to isolate institutional session timing.',
+        heading: 'NY Killzones, Silver Bullet & 20-Min Algorithmic Macros',
+        summary: 'Switch to 5m, 15m, or 1H inside the ICT Workbench to execute during institutional delivery windows.',
         bullets: [
-          'NY AM Killzone (08:30–11:00 ET) & NY AM Silver Bullet (10:00–11:00 ET): Highest-probability morning displacement FVGs.',
-          'NY PM Silver Bullet (14:00–15:00 ET): Afternoon algorithmic repricing window targeting session HOD/LOD liquidity.',
+          'NY AM Killzone (08:30–11:00 ET) & AM Silver Bullet (10:00–11:00 ET): Highest-probability morning displacement FVGs.',
+          'NY PM Silver Bullet (14:00–15:00 ET): Afternoon algorithmic repricing targeting session HOD/LOD liquidity.',
+          '20-Min Macro Windows (ET): 08:50–09:10 · 09:50–10:10 · 10:50–11:10 · 11:50–12:10 · 13:10–13:40 · 14:50–15:10 · MOC 15:15–15:45.',
+          'Price-Ordered PD Array Ladder: Ranks Overhead Premium/BSL magnets above Live Spot and Underfoot Discount/SSL support below.',
         ],
       },
     ],

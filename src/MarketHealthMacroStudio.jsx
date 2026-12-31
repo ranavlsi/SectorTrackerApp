@@ -482,6 +482,7 @@ export default function MarketHealthMacroStudio({
   const [cycleExpanded, setCycleExpanded] = useState(false);
   const [cycleZoomed, setCycleZoomed] = useState(false);
   const [expandedAnalogDate, setExpandedAnalogDate] = useState(null);
+  const [showAnalogGuide, setShowAnalogGuide] = useState(false);
   const cycle50ySeriesRef = useRef({ dates: [], spx: [], logScale: true });
   const cycleZoomRangeRef = useRef(null);
 
@@ -2777,8 +2778,39 @@ export default function MarketHealthMacroStudio({
                       <strong style={{ fontSize: 11, color: '#f8fafc' }}>TOP 5 NEAREST 50-YEAR HISTORICAL ANALOGS (1976–2026)</strong>
                       <span style={{ fontSize: 9.5, color: '#64748b' }}>Click any row for macro fingerprint &amp; path</span>
                     </div>
-                    <span className="mhm-action-badge">7-FACTOR k-NN · FWD SPX</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        data-testid="mhm-analogs-guide-btn"
+                        className={`mhm-btn ${showAnalogGuide ? 'active cyan' : ''}`}
+                        onClick={() => setShowAnalogGuide((v) => !v)}
+                      >
+                        ❓ How to Use {showAnalogGuide ? '▲' : '▼'}
+                      </button>
+                      <span className="mhm-action-badge">7-FACTOR k-NN · FWD SPX</span>
+                    </div>
                   </div>
+
+                  {showAnalogGuide && (
+                    <div className="mhm-analog-guide-grid" data-testid="mhm-analogs-guide-box">
+                      <div className="mhm-analog-guide-card">
+                        <strong>1. How Today Is Matched</strong>
+                        <p>Finds the 5 closest historical days (1976–2026, spaced ≥170 days apart) across 7 standardized factors: <b>52W Drawdown</b>, <b>vs 200D SMA</b>, <b>Vol Level</b>, <b>Vol Z-Shock</b>, <b>Daily &amp; Weekly RSI</b>, and <b>10Y–3M Yield Curve</b>.</p>
+                      </div>
+                      <div className="mhm-analog-guide-card">
+                        <strong>2. How It Correlates to Today</strong>
+                        <p>High similarity (<b>≥85%</b>) means today shares the same macro/technical posture as past regimes. Always check the <b>⚠️ Gap</b> watch-out below — that single metric is where today differs most and could break the historical script.</p>
+                      </div>
+                      <div className="mhm-analog-guide-card">
+                        <strong>3. Size for Drawdown, Not Median</strong>
+                        <p>Never trade the 12M median blindly. Check <b>3M / 12M MaxDD</b> and the weakest analog first — even bullish 5/5 clusters often experience <b>−4% to −13%</b> mid-year pullbacks before reaching their highs.</p>
+                      </div>
+                      <div className="mhm-analog-guide-card">
+                        <strong>4. Practical Workflow</strong>
+                        <p>Use this panel for your <b>3–12M macro bias</b> (risk-on, selective, or hedged). Click <b>🔍 Plot</b> to inspect the exact episode path on the 50Y chart, then use <b>Options Screener / RS Leaders</b> for daily entry timing.</p>
+                      </div>
+                    </div>
+                  )}
 
                   {aSum.count > 0 && (
                     <div className="mhm-analog-summary" data-testid="mhm-analogs-summary">
@@ -2803,6 +2835,79 @@ export default function MarketHealthMacroStudio({
                       <span className="mhm-analog-stat">
                         Avg 12M Peak: <strong style={{ color: '#38bdf8' }}>{fmtSigned(aSum.avg_mfe_12m, 1, '%')}</strong>
                       </span>
+                    </div>
+                  )}
+
+                  {aSum.today_correlation_summary && (
+                    <div
+                      className={`mhm-analog-bridge ${aSum.consensus_tone || 'warn'}`}
+                      data-testid="mhm-analogs-today-bridge"
+                    >
+                      <div className="mhm-analog-bridge-head">
+                        <strong style={{ fontSize: 10, color: '#f8fafc', letterSpacing: '0.03em' }}>
+                          🔗 LIVE CORRELATION TO TODAY&apos;S MARKET ACTION
+                        </strong>
+                        {aSum.avg_similarity_pct != null && (
+                          <span className="mhm-analog-sim-pill">
+                            Avg Match {aSum.avg_similarity_pct}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="mhm-analog-bridge-txt">{aSum.today_correlation_summary}</div>
+                      {aSum.today_action_playbook && (
+                        <div className="mhm-analog-bridge-play">
+                          <strong>Playbook:</strong> {aSum.today_action_playbook}
+                        </div>
+                      )}
+
+                      {aSum.implied_spx && (
+                        <div className="mhm-analog-implied-grid">
+                          <div>
+                            <span>Today SPX</span>
+                            <strong>{Number(aSum.implied_spx.spx_today || 0).toLocaleString()}</strong>
+                          </div>
+                          <div>
+                            <span>3M Implied Med</span>
+                            <strong style={{ color: Number(aSum.med_3m) >= 0 ? '#00E676' : '#ff3366' }}>
+                              {Number(aSum.implied_spx.spx_3m_med || 0).toLocaleString()} ({fmtSigned(aSum.med_3m, 1, '%')})
+                            </strong>
+                          </div>
+                          <div>
+                            <span>6M Implied Med</span>
+                            <strong style={{ color: Number(aSum.med_6m) >= 0 ? '#00E676' : '#ff3366' }}>
+                              {Number(aSum.implied_spx.spx_6m_med || 0).toLocaleString()} ({fmtSigned(aSum.med_6m, 1, '%')})
+                            </strong>
+                          </div>
+                          <div>
+                            <span>12M Implied Med</span>
+                            <strong style={{ color: Number(aSum.med_12m) >= 0 ? '#00E676' : '#ff3366' }}>
+                              {Number(aSum.implied_spx.spx_12m_med || 0).toLocaleString()} ({fmtSigned(aSum.med_12m, 1, '%')})
+                            </strong>
+                          </div>
+                          <div>
+                            <span>Avg / Worst 12M DD</span>
+                            <strong style={{ color: '#ff3366' }}>
+                              {Number(aSum.implied_spx.spx_12m_dd_floor || 0).toLocaleString()} / {Number(aSum.implied_spx.spx_worst_dd_floor || 0).toLocaleString()}
+                            </strong>
+                          </div>
+                        </div>
+                      )}
+
+                      {(aSum.today_vs_analogs || []).length > 0 && (
+                        <div className="mhm-analog-align-row">
+                          <span className="mhm-analog-sub-lbl">Today vs 5-Analog Avg:</span>
+                          {aSum.today_vs_analogs.map((f) => (
+                            <span
+                              key={`align-${f.key}`}
+                              className={`mhm-analog-align-chip ${f.match_quality === 'TIGHT' ? 'tight' : f.match_quality === 'DIVERGENT' ? 'gap' : 'close'}`}
+                              title={`Standardized z-gap: ${f.avg_z_gap}σ`}
+                            >
+                              {f.match_quality === 'TIGHT' ? '✓ ' : f.match_quality === 'DIVERGENT' ? '⚠️ ' : ''}
+                              <strong>{f.label}</strong>: {f.today_val} <span style={{ color: '#64748b' }}>vs</span> {f.analog_avg}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 

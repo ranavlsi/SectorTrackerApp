@@ -1,105 +1,105 @@
 {
-  "updated_at": "2026-12-28T16:13:44",
+  "updated_at": "2026-12-31T04:22:50",
   "min_deploy_stocks": 100,
   "unique_stocks_tested": 302,
   "unique_sectors_tested": 27,
-  "walkforward_dates_total": 57,
+  "walkforward_dates_total": 58,
   "train_dates_count": 34,
-  "oos_dates_count": 23,
+  "oos_dates_count": 24,
   "oos_window": {
     "start": "2025-12-26",
-    "end": "2026-11-11"
+    "end": "2026-11-25"
   },
   "deploy_gate_passed": false,
   "gate_checks": {
     "min_stocks_100": true,
     "sector_beats_app_loose": true,
     "mtf_stocks_beats_baseline": false,
-    "emerging_engine_beats_baseline": true
+    "emerging_engine_beats_baseline": false
   },
   "sector_oos": {
     "legacy_mtf_playbook": {
-      "signal_count": 62,
-      "unique_sectors": 22,
-      "win_rate_20d": 66.13,
-      "alpha_win_rate_20d": 62.9,
-      "avg_return_20d": 2.77,
-      "avg_alpha_20d": 2.81,
-      "severe_fp_rate": 11.29
+      "signal_count": 67,
+      "unique_sectors": 23,
+      "win_rate_20d": 67.16,
+      "alpha_win_rate_20d": 61.19,
+      "avg_return_20d": 2.78,
+      "avg_alpha_20d": 2.58,
+      "severe_fp_rate": 10.45
     },
     "legacy_app_loose": {
-      "signal_count": 331,
+      "signal_count": 348,
       "unique_sectors": 27,
-      "win_rate_20d": 54.38,
-      "alpha_win_rate_20d": 47.43,
-      "avg_return_20d": 0.28,
-      "avg_alpha_20d": 0.06,
-      "severe_fp_rate": 23.26
+      "win_rate_20d": 54.6,
+      "alpha_win_rate_20d": 47.13,
+      "avg_return_20d": 0.35,
+      "avg_alpha_20d": -0.02,
+      "severe_fp_rate": 22.99
     },
     "calibrated": {
-      "signal_count": 60,
+      "signal_count": 62,
       "unique_sectors": 23,
-      "win_rate_20d": 61.67,
-      "alpha_win_rate_20d": 56.67,
-      "avg_return_20d": 1.41,
-      "avg_alpha_20d": 1.56,
-      "severe_fp_rate": 15.0
+      "win_rate_20d": 61.29,
+      "alpha_win_rate_20d": 56.45,
+      "avg_return_20d": 1.21,
+      "avg_alpha_20d": 1.24,
+      "severe_fp_rate": 16.13
     }
   },
   "mtf_stock_oos": {
     "baseline": {
-      "signal_count": 1425,
-      "unique_tickers": 267,
-      "win_rate_20d": 50.74,
-      "alpha_win_rate_20d": 51.16,
-      "avg_return_20d": -0.04,
-      "median_return_20d": 0.08,
-      "avg_alpha_20d": 0.02,
-      "severe_fp_rate": 15.58,
-      "profit_factor": 0.99
+      "signal_count": 1506,
+      "unique_tickers": 270,
+      "win_rate_20d": 50.73,
+      "alpha_win_rate_20d": 49.93,
+      "avg_return_20d": -0.01,
+      "median_return_20d": 0.04,
+      "avg_alpha_20d": -0.14,
+      "severe_fp_rate": 15.01,
+      "profit_factor": 1.0
     },
     "calibrated": {
-      "signal_count": 69,
-      "unique_tickers": 57,
-      "win_rate_20d": 57.97,
-      "alpha_win_rate_20d": 57.97,
-      "avg_return_20d": 0.56,
-      "median_return_20d": 1.16,
-      "avg_alpha_20d": 1.18,
-      "severe_fp_rate": 18.84,
-      "profit_factor": 1.17
+      "signal_count": 78,
+      "unique_tickers": 63,
+      "win_rate_20d": 56.41,
+      "alpha_win_rate_20d": 52.56,
+      "avg_return_20d": -0.12,
+      "median_return_20d": 0.83,
+      "avg_alpha_20d": 0.06,
+      "severe_fp_rate": 19.23,
+      "profit_factor": 0.96
     }
   },
   "emerging_engine_oos": {
     "baseline": {
-      "signal_count": 2188,
-      "unique_tickers": 252,
-      "win_rate_20d": 50.5,
-      "alpha_win_rate_20d": 49.5,
-      "avg_return_20d": 0.58,
-      "median_return_20d": 0.13,
-      "avg_alpha_20d": 0.37,
-      "severe_fp_rate": 19.56,
-      "profit_factor": 1.14
+      "signal_count": 2240,
+      "unique_tickers": 256,
+      "win_rate_20d": 50.31,
+      "alpha_win_rate_20d": 48.62,
+      "avg_return_20d": 0.5,
+      "median_return_20d": 0.07,
+      "avg_alpha_20d": 0.19,
+      "severe_fp_rate": 19.38,
+      "profit_factor": 1.12
     },
     "calibrated": {
-      "signal_count": 150,
-      "unique_tickers": 96,
-      "win_rate_20d": 52.67,
-      "alpha_win_rate_20d": 50.67,
-      "avg_return_20d": 0.74,
-      "median_return_20d": 0.63,
-      "avg_alpha_20d": 0.55,
-      "severe_fp_rate": 14.67,
-      "profit_factor": 1.22
+      "signal_count": 224,
+      "unique_tickers": 133,
+      "win_rate_20d": 50.0,
+      "alpha_win_rate_20d": 48.66,
+      "avg_return_20d": -0.24,
+      "median_return_20d": 0.03,
+      "avg_alpha_20d": -0.74,
+      "severe_fp_rate": 16.52,
+      "profit_factor": 0.94
     }
   },
   "discovered_limitations": [
     {
       "id": "BELOW_50SMA_FALLING_KNIFE",
       "scope": "MTF RRG Emerging Stock Picks",
-      "count": 118,
-      "description": "Legacy MTF rule triggered 118 OOS false positives trading below 50-SMA (Stage 1/early bounce failures).",
+      "count": 117,
+      "description": "Legacy MTF rule triggered 117 OOS false positives trading below 50-SMA (Stage 1/early bounce failures).",
       "remediation": "Enforced Close > rising 50-SMA and >= 0% above 200-SMA."
     },
     {
@@ -112,29 +112,29 @@
     {
       "id": "LOW_ACCUMULATION_CHOP",
       "scope": "MTF RRG Emerging Stock Picks",
-      "count": 119,
-      "description": "119 OOS false positives closed in the lower half of their 20-day range (supply overhang).",
+      "count": 121,
+      "description": "121 OOS false positives closed in the lower half of their 20-day range (supply overhang).",
       "remediation": "Required 20-day range position >= 55% and positive U/D volume balance."
     },
     {
       "id": "LOW_SCORE_NOISE_THRESHOLD",
       "scope": "emerging_leader_engine.py",
-      "count": 657,
-      "description": "Legacy `score >= 25` threshold + unverified 50-SMA slope produced 657 OOS false positives (112 below 50-SMA).",
+      "count": 681,
+      "description": "Legacy `score >= 25` threshold + unverified 50-SMA slope produced 681 OOS false positives (111 below 50-SMA).",
       "remediation": "Raised threshold to OOS-calibrated score >= 65 and gated on rising 50-SMA, RS vs SPY, and liquidity >= $100M/5M sh."
     },
     {
       "id": "UNSMOOTHED_DEEP_LAGGING_MTF_SECTOR",
       "scope": "Multi-Timeframe RRG Sectors",
-      "count": 13,
-      "description": "Legacy unsmoothed JdK RRG + Monthly-Lagging allowance produced 13 OOS sector false positives (8 from deep Monthly Lagging dead-cat bounces).",
+      "count": 15,
+      "description": "Legacy unsmoothed JdK RRG + Monthly-Lagging allowance produced 15 OOS sector false positives (8 from deep Monthly Lagging dead-cat bounces).",
       "remediation": "Applied EMA-smoothed JdK RS-Ratio/Momentum and required rising Weekly/Monthly slope + ETF > 50-SMA."
     },
     {
       "id": "RESIDUAL_CANDIDATE_DRAWDOWNS",
       "scope": "Calibrated Candidate Watchlist",
-      "count": 35,
-      "description": "35 residual OOS drawdowns (>8%) observed during broad market pullbacks.",
+      "count": 52,
+      "description": "52 residual OOS drawdowns (>8%) observed during broad market pullbacks.",
       "remediation": "Tracked continuously on next 6-hour walk-forward re-calibration cycle."
     }
   ],
@@ -186,7 +186,7 @@
       "require_above_sma50": true,
       "require_sma50_rising": false,
       "min_rs_spy_1mo": -99.0,
-      "min_rs_spy_3mo": 0.0,
+      "min_rs_spy_3mo": -99.0,
       "min_range_pos_20d": 0.5,
       "min_ud_vol_ratio": 1.05,
       "require_sector_rrg_tailwind": "w_imp_lead_d_lead"

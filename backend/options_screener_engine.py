@@ -17,7 +17,7 @@ EARNINGS_JSON_PATH = os.path.join(ROOT_DIR, 'public', 'earnings_data.json')
 SUMMARY_CACHE_JSON = os.path.join(DATA_DIR, 'options_screener_summary_cache.json')
 SUMMARY_CACHE_META = os.path.join(DATA_DIR, 'options_screener_summary_cache.meta.json')
 RTH_OVERLAY_PATH = os.path.join(DATA_DIR, 'options_rth_live_overlay.json')
-SCREENER_SUMMARY_SCHEMA_VERSION = 14
+SCREENER_SUMMARY_SCHEMA_VERSION = 16
 _DEEP_LOCK_GUARD = threading.Lock()
 _DEEP_TICKER_LOCKS: Dict[str, threading.Lock] = {}
 
@@ -1789,6 +1789,36 @@ def _build_options_screener_summary(db_mtime):
             enriched_lgs.append(it)
         lgs_out = {**lgs_raw, "top_10": enriched_lgs}
 
+    res_by_tk_all = {r["ticker"]: r for r in results}
+
+    def _enrich_live_scanner(raw_doc):
+        if not isinstance(raw_doc, dict):
+            return None
+        items = raw_doc.get("top_10") or []
+        enriched = []
+        for item in items:
+            it = dict(item)
+            rec_m = res_by_tk_all.get(str(it.get("ticker") or "").upper())
+            if rec_m:
+                it["flow_track_record"] = rec_m.get("flow_track_record")
+                it["repeat_sweep_days"] = rec_m.get("repeat_sweep_days", 0)
+                it["whale_stickiness_status"] = rec_m.get("whale_stickiness_status", "NONE")
+                it["whale_stickiness_label"] = rec_m.get("whale_stickiness_label", "")
+                it["campaign_stage"] = rec_m.get("campaign_stage", "NONE")
+            enriched.append(it)
+        return {**raw_doc, "top_10": enriched}
+
+    lbe_out = _enrich_live_scanner(rth_overlay_doc.get("live_unusual_bearish"))
+    lps_out = _enrich_live_scanner(rth_overlay_doc.get("live_put_sellers"))
+    lst_out = _enrich_live_scanner(rth_overlay_doc.get("live_stealth_accumulation"))
+    liv_out = _enrich_live_scanner(rth_overlay_doc.get("live_iv_surge"))
+    lfp_out = _enrich_live_scanner(rth_overlay_doc.get("live_gamma_flip_pins"))
+    lcw_out = _enrich_live_scanner(rth_overlay_doc.get("live_call_writers"))
+    lsr_raw = rth_overlay_doc.get("live_sector_rotation")
+    lsr_out = dict(lsr_raw) if isinstance(lsr_raw, dict) else None
+    lsc_out = _enrich_live_scanner(rth_overlay_doc.get("live_super_confluence"))
+    lvs_out = _enrich_live_scanner(rth_overlay_doc.get("live_velocity_surge"))
+
     post_flow_ledger = {
         "cohorts": ledger_full.get("cohorts") or [],
         "recent_outcomes": ledger_full.get("recent_outcomes") or [],
@@ -1821,6 +1851,15 @@ def _build_options_screener_summary(db_mtime):
         "rth_live_meta": rth_live_meta,
         "live_unusual_bullish": lub_out,
         "live_gamma_squeeze": lgs_out,
+        "live_unusual_bearish": lbe_out,
+        "live_put_sellers": lps_out,
+        "live_stealth_accumulation": lst_out,
+        "live_iv_surge": liv_out,
+        "live_gamma_flip_pins": lfp_out,
+        "live_call_writers": lcw_out,
+        "live_sector_rotation": lsr_out,
+        "live_super_confluence": lsc_out,
+        "live_velocity_surge": lvs_out,
         "post_flow_ledger": post_flow_ledger,
         "unified_calibration": unified_cal,
         "records": results

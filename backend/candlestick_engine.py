@@ -1060,6 +1060,63 @@ def _compute_all_signal_masks(o, h, l, c, atr14, prior_trends):
         elif kind == "custom":
             masks[pat["id"]] = custom_map.get(det[1], np.zeros(len(c), dtype=bool))
 
+    # Post-process Doji geometry & mutual exclusivity:
+    # TA-Lib CDLLONGLEGGEDDOJI uses OR (long upper OR long lower), wrongly firing on
+    # Dragonfly/Gravestone Dojis and overlapping generic Neutral Doji/High Wave/Spinning Top.
+    n = len(c)
+    zeros_b = np.zeros(n, dtype=bool)
+    rng = h - l
+    pos_rng = rng > 1e-8
+    upper_wick = h - np.maximum(o, c)
+    lower_wick = np.minimum(o, c) - l
+
+    four_price = masks.get("neutral_doji_four_price", zeros_b)
+
+    dragonfly_geom = pos_rng & (lower_wick >= 0.55 * rng) & (upper_wick <= 0.18 * rng) & ~four_price
+    for dk in ("bullish_dragonfly_doji", "bearish_dragonfly_doji"):
+        if dk in masks:
+            masks[dk] = masks[dk] & dragonfly_geom
+
+    gravestone_geom = pos_rng & (upper_wick >= 0.55 * rng) & (lower_wick <= 0.18 * rng) & ~four_price
+    for gk in ("bullish_gravestone_doji", "bearish_gravestone_doji"):
+        if gk in masks:
+            masks[gk] = masks[gk] & gravestone_geom
+
+    any_dragonfly = masks.get("bullish_dragonfly_doji", zeros_b) | masks.get("bearish_dragonfly_doji", zeros_b)
+    any_gravestone = masks.get("bullish_gravestone_doji", zeros_b) | masks.get("bearish_gravestone_doji", zeros_b)
+
+    lld_geom = (
+        pos_rng
+        & (upper_wick >= 0.25 * rng)
+        & (lower_wick >= 0.25 * rng)
+        & ~any_dragonfly
+        & ~any_gravestone
+        & ~four_price
+    )
+    for lk in ("bullish_long_legged_doji", "bearish_long_legged_doji", "neutral_doji_long_legged"):
+        if lk in masks:
+            masks[lk] = masks[lk] & lld_geom
+
+    any_long_legged = (
+        masks.get("bullish_long_legged_doji", zeros_b)
+        | masks.get("bearish_long_legged_doji", zeros_b)
+        | masks.get("neutral_doji_long_legged", zeros_b)
+    )
+    any_specific_doji = four_price | any_dragonfly | any_gravestone | any_long_legged
+
+    if "neutral_doji" in masks:
+        masks["neutral_doji"] = masks["neutral_doji"] & ~any_specific_doji
+    if "neutral_high_wave" in masks:
+        masks["neutral_high_wave"] = (
+            masks["neutral_high_wave"]
+            & ~any_specific_doji
+            & pos_rng
+            & (upper_wick >= 0.22 * rng)
+            & (lower_wick >= 0.22 * rng)
+        )
+    if "neutral_spinning_top" in masks:
+        masks["neutral_spinning_top"] = masks["neutral_spinning_top"] & ~any_specific_doji
+
     return masks
 
 
@@ -1120,6 +1177,7 @@ def _load_liquid_universe_duckdb(max_tickers=1800, lookback_days=240):
     try:
         import duckdb
         con = duckdb.connect()
+        con.execute("PRAGMA threads=2")
         top_df = con.execute(
             f"""
             SELECT Ticker

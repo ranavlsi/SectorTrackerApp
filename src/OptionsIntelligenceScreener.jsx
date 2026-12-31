@@ -428,6 +428,107 @@ const OPTIONS_SCREENER_GUIDE = {
       trigger: 'Daily Options Notional Volume ≥ $5.0 Billion',
       explanation: 'Index/Mega-cap liquidity anchor (e.g., NVDA, TSLA, AAPL, SPY, QQQ) where multi-billion-dollar options gamma and delta flows dictate broader sector and index rebalancing.'
     }
+  ],
+  liveFlow: [
+    {
+      id: 'unusual',
+      badge: '🔥 Top 10 Unusual Calls',
+      color: '#34d399',
+      formula: 'Calls today (since 9:30 AM ET) · ASK_SIDE / ABOVE_MID · Tier 1: Vol ≥ 150, Prem ≥ $50K, Vol/OI ≥ 1.25× (or Vol ≥ 300, Prem ≥ $150K, Vol/OI ≥ 0.65×) · Call Share ≥ 55%',
+      meaning: 'Highlights aggressive, fresh institutional call buying printing on the offer with volume surging relative to open interest.',
+      badges: 'STRIKE LADDER (rolling up strikes) · RELOADING xN (repeat intraday waves) · AT WHALE COST (spot near first-spotted entry) · Opt P&L% vs contract VWAP',
+      playbook: 'Prioritize Tier-1 ASK_SIDE names at AT WHALE COST or CONFIRMING (+1.2% to +3.5%) with positive stock drift and high call share; avoid chasing EXTENDED (> +3.5%) entries.'
+    },
+    {
+      id: 'gamma',
+      badge: '⚡ Top 10 Gamma Squeezes',
+      color: '#c084fc',
+      formula: '0–14 DTE Call Vol ≥ 300, Prem ≥ $35K, Call Share ≥ 60%, Day% ≥ -0.75% · Within −4.5% to +3.5% of Call Wall (or Neg-GEX + Day% ≥ +1.2% + $75K prem)',
+      meaning: 'Spots short-dated call buying hammering or breaking the Call Wall where dealers must buy shares to stay delta-hedged.',
+      badges: 'WALL ROLL ($old→$new Call Wall shifting higher) · CALL WALL BREAK · HAMMERING WALL · NEG-GEX IGNITION · WAVES xN',
+      playbook: 'Highest conviction occurs on CALL WALL BREAK or WALL ROLL with repeat waves (x2+) and green Opt P&L% vs session VWAP; manage tightly if spot pulls back under the wall.'
+    },
+    {
+      id: 'bearish_puts',
+      badge: '🩸 Top 10 Bearish Puts',
+      color: '#fb7185',
+      formula: 'Puts today · ASK_SIDE / ABOVE_MID · Strike 65%–105% of spot · Tier 1 Vol/Prem/Vol-OI floors · Ticker Put Share ≥ 45%',
+      meaning: 'Mirror of Unusual Calls — surfaces aggressive downside put sweeps, hedging surges, and breakdowns below dealer Put Walls.',
+      badges: 'PUT WALL BREAK (spot ≤ Put Wall) · NEG-GEX CRASH (short-gamma air-pocket) · PUT SWEEP · Live PW distance & Opt P&L%',
+      playbook: 'Watch PUT WALL BREAK + NEG-GEX CRASH for downside continuation or hedge timing; treat isolated sweeps on strong green tickers above Put Wall cautiously as insurance.'
+    },
+    {
+      id: 'put_sellers',
+      badge: '🏦 Top 10 Put Sellers',
+      color: '#22d3ee',
+      formula: 'Strict BID_SIDE Puts (0–65 DTE, 72%–102% of spot) · Vol ≥ 75 & Prem ≥ $25K (early-bell scaled 9:30–10:00 AM ET)',
+      meaning: 'Identifies smart-money institutions selling OTM puts on the bid to collect premium and establish a structural price floor.',
+      badges: 'DIP FLOOR BUILDER (selling puts on red days) · DEFENDING PUT WALL (within 3% of Put Wall) · BULLISH PUT WRITE · Breakeven (BE) & Cushion%',
+      playbook: 'Use the written strike and breakeven (Strike − VWAP) as institutional support zones for bullish pullbacks or bull put credit spreads.'
+    },
+    {
+      id: 'stealth',
+      badge: '🤫 Top 10 Stealth Flow',
+      color: '#fbbf24',
+      formula: 'Flat Price (|Day%| ≤ 1.25%) · ASK_SIDE / ABOVE_MID Sweeps · Vol ≥ 100, Prem ≥ $35K, Vol/OI ≥ 0.75× (or Pace ≥ 1.75×) · Aligned ticker flow (≥ 58% C or ≥ 55% P)',
+      meaning: 'Catches quiet whale accumulation or distribution while the underlying stock is still flat — before the breakout or breakdown hits scanners.',
+      badges: 'FLAT COIL (|Day%| ≤ 0.5%) · STEALTH LOAD · BULLISH / BEARISH direction tag · WAVES xN',
+      playbook: 'Add to live intraday watchlists and wait for a range break (PMH/ORB/VWAP) in the direction of the hidden sweep to enter before chasing extended moves.'
+    },
+    {
+      id: 'iv_surge',
+      badge: '💣 Top 10 IV Surge',
+      color: '#fb923c',
+      formula: 'Live 30D ATM IV vs prior-session baseline: ≥ +3.0 IV pts AND ≥ +8.0% relative jump · Volume ≥ 400 contracts (early-bell scaled)',
+      meaning: 'Detects sudden intraday implied volatility bidding — often signaling unannounced news, M&A rumors, FDA/trial leaks, or approaching binary events.',
+      badges: 'RUMOR / EVENT POP (≥ +20% rel while spot calm) · VOL EXPANSION (≥ +15% rel) · INVERTED TERM (30D IV > 90D IV × 1.03)',
+      playbook: 'Respect binary risk: avoid naked short premium on INVERTED TERM spikes, size smaller on directional trades, and check news/catalyst feeds immediately.'
+    },
+    {
+      id: 'flip_pins',
+      badge: '🧲 Top 10 Flip & Pins',
+      color: '#60a5fa',
+      formula: 'Gamma Flip Cross (prior spot & live spot straddling GF, or |spot−GF| ≤ 0.75%) · OR Pin Magnet (Net GEX > 0, within 0.65% of Call Wall / Put Wall / Max Pain)',
+      meaning: 'Tracks stocks crossing the dealer hedging regime boundary (dampening ↔ accelerating) or magnetically pinned near major OpEx strikes.',
+      badges: 'FLIPPED NEG-GEX (vol expansion risk) · FLIPPED LONG-GEX (stabilizing) · TESTING GAMMA FLIP · CALL WALL PIN · PUT WALL PIN · MAX PAIN PIN',
+      playbook: 'On FLIPPED NEG-GEX expect wider intraday swings and failed mean-reversion; on OpEx PINS expect choppy range-bound action favorable for defined-risk iron condors/butterflies.'
+    },
+    {
+      id: 'call_writers',
+      badge: '⚠️ Top 10 Call Writers',
+      color: '#f472b6',
+      formula: 'Strict BID_SIDE Calls (0–65 DTE, 98%–130% of spot) · Vol ≥ 75 & Prem ≥ $25K (early-bell scaled 9:30–10:00 AM ET)',
+      meaning: 'Reveals institutions selling OTM calls on the bid into strength or at the Call Wall — signaling upside resistance and call overwriting.',
+      badges: 'CAPPING AT WALL (within 3% of Call Wall) · SELLING INTO RALLY (green day ≥ +0.5%) · CALL OVERWRITE',
+      playbook: 'Use as a take-profit / trim signal on extended longs or avoid chasing breakouts straight into heavy institutional call supply.'
+    },
+    {
+      id: 'sector_flow',
+      badge: '🌊 Sector Flow & Divergences',
+      color: '#2dd4bf',
+      formula: 'Rolls up live call $ vs put $ premium across all 250 chains by GICS sector · Divergences: Red ≤ −0.75% w/ ≥ 68% C ($120K+) or Green ≥ +0.75% w/ ≥ 60% P ($120K+)',
+      meaning: 'Shows real-time institutional sector rotation (net call minus put dollars) and spots single-stock price-vs-flow disagreements.',
+      badges: 'KPI Strip (Total Call $, Put $, Net Market $) · Diverging Green/Red Sector Bars + Top Leader · RED STOCK / WHALE CALLS · GREEN STOCK / WHALE PUTS',
+      playbook: 'Favor longs inside net-positive sectors with high bull/bear ticker breadth and monitor RED STOCK / WHALE CALLS for reversal bounces (or GREEN / WHALE PUTS for fade risk).'
+    },
+    {
+      id: 'super_confluence',
+      badge: '🏆 Top 10 Super-Confluence',
+      color: '#fbbf24',
+      formula: 'Multi-Scanner Overlap across all 9 live pools (Unusual Calls, Gamma Squeeze, Put Sellers, Bearish Puts, Call Writers, Stealth, IV Surge, Flip/Pins, Divergences) · Signal Count ≥ 2',
+      meaning: 'Surfaces A++ institutional consensus setups where multiple independent options flow signals fire on the exact same ticker simultaneously.',
+      badges: 'BULLISH A++ (2+ bull, 0 bear) · BEARISH A++ (2+ bear, 0 bull) · VOL CONFLUENCE · BATTLEGROUND (bull vs bear conflict) · N× OVERLAP',
+      playbook: 'Focus highest conviction on 3×+ BULLISH A++ (e.g. Unusual Calls + Gamma Squeeze + Put Sellers) or BEARISH A++; treat BATTLEGROUND tickers as volatile chop or range-expansion plays.'
+    },
+    {
+      id: 'velocity_10m',
+      badge: '⏱️ Top 10 Last 10m Surge',
+      color: '#a3e635',
+      formula: 'Rolling delta vs snapshot closest to 10 min ago (ΔVol, Δ$, ΔSpot%) · Pace Accel = (ΔVol / WindowMin) ÷ (DayVol / MinsSinceOpen)',
+      meaning: 'Cuts through stale morning sweeps to show which non-ETF stocks are experiencing the biggest fresh burst of options flow RIGHT NOW.',
+      badges: 'CALL SURGE (≥ 62% ΔC) · PUT SURGE (≤ 38% ΔC) · TWO-WAY BURST · 🔥 X.X× ACCEL · ΔSpot% reaction over the exact measured window',
+      playbook: 'Pair with the header "Full Day | Last 10m" sort toggle on any tab to spot midday rotations, news hits, and Power Hour ignitions as they begin.'
+    }
   ]
 };
 
@@ -457,7 +558,8 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
   const [showMoneyFlowBrief, setShowMoneyFlowBrief] = useState(true);
   const [showSpyQqqPulse, setShowSpyQqqPulse] = useState(true);
   const [showLiveUnusualBullish, setShowLiveUnusualBullish] = useState(true);
-  const [liveStripMode, setLiveStripMode] = useState('unusual'); // 'unusual' | 'gamma'
+  const [liveStripMode, setLiveStripMode] = useState('unusual'); // 11 live flow modes
+  const [liveSortMode, setLiveSortMode] = useState('full_day'); // 'full_day' | 'velocity_10m'
   const [showLedgerOutcomes, setShowLedgerOutcomes] = useState(false);
   const [showSectorStrip, setShowSectorStrip] = useState(true);
   const [setupFeedbackMap, setSetupFeedbackMap] = useState({});
@@ -1494,19 +1596,143 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
         );
       })()}
 
-      {/* TOP 10 LIVE BULLISH UNUSUAL CALLS / GAMMA SQUEEZES (SINCE MARKET OPEN) */}
+      {/* TOP 10 LIVE FLOW SCANNERS (11 MODES · SINCE 9:30 AM ET + LAST 10M VELOCITY) */}
       {data?.rth_live_meta && (() => {
         const lub = data?.live_unusual_bullish || {};
         const lgs = data?.live_gamma_squeeze || {};
+        const lbe = data?.live_unusual_bearish || {};
+        const lps = data?.live_put_sellers || {};
+        const lst = data?.live_stealth_accumulation || {};
+        const liv = data?.live_iv_surge || {};
+        const lfp = data?.live_gamma_flip_pins || {};
+        const lcw = data?.live_call_writers || {};
+        const lsr = data?.live_sector_rotation || {};
+        const lsc = data?.live_super_confluence || {};
+        const lvs = data?.live_velocity_surge || {};
         const rthMeta = data?.rth_live_meta || {};
+
+        const sortLive = (arr) => {
+          const list = Array.isArray(arr) ? [...arr] : [];
+          if (liveSortMode !== 'velocity_10m') return list;
+          return list.sort((a, b) => {
+            const dp = Number(b?.delta_10m_prem || 0) - Number(a?.delta_10m_prem || 0);
+            if (Math.abs(dp) > 0.5) return dp;
+            return Number(b?.delta_10m_vol || 0) - Number(a?.delta_10m_vol || 0);
+          });
+        };
+
         const topUnusual = Array.isArray(lub.top_10) && lub.top_10.length > 0
           ? lub.top_10
           : (Array.isArray(lub.top_5) ? lub.top_5 : []);
         const topGamma = Array.isArray(lgs.top_10) ? lgs.top_10 : [];
+        const topBearish = Array.isArray(lbe.top_10) ? lbe.top_10 : [];
+        const topPutSellers = Array.isArray(lps.top_10) ? lps.top_10 : [];
+        const topStealth = Array.isArray(lst.top_10) ? lst.top_10 : [];
+        const topIvSurge = Array.isArray(liv.top_10) ? liv.top_10 : [];
+        const topFlipPins = Array.isArray(lfp.top_10) ? lfp.top_10 : [];
+        const topCallWriters = Array.isArray(lcw.top_10) ? lcw.top_10 : [];
+        const topSuper = Array.isArray(lsc.top_10) ? lsc.top_10 : [];
+        const topVelocity = Array.isArray(lvs.top_10) ? lvs.top_10 : [];
+        const sectorList = Array.isArray(lsr.sectors) ? lsr.sectors : [];
+        const divList = Array.isArray(lsr.divergences) ? lsr.divergences : [];
+
         const isGammaMode = liveStripMode === 'gamma';
-        const activeMeta = isGammaMode ? lgs : lub;
-        const activeItems = isGammaMode ? topGamma : topUnusual;
+        const fmtPrem = (val) => {
+          const n = Number(val || 0);
+          const abs = Math.abs(n);
+          const sign = n < 0 ? '-' : '';
+          if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+          return `${sign}$${Math.round(abs / 1e3)}K`;
+        };
+
+        const modeDefs = [
+          { key: 'super_confluence', label: '🏆 Super-Confluence', count: topSuper.length, activeCls: 'active-super', meta: lsc, qualLabel: 'confluence', items: topSuper, accent: '#fde68a', accentBg: 'rgba(245,158,11,0.18)', accentBd: 'rgba(251,191,36,0.52)' },
+          { key: 'velocity_10m', label: '⏱️ Last 10m Surge', count: topVelocity.length, activeCls: 'active-velocity', meta: lvs, qualLabel: 'surge', items: topVelocity, accent: '#bef264', accentBg: 'rgba(132,204,22,0.16)', accentBd: 'rgba(163,230,53,0.48)' },
+          { key: 'unusual', label: '🔥 Unusual Calls', count: topUnusual.length, activeCls: 'active-unusual', meta: lub, qualLabel: 'bullish', items: topUnusual, accent: '#34d399', accentBg: 'rgba(16,185,129,0.16)', accentBd: 'rgba(16,185,129,0.45)' },
+          { key: 'gamma', label: '⚡ Gamma Squeezes', count: topGamma.length, activeCls: 'active-gamma', meta: lgs, qualLabel: 'squeeze', items: topGamma, accent: '#d8b4fe', accentBg: 'rgba(168,85,247,0.16)', accentBd: 'rgba(168,85,247,0.45)' },
+          { key: 'bearish_puts', label: '🩸 Bearish Puts', count: topBearish.length, activeCls: 'active-bearish', meta: lbe, qualLabel: 'bearish', items: topBearish, accent: '#fda4af', accentBg: 'rgba(244,63,94,0.16)', accentBd: 'rgba(251,113,133,0.45)' },
+          { key: 'put_sellers', label: '🏦 Put Sellers', count: topPutSellers.length, activeCls: 'active-put-sell', meta: lps, qualLabel: 'put-seller', items: topPutSellers, accent: '#67e8f9', accentBg: 'rgba(6,182,212,0.16)', accentBd: 'rgba(34,211,238,0.45)' },
+          { key: 'stealth', label: '🤫 Stealth Flow', count: topStealth.length, activeCls: 'active-stealth', meta: lst, qualLabel: 'stealth', items: topStealth, accent: '#fcd34d', accentBg: 'rgba(245,158,11,0.16)', accentBd: 'rgba(251,191,36,0.45)' },
+          { key: 'iv_surge', label: '💣 IV Surge', count: topIvSurge.length, activeCls: 'active-iv-surge', meta: liv, qualLabel: 'IV-surge', items: topIvSurge, accent: '#fdba74', accentBg: 'rgba(249,115,22,0.16)', accentBd: 'rgba(251,146,60,0.45)' },
+          { key: 'flip_pins', label: '🧲 Flip & Pins', count: topFlipPins.length, activeCls: 'active-flip-pin', meta: lfp, qualLabel: 'flip/pin', items: topFlipPins, accent: '#93c5fd', accentBg: 'rgba(59,130,246,0.16)', accentBd: 'rgba(96,165,250,0.45)' },
+          { key: 'call_writers', label: '⚠️ Call Writers', count: topCallWriters.length, activeCls: 'active-call-write', meta: lcw, qualLabel: 'call-writer', items: topCallWriters, accent: '#f9a8d4', accentBg: 'rgba(236,72,153,0.16)', accentBd: 'rgba(244,114,182,0.45)' },
+          { key: 'sector_flow', label: '🌊 Sector Flow', count: sectorList.length, activeCls: 'active-sector', meta: lsr, qualLabel: 'sector', items: sectorList, accent: '#5eead4', accentBg: 'rgba(20,184,166,0.16)', accentBd: 'rgba(45,212,191,0.45)' },
+        ];
+        const curDef = modeDefs.find((m) => m.key === liveStripMode) || modeDefs[0];
+        const activeMeta = curDef.meta || {};
+        const activeItems = curDef.items || [];
         const isLiveRth = Boolean(rthMeta.live_rth_active);
+
+        const renderEmpty = (msg) => (
+          <div className="opt-live-unusual-empty">
+            <span>{msg}</span>
+            <button
+              type="button"
+              className="opt-live-unusual-btn"
+              onClick={handleRthTopRefresh}
+              disabled={rthRefreshing || dumping}
+            >
+              {rthRefreshing ? 'Scanning...' : '⚡ Scan Now'}
+            </button>
+          </div>
+        );
+
+        const renderVelAndConfBadges = (item) => {
+          const confCnt = Number(item?.confluence_count || 0);
+          const confTags = Array.isArray(item?.confluence_tags) ? item.confluence_tags : [];
+          const dPrem = Number(item?.delta_10m_prem || 0);
+          const wMin = Math.round(Number(item?.delta_10m_window_min || 10));
+          const accel = Number(item?.velocity_accel || 1);
+          const hasDelta = Boolean(item?.has_delta_baseline);
+          if (confCnt < 2 && dPrem < 25000) return null;
+          return (
+            <div className="opt-lu-meta-badges">
+              {confCnt >= 2 && (
+                <span
+                  className="opt-lu-conf-pill"
+                  title={`Overlapping live scanners: ${confTags.join(' · ')}`}
+                >
+                  🏆 {confCnt}× Overlap
+                </span>
+              )}
+              {dPrem >= 25000 && (
+                <span
+                  className="opt-lu-vel-pill"
+                  title={hasDelta ? `Fresh flow in the last ${wMin} min (${accel.toFixed(1)}× session avg pace)` : 'Estimated 10-min pace (waiting for next scan delta)'}
+                >
+                  ⏱️ +{fmtPrem(dPrem)}/{wMin}m{hasDelta && accel >= 1.3 ? ` (${accel.toFixed(1)}×)` : ''}
+                </span>
+              )}
+            </div>
+          );
+        };
+
+        const renderCardHead = (item, idx, rankStyle, scoreStyle, scoreTitle) => {
+          const chg = item.day_change_pct != null ? Number(item.day_change_pct) : null;
+          return (
+            <div>
+              <div className="opt-lu-row">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
+                  <span className="opt-lu-rank" style={rankStyle}>#{idx + 1}</span>
+                  <strong style={{ fontSize: '0.94rem', color: '#f8fafc' }}>{item.ticker}</strong>
+                  <span style={{ fontSize: '0.73rem', color: '#cbd5e1', fontFamily: 'monospace' }}>
+                    ${Number(item.spot_price || 0).toFixed(2)}
+                  </span>
+                  {chg != null && (
+                    <span style={{ fontSize: '0.66rem', fontWeight: 700, fontFamily: 'monospace', color: chg >= 0 ? '#34d399' : '#f87171' }}>
+                      {chg >= 0 ? '+' : ''}{chg.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                <span className="opt-lu-score" style={scoreStyle} title={scoreTitle}>
+                  {Math.round(item.score || 0)}
+                </span>
+              </div>
+              {liveStripMode !== 'super_confluence' && liveStripMode !== 'velocity_10m' && renderVelAndConfBadges(item)}
+            </div>
+          );
+        };
+
         return (
           <div
             className={`opt-live-unusual-panel ${isGammaMode ? 'opt-live-gamma-panel' : ''}`}
@@ -1515,22 +1741,17 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
             <div className="opt-live-unusual-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
                 <div className="opt-live-mode-tabs" data-testid="live-strip-mode-toggle">
-                  <button
-                    type="button"
-                    data-testid="live-mode-unusual"
-                    className={`opt-live-mode-tab ${!isGammaMode ? 'active-unusual' : ''}`}
-                    onClick={() => setLiveStripMode('unusual')}
-                  >
-                    🔥 Top 10 Unusual Calls ({topUnusual.length})
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="live-mode-gamma"
-                    className={`opt-live-mode-tab ${isGammaMode ? 'active-gamma' : ''}`}
-                    onClick={() => setLiveStripMode('gamma')}
-                  >
-                    ⚡ Top 10 Gamma Squeezes ({topGamma.length})
-                  </button>
+                  {modeDefs.map((m) => (
+                    <button
+                      key={m.key}
+                      type="button"
+                      data-testid={`live-mode-${m.key}`}
+                      className={`opt-live-mode-tab ${liveStripMode === m.key ? m.activeCls : ''}`}
+                      onClick={() => setLiveStripMode(m.key)}
+                    >
+                      {m.label} ({m.count})
+                    </button>
+                  ))}
                 </div>
                 <span
                   data-testid="live-unusual-status-pill"
@@ -1540,15 +1761,9 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                     fontFamily: 'monospace',
                     padding: '2px 8px',
                     borderRadius: '999px',
-                    background: isLiveRth
-                      ? (isGammaMode ? 'rgba(168,85,247,0.16)' : 'rgba(16,185,129,0.16)')
-                      : 'rgba(148,163,184,0.14)',
-                    color: isLiveRth ? (isGammaMode ? '#d8b4fe' : '#34d399') : '#cbd5e1',
-                    border: `1px solid ${
-                      isLiveRth
-                        ? (isGammaMode ? 'rgba(168,85,247,0.45)' : 'rgba(16,185,129,0.45)')
-                        : 'rgba(148,163,184,0.3)'
-                    }`,
+                    background: isLiveRth ? curDef.accentBg : 'rgba(148,163,184,0.14)',
+                    color: isLiveRth ? curDef.accent : '#cbd5e1',
+                    border: `1px solid ${isLiveRth ? curDef.accentBd : 'rgba(148,163,184,0.3)'}`,
                   }}
                 >
                   {isLiveRth
@@ -1557,18 +1772,52 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                 </span>
                 {activeMeta.total_qualifying_tickers > 0 && (
                   <span style={{ fontSize: '0.66rem', color: '#94a3b8', fontFamily: 'monospace' }}>
-                    {activeMeta.total_qualifying_tickers} {isGammaMode ? 'squeeze' : 'bullish'} ticker{activeMeta.total_qualifying_tickers === 1 ? '' : 's'} qualified
+                    {curDef.key === 'sector_flow'
+                      ? `${activeMeta.total_qualifying_tickers} sector${activeMeta.total_qualifying_tickers === 1 ? '' : 's'} active`
+                      : `${activeMeta.total_qualifying_tickers} ${curDef.qualLabel} ticker${activeMeta.total_qualifying_tickers === 1 ? '' : 's'} qualified`}
                     {activeMeta.strict_count != null && activeItems.length > 0 ? ` (${activeMeta.strict_count}/${activeItems.length} strict)` : ''}
                   </span>
                 )}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                {liveStripMode !== 'sector_flow' && liveStripMode !== 'velocity_10m' && (
+                  <div className="opt-live-sort-toggle" data-testid="live-velocity-sort-toggle" title="Toggle ranking between Full Day conviction and Last 10-Min live flow surge">
+                    <button
+                      type="button"
+                      data-testid="live-sort-full_day"
+                      className={`opt-live-sort-btn ${liveSortMode === 'full_day' ? 'active-day' : ''}`}
+                      onClick={() => setLiveSortMode('full_day')}
+                    >
+                      📊 Full Day
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="live-sort-velocity_10m"
+                      className={`opt-live-sort-btn ${liveSortMode === 'velocity_10m' ? 'active' : ''}`}
+                      onClick={() => setLiveSortMode('velocity_10m')}
+                    >
+                      ⏱️ Last 10m
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  data-testid="live-flow-guide-btn"
+                  className="opt-live-unusual-btn"
+                  onClick={() => {
+                    setGuideTab('liveFlow');
+                    setShowGuideModal(true);
+                  }}
+                  title="Open guide explaining all 11 Live Flow Scanners, formulas, badges & playbooks"
+                >
+                  ℹ️ Guide
+                </button>
                 <button
                   type="button"
                   className="opt-live-unusual-btn"
                   onClick={handleRthTopRefresh}
                   disabled={rthRefreshing || dumping}
-                  title="Scan Top-250 live chains for fresh bullish unusual calls & gamma squeezes since 9:30 AM ET"
+                  title="Scan Top-250 live chains for all 11 intraday options flow signals since 9:30 AM ET"
                 >
                   {rthRefreshing ? 'Scanning...' : '⚡ Refresh'}
                 </button>
@@ -1583,10 +1832,162 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
             </div>
 
             {showLiveUnusualBullish && (
-              isGammaMode ? (
+              liveStripMode === 'super_confluence' ? (
+                topSuper.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topSuper).map((sc, idx) => {
+                      const isBullA = sc.alignment === 'BULLISH_A_PLUS';
+                      const isBearA = sc.alignment === 'BEARISH_A_PLUS';
+                      const isBattle = sc.alignment === 'BATTLEGROUND';
+                      const borderC = isBullA ? 'rgba(251,191,36,0.55)' : isBearA ? 'rgba(244,63,94,0.5)' : isBattle ? 'rgba(168,85,247,0.45)' : 'rgba(56,189,248,0.42)';
+                      const ngVal = Number(sc.net_gex || 0);
+                      const sigs = Array.isArray(sc.signals) ? sc.signals : [];
+                      return (
+                        <div
+                          key={`super-${sc.ticker}-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`live-super-card-${idx + 1}`}
+                          className="opt-live-unusual-card"
+                          style={{ borderColor: borderC }}
+                          onClick={() => handleOpenDeepAnalytics(sc.ticker, 'strike_curve')}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(sc.ticker, 'strike_curve'); }}
+                        >
+                          {renderCardHead(
+                            sc,
+                            idx,
+                            { color: '#fde68a', background: 'rgba(245,158,11,0.2)' },
+                            { color: '#fde68a', background: 'rgba(245,158,11,0.22)', borderColor: 'rgba(251,191,36,0.55)' },
+                            'Super-Confluence Score'
+                          )}
+                          <div className="opt-lu-badges-row">
+                            <span
+                              className="opt-lu-mini-pill"
+                              style={{
+                                color: isBullA ? '#fde68a' : isBearA ? '#fda4af' : isBattle ? '#d8b4fe' : '#7dd3fc',
+                                background: isBullA ? 'rgba(245,158,11,0.2)' : isBearA ? 'rgba(244,63,94,0.18)' : isBattle ? 'rgba(168,85,247,0.18)' : 'rgba(14,165,233,0.18)',
+                                borderColor: borderC,
+                                fontWeight: 800,
+                              }}
+                            >
+                              {sc.alignment_label}
+                            </span>
+                            <span className="opt-lu-conf-pill">{sc.signal_count}× OVERLAP</span>
+                          </div>
+                          <div className="opt-lu-badges-row" style={{ marginTop: 2 }}>
+                            {sigs.map((sg) => (
+                              <span
+                                key={sg.key}
+                                className="opt-lu-mini-pill"
+                                style={{
+                                  color: sg.polarity === 'BULL' ? '#6ee7b7' : sg.polarity === 'BEAR' ? '#fda4af' : '#fcd34d',
+                                  background: sg.polarity === 'BULL' ? 'rgba(16,185,129,0.13)' : sg.polarity === 'BEAR' ? 'rgba(244,63,94,0.13)' : 'rgba(245,158,11,0.13)',
+                                  borderColor: sg.polarity === 'BULL' ? 'rgba(16,185,129,0.38)' : sg.polarity === 'BEAR' ? 'rgba(244,63,94,0.38)' : 'rgba(245,158,11,0.38)',
+                                }}
+                              >
+                                {sg.badge}
+                              </span>
+                            ))}
+                          </div>
+                          {sc.best_contract && (
+                            <div className="opt-lu-metrics">
+                              <strong style={{ color: isBearA ? '#fb7185' : '#34d399' }}>
+                                ${sc.best_contract.strike}{sc.best_contract.opt_code} ({sc.best_contract.dte}d)
+                              </strong>
+                              <span style={{ color: '#94a3b8' }}>
+                                {fmtPrem(sc.best_contract.est_premium)} · GEX {ngVal >= 0 ? '+' : '-'}${Math.abs(ngVal).toFixed(1)}M
+                              </span>
+                            </div>
+                          )}
+                          <div className="opt-lu-footer">
+                            <span style={{ color: '#7dd3fc', fontWeight: 700 }}>{sc.ticker_call_pct != null ? `${sc.ticker_call_pct}% C` : sc.sector}</span>
+                            {(sc.call_wall || sc.put_wall) && (
+                              <span style={{ color: '#94a3b8' }}>CW ${sc.call_wall || '—'} · PW ${sc.put_wall || '—'}</span>
+                            )}
+                            {Number(sc.delta_10m_prem || 0) >= 25000 && (
+                              <span className="opt-lu-vel-pill" style={{ marginLeft: 'auto' }}>
+                                +{fmtPrem(sc.delta_10m_prem)}/{Math.round(sc.delta_10m_window_min || 10)}m
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : renderEmpty('Super-Confluence flags tickers firing on 2+ live options scanners simultaneously during RTH.')
+              ) : liveStripMode === 'velocity_10m' ? (
+                topVelocity.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {topVelocity.map((vl, idx) => {
+                      const isCallS = vl.direction === 'CALL_SURGE';
+                      const isPutS = vl.direction === 'PUT_SURGE';
+                      const dSp = Number(vl.delta_spot_pct || 0);
+                      const winM = Math.round(Number(vl.delta_10m_window_min || 10));
+                      return (
+                        <div
+                          key={`vel-${vl.ticker}-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`live-velocity-card-${idx + 1}`}
+                          className="opt-live-unusual-card"
+                          style={{ borderColor: isCallS ? 'rgba(132,204,22,0.45)' : isPutS ? 'rgba(244,63,94,0.42)' : 'rgba(56,189,248,0.4)' }}
+                          onClick={() => handleOpenDeepAnalytics(vl.ticker)}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(vl.ticker); }}
+                        >
+                          {renderCardHead(
+                            vl,
+                            idx,
+                            { color: '#bef264', background: 'rgba(132,204,22,0.18)' },
+                            { color: '#bef264', background: 'rgba(132,204,22,0.2)', borderColor: 'rgba(163,230,53,0.5)' },
+                            'Live 10m Velocity Score'
+                          )}
+                          <div className="opt-lu-metrics">
+                            <strong style={{ color: '#bef264' }}>+{fmtPrem(vl.delta_10m_prem)} / {winM}m</strong>
+                            <span style={{ color: '#94a3b8' }}>
+                              +{Number(vl.delta_10m_vol || 0).toLocaleString()} vol · ΔSpot{' '}
+                              <strong style={{ color: dSp >= 0 ? '#34d399' : '#f87171' }}>
+                                {dSp >= 0 ? '+' : ''}{dSp.toFixed(2)}%
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="opt-lu-badges-row">
+                            <span
+                              className="opt-lu-mini-pill"
+                              style={{
+                                color: isCallS ? '#6ee7b7' : isPutS ? '#fda4af' : '#7dd3fc',
+                                background: isCallS ? 'rgba(16,185,129,0.15)' : isPutS ? 'rgba(244,63,94,0.15)' : 'rgba(14,165,233,0.15)',
+                                borderColor: isCallS ? 'rgba(16,185,129,0.4)' : isPutS ? 'rgba(244,63,94,0.4)' : 'rgba(14,165,233,0.4)',
+                              }}
+                            >
+                              {vl.direction_label}
+                            </span>
+                            <span className="opt-lu-vel-pill">{vl.pace_label}</span>
+                            {Number(vl.confluence_count || 0) >= 2 && (
+                              <span className="opt-lu-conf-pill">🏆 {vl.confluence_count}×</span>
+                            )}
+                          </div>
+                          <div className="opt-lu-footer">
+                            <span style={{ color: isCallS ? '#6ee7b7' : isPutS ? '#fda4af' : '#cbd5e1', fontWeight: 700 }}>
+                              {vl.delta_10m_call_pct}% ΔCalls
+                            </span>
+                            {vl.top_contract && (
+                              <span style={{ color: '#fde68a', fontFamily: 'monospace' }}>
+                                ${vl.top_contract.strike}{vl.top_contract.opt_code} ({vl.top_contract.dte}d)
+                              </span>
+                            )}
+                            <span style={{ color: '#64748b', marginLeft: 'auto' }}>
+                              {vl.has_delta_baseline ? (lvs.baseline_time_et ? `vs ${lvs.baseline_time_et}` : `${winM}m Δ`) : 'Pace'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : renderEmpty('Last 10-Min Velocity Surge captures real ΔVol/Δ$ bursts between live RTH scans.')
+              ) : liveStripMode === 'gamma' ? (
                 topGamma.length > 0 ? (
                   <div className="opt-live-unusual-grid">
-                    {topGamma.map((g, idx) => {
+                    {sortLive(topGamma).map((g, idx) => {
                       const chg = g.day_change_pct != null ? Number(g.day_change_pct) : null;
                       const premVal = Number(g.short_dte_call_prem || g.est_premium || 0);
                       const premStr = premVal >= 1e6
@@ -1632,6 +2033,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                               {Math.round(g.score || 0)}
                             </span>
                           </div>
+                          {renderVelAndConfBadges(g)}
 
                           <div className="opt-lu-contract">
                             <span style={{ color: '#e9d5ff' }}>
@@ -1748,9 +2150,424 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                     </button>
                   </div>
                 )
+              ) : liveStripMode === 'bearish_puts' ? (
+                topBearish.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topBearish).map((b, idx) => {
+                      const isAsk = b.execution_side === 'ASK_SIDE';
+                      const pwVal = b.put_wall != null ? Number(b.put_wall) : null;
+                      return (
+                        <div
+                          key={`bear-${b.ticker}-${b.contract}-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`live-bearish-card-${idx + 1}`}
+                          className="opt-live-unusual-card"
+                          style={{ borderColor: 'rgba(244,63,94,0.34)' }}
+                          onClick={() => handleOpenDeepAnalytics(b.ticker, 'strike_curve')}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(b.ticker, 'strike_curve'); }}
+                        >
+                          {renderCardHead(b, idx, { color: '#fda4af', background: 'rgba(244,63,94,0.16)' }, { color: '#fda4af', background: 'rgba(244,63,94,0.2)', borderColor: 'rgba(251,113,133,0.45)' }, 'Bearish Put Flow Score')}
+                          <div className="opt-lu-contract">
+                            <span style={{ color: '#fecdd3' }}>${b.strike}P · {String(b.expiration || '').slice(5)} ({b.dte}d)</span>
+                            <span className="opt-lu-otm" style={{ color: '#fda4af', borderColor: 'rgba(244,63,94,0.35)', background: 'rgba(244,63,94,0.14)' }}>
+                              {b.otm_pct >= 0 ? `${b.otm_pct}% OTM` : `${Math.abs(b.otm_pct)}% ITM`}
+                            </span>
+                          </div>
+                          <div className="opt-lu-metrics">
+                            <strong style={{ color: '#fb7185' }}>{fmtPrem(b.est_premium)}</strong>
+                            <span style={{ color: '#94a3b8' }}>
+                              {Number(b.today_vol || 0).toLocaleString()} vol / {Number(b.open_interest || 0).toLocaleString()} OI ({b.vol_oi_ratio}x)
+                            </span>
+                          </div>
+                          <div className="opt-lu-badges-row">
+                            <span className="opt-lu-mini-pill" style={{ color: '#fda4af', background: 'rgba(244,63,94,0.15)', borderColor: 'rgba(251,113,133,0.4)' }}>
+                              {b.breakdown_label || '🩸 PUT SWEEP'}
+                            </span>
+                            {pwVal != null && pwVal > 0 && (
+                              <span className="opt-lu-mini-pill" style={{ color: Number(b.pw_dist_pct || 0) <= 0 ? '#fb7185' : '#cbd5e1', background: 'rgba(15,23,42,0.7)', borderColor: 'rgba(148,163,184,0.3)' }}>
+                                PW ${pwVal.toFixed(pwVal >= 100 ? 0 : 2)} ({Number(b.pw_dist_pct || 0) <= 0 ? 'BRK' : `${Number(b.pw_dist_pct).toFixed(1)}%`})
+                              </span>
+                            )}
+                            {b.option_pnl_pct != null && (
+                              <span className="opt-lu-mini-pill" style={{ color: b.option_pnl_pct >= 0 ? '#34d399' : '#f87171', background: 'rgba(15,23,42,0.7)', borderColor: 'rgba(148,163,184,0.28)' }}>
+                                Opt {b.option_pnl_pct >= 0 ? '+' : ''}{Number(b.option_pnl_pct).toFixed(0)}%
+                              </span>
+                            )}
+                          </div>
+                          <div className="opt-lu-footer">
+                            <span className="opt-lu-exec" style={{ color: isAsk ? '#fda4af' : '#cbd5e1', background: isAsk ? 'rgba(244,63,94,0.16)' : 'rgba(148,163,184,0.14)', borderColor: isAsk ? 'rgba(251,113,133,0.45)' : 'rgba(148,163,184,0.28)' }}>
+                              {isAsk ? '🩸 AT ASK' : b.execution_side === 'ABOVE_MID' ? '🟠 ABOVE MID' : '⚪ MID'}
+                            </span>
+                            <span style={{ color: '#fda4af', fontWeight: 700 }}>{b.ticker_put_pct}% Puts</span>
+                            <span style={{ color: '#64748b', marginLeft: 'auto' }}>{b.last_trade_et || ''}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : renderEmpty('Live bearish put sweeps populate during RTH when aggressive ask/above-mid put flow prints on put-dominated chains.')
+              ) : liveStripMode === 'put_sellers' ? (
+                topPutSellers.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topPutSellers).map((p, idx) => (
+                      <div
+                        key={`ps-${p.ticker}-${p.contract}-${idx}`}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`live-put-seller-card-${idx + 1}`}
+                        className="opt-live-unusual-card"
+                        style={{ borderColor: 'rgba(6,182,212,0.34)' }}
+                        onClick={() => handleOpenDeepAnalytics(p.ticker, 'strike_curve')}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(p.ticker, 'strike_curve'); }}
+                      >
+                        {renderCardHead(p, idx, { color: '#67e8f9', background: 'rgba(6,182,212,0.16)' }, { color: '#67e8f9', background: 'rgba(6,182,212,0.2)', borderColor: 'rgba(34,211,238,0.45)' }, 'Bullish Put Seller Score')}
+                        <div className="opt-lu-contract">
+                          <span style={{ color: '#cffafe' }}>SOLD ${p.strike}P · {String(p.expiration || '').slice(5)} ({p.dte}d)</span>
+                          <span className="opt-lu-otm" style={{ color: '#67e8f9', borderColor: 'rgba(6,182,212,0.35)', background: 'rgba(6,182,212,0.14)' }}>
+                            BE ${Number(p.breakeven || 0).toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="opt-lu-metrics">
+                          <strong style={{ color: '#22d3ee' }}>{fmtPrem(p.est_premium)}</strong>
+                          <span style={{ color: '#94a3b8' }}>
+                            {Number(p.today_vol || 0).toLocaleString()} vol / {Number(p.open_interest || 0).toLocaleString()} OI ({p.vol_oi_ratio}x)
+                          </span>
+                        </div>
+                        <div className="opt-lu-badges-row">
+                          <span className="opt-lu-mini-pill" style={{ color: '#67e8f9', background: 'rgba(6,182,212,0.15)', borderColor: 'rgba(34,211,238,0.4)' }}>
+                            {p.floor_label || '🏦 BULLISH PUT WRITE'}
+                          </span>
+                          <span className="opt-lu-mini-pill" style={{ color: '#cbd5e1', background: 'rgba(15,23,42,0.7)', borderColor: 'rgba(148,163,184,0.3)' }}>
+                            {Number(p.dist_to_floor_pct || 0).toFixed(1)}% cushion
+                          </span>
+                        </div>
+                        <div className="opt-lu-footer">
+                          <span className="opt-lu-exec" style={{ color: '#67e8f9', background: 'rgba(6,182,212,0.16)', borderColor: 'rgba(34,211,238,0.45)' }}>
+                            🏦 SOLD AT BID
+                          </span>
+                          {p.put_wall > 0 && <span style={{ color: '#7dd3fc', fontWeight: 700 }}>PW ${Number(p.put_wall).toFixed(p.put_wall >= 100 ? 0 : 2)}</span>}
+                          <span style={{ color: '#64748b', marginLeft: 'auto' }}>{p.last_trade_et || ''}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : renderEmpty('Smart-money put sellers (bid-side OTM puts building bullish floors) populate automatically during RTH.')
+              ) : liveStripMode === 'stealth' ? (
+                topStealth.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topStealth).map((s, idx) => {
+                      const isBull = s.direction === 'BULLISH';
+                      return (
+                        <div
+                          key={`st-${s.ticker}-${s.contract}-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`live-stealth-card-${idx + 1}`}
+                          className="opt-live-unusual-card"
+                          style={{ borderColor: 'rgba(245,158,11,0.34)' }}
+                          onClick={() => handleOpenDeepAnalytics(s.ticker)}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(s.ticker); }}
+                        >
+                          {renderCardHead(s, idx, { color: '#fcd34d', background: 'rgba(245,158,11,0.16)' }, { color: '#fcd34d', background: 'rgba(245,158,11,0.2)', borderColor: 'rgba(251,191,36,0.45)' }, 'Stealth Accumulation Score')}
+                          <div className="opt-lu-contract">
+                            <span style={{ color: '#fef3c7' }}>${s.strike}{s.opt_code} · {String(s.expiration || '').slice(5)} ({s.dte}d)</span>
+                            <span className="opt-lu-otm" style={{ color: isBull ? '#6ee7b7' : '#fda4af', borderColor: isBull ? 'rgba(16,185,129,0.4)' : 'rgba(244,63,94,0.4)', background: isBull ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)' }}>
+                              {isBull ? 'BULLISH' : 'BEARISH'}
+                            </span>
+                          </div>
+                          <div className="opt-lu-metrics">
+                            <strong style={{ color: '#fbbf24' }}>{fmtPrem(s.est_premium)}</strong>
+                            <span style={{ color: '#94a3b8' }}>
+                              {Number(s.today_vol || 0).toLocaleString()} vol / {Number(s.open_interest || 0).toLocaleString()} OI ({s.vol_oi_ratio}x)
+                            </span>
+                          </div>
+                          <div className="opt-lu-badges-row">
+                            <span className="opt-lu-mini-pill" style={{ color: '#fcd34d', background: 'rgba(245,158,11,0.15)', borderColor: 'rgba(251,191,36,0.4)' }}>
+                              {s.coil_label || '🤫 STEALTH LOAD'}
+                            </span>
+                            {s.wave_count >= 2 && (
+                              <span className="opt-lu-mini-pill" style={{ color: '#6ee7b7', background: 'rgba(16,185,129,0.15)', borderColor: 'rgba(16,185,129,0.4)' }}>
+                                🔁 WAVES x{s.wave_count}
+                              </span>
+                            )}
+                            {s.option_pnl_pct != null && (
+                              <span className="opt-lu-mini-pill" style={{ color: s.option_pnl_pct >= 0 ? '#34d399' : '#f87171', background: 'rgba(15,23,42,0.7)', borderColor: 'rgba(148,163,184,0.28)' }}>
+                                Opt {s.option_pnl_pct >= 0 ? '+' : ''}{Number(s.option_pnl_pct).toFixed(0)}%
+                              </span>
+                            )}
+                          </div>
+                          <div className="opt-lu-footer">
+                            <span className="opt-lu-exec" style={{ color: s.execution_side === 'ASK_SIDE' ? '#fcd34d' : '#cbd5e1', background: 'rgba(245,158,11,0.14)', borderColor: 'rgba(251,191,36,0.38)' }}>
+                              {s.execution_side === 'ASK_SIDE' ? '🔥 AT ASK' : '🟢 ABOVE MID'}
+                            </span>
+                            <span style={{ color: '#cbd5e1', fontWeight: 700 }}>{isBull ? `${s.ticker_call_pct}% C` : `${s.ticker_put_pct}% P`}</span>
+                            <span style={{ color: '#64748b', marginLeft: 'auto' }}>{s.last_trade_et || ''}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : renderEmpty('Stealth accumulation flags flat stocks (|day%| ≤ 1.25%) absorbing heavy ask-side options sweeps before a breakout.')
+              ) : liveStripMode === 'iv_surge' ? (
+                topIvSurge.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topIvSurge).map((v, idx) => (
+                      <div
+                        key={`iv-${v.ticker}-${idx}`}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`live-iv-card-${idx + 1}`}
+                        className="opt-live-unusual-card"
+                        style={{ borderColor: 'rgba(249,115,22,0.36)' }}
+                        onClick={() => handleOpenDeepAnalytics(v.ticker, 'term_structure')}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(v.ticker, 'term_structure'); }}
+                      >
+                        {renderCardHead(v, idx, { color: '#fdba74', background: 'rgba(249,115,22,0.16)' }, { color: '#fdba74', background: 'rgba(249,115,22,0.2)', borderColor: 'rgba(251,146,60,0.45)' }, 'IV Surge Score')}
+                        <div className="opt-lu-contract">
+                          <span style={{ color: '#ffedd5' }}>
+                            IV {Number(v.iv_base_pct || 0).toFixed(1)}% → <strong>{Number(v.iv_now_pct || 0).toFixed(1)}%</strong>
+                          </span>
+                          <span className="opt-lu-otm" style={{ color: '#fdba74', borderColor: 'rgba(249,115,22,0.4)', background: 'rgba(249,115,22,0.15)' }}>
+                            +{Number(v.iv_chg_pts || 0).toFixed(1)} pts
+                          </span>
+                        </div>
+                        <div className="opt-lu-metrics">
+                          <strong style={{ color: '#fb923c' }}>+{Number(v.iv_rel_pct || 0).toFixed(1)}% rel</strong>
+                          <span style={{ color: '#94a3b8' }}>
+                            {Number(v.ticker_today_vol || 0).toLocaleString()} vol · {v.ticker_call_pct}% Calls
+                          </span>
+                        </div>
+                        <div className="opt-lu-badges-row">
+                          <span className="opt-lu-mini-pill" style={{ color: '#fdba74', background: 'rgba(249,115,22,0.15)', borderColor: 'rgba(251,146,60,0.4)' }}>
+                            {v.iv_label || '⚡ IV BIDDING UP'}
+                          </span>
+                          {v.backwardation && (
+                            <span className="opt-lu-mini-pill" style={{ color: '#fda4af', background: 'rgba(244,63,94,0.15)', borderColor: 'rgba(251,113,133,0.4)' }}>
+                              ⚠️ INVERTED TERM
+                            </span>
+                          )}
+                        </div>
+                        <div className="opt-lu-footer">
+                          {v.top_contract ? (
+                            <span style={{ color: '#fde68a', fontWeight: 700, fontFamily: 'monospace' }}>
+                              Top ${v.top_contract.strike}{v.top_contract.opt_code} ({v.top_contract.dte}d) · {fmtPrem(v.top_contract.est_premium)}
+                            </span>
+                          ) : <span style={{ color: '#64748b' }}>ATM 30D IV jump</span>}
+                          <span style={{ color: '#64748b', marginLeft: 'auto' }}>{v.sector || ''}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : renderEmpty('No stocks currently show an intraday 30D ATM IV surge ≥ +3 pts (+8% relative) vs prior session.')
+              ) : liveStripMode === 'flip_pins' ? (
+                topFlipPins.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topFlipPins).map((fp, idx) => {
+                      const isFlip = String(fp.event_type || '').startsWith('FLIP');
+                      const isBear = fp.event_type === 'FLIP_BEAR';
+                      const badgeColor = isBear ? '#fda4af' : fp.event_type === 'FLIP_BULL' ? '#6ee7b7' : '#93c5fd';
+                      const ngVal = Number(fp.net_gex || 0);
+                      return (
+                        <div
+                          key={`fp-${fp.ticker}-${idx}`}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`live-flip-pin-card-${idx + 1}`}
+                          className="opt-live-unusual-card"
+                          style={{ borderColor: isBear ? 'rgba(244,63,94,0.36)' : 'rgba(59,130,246,0.36)' }}
+                          onClick={() => handleOpenDeepAnalytics(fp.ticker, 'strike_curve')}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(fp.ticker, 'strike_curve'); }}
+                        >
+                          {renderCardHead(fp, idx, { color: '#93c5fd', background: 'rgba(59,130,246,0.16)' }, { color: '#93c5fd', background: 'rgba(59,130,246,0.2)', borderColor: 'rgba(96,165,250,0.45)' }, 'Flip/Pin Proximity Score')}
+                          <div className="opt-lu-contract">
+                            <span style={{ color: '#dbeafe' }}>
+                              Level ${Number(fp.key_level || 0).toFixed(fp.key_level >= 100 ? 0 : 2)}
+                            </span>
+                            <span className="opt-lu-otm" style={{ color: badgeColor, borderColor: 'rgba(96,165,250,0.4)', background: 'rgba(59,130,246,0.14)' }}>
+                              {Number(fp.dist_pct || 0) >= 0 ? '+' : ''}{Number(fp.dist_pct || 0).toFixed(2)}%
+                            </span>
+                          </div>
+                          <div className="opt-lu-metrics">
+                            <strong style={{ color: ngVal >= 0 ? '#34d399' : '#fb7185' }}>
+                              GEX {ngVal >= 0 ? '+' : '-'}${Math.abs(ngVal).toFixed(1)}M
+                            </strong>
+                            <span style={{ color: '#94a3b8' }}>
+                              {fp.opex_gex_pct > 0 ? `OpEx ${Math.round(fp.opex_gex_pct)}% · ` : ''}{Number(fp.ticker_today_vol || 0).toLocaleString()} vol
+                            </span>
+                          </div>
+                          <div className="opt-lu-badges-row">
+                            <span className="opt-lu-mini-pill" style={{ color: badgeColor, background: isBear ? 'rgba(244,63,94,0.15)' : isFlip ? 'rgba(16,185,129,0.15)' : 'rgba(59,130,246,0.15)', borderColor: isBear ? 'rgba(251,113,133,0.4)' : 'rgba(96,165,250,0.4)' }}>
+                              {fp.event_label}
+                            </span>
+                            {fp.gamma_flip > 0 && (
+                              <span className="opt-lu-mini-pill" style={{ color: '#cbd5e1', background: 'rgba(15,23,42,0.7)', borderColor: 'rgba(148,163,184,0.28)' }}>
+                                GF ${Number(fp.gamma_flip).toFixed(fp.gamma_flip >= 100 ? 0 : 2)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="opt-lu-footer">
+                            <span style={{ color: '#94a3b8' }}>CW ${fp.call_wall || '—'} · PW ${fp.put_wall || '—'}</span>
+                            <span style={{ color: '#7dd3fc', fontWeight: 700, marginLeft: 'auto' }}>{fp.ticker_call_pct}% C</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : renderEmpty('No tickers currently crossing Gamma Flip or pinned within 0.65% of Call/Put Wall or Max Pain.')
+              ) : liveStripMode === 'call_writers' ? (
+                topCallWriters.length > 0 ? (
+                  <div className="opt-live-unusual-grid">
+                    {sortLive(topCallWriters).map((c, idx) => (
+                      <div
+                        key={`cw-${c.ticker}-${c.contract}-${idx}`}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`live-call-writer-card-${idx + 1}`}
+                        className="opt-live-unusual-card"
+                        style={{ borderColor: 'rgba(236,72,153,0.34)' }}
+                        onClick={() => handleOpenDeepAnalytics(c.ticker, 'strike_curve')}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(c.ticker, 'strike_curve'); }}
+                      >
+                        {renderCardHead(c, idx, { color: '#f9a8d4', background: 'rgba(236,72,153,0.16)' }, { color: '#f9a8d4', background: 'rgba(236,72,153,0.2)', borderColor: 'rgba(244,114,182,0.45)' }, 'Call Writer / Cap Score')}
+                        <div className="opt-lu-contract">
+                          <span style={{ color: '#fce7f3' }}>SOLD ${c.strike}C · {String(c.expiration || '').slice(5)} ({c.dte}d)</span>
+                          <span className="opt-lu-otm" style={{ color: '#f9a8d4', borderColor: 'rgba(236,72,153,0.38)', background: 'rgba(236,72,153,0.14)' }}>
+                            +{c.otm_pct}% OTM
+                          </span>
+                        </div>
+                        <div className="opt-lu-metrics">
+                          <strong style={{ color: '#f472b6' }}>{fmtPrem(c.est_premium)}</strong>
+                          <span style={{ color: '#94a3b8' }}>
+                            {Number(c.today_vol || 0).toLocaleString()} vol / {Number(c.open_interest || 0).toLocaleString()} OI ({c.vol_oi_ratio}x)
+                          </span>
+                        </div>
+                        <div className="opt-lu-badges-row">
+                          <span className="opt-lu-mini-pill" style={{ color: '#f9a8d4', background: 'rgba(236,72,153,0.15)', borderColor: 'rgba(244,114,182,0.4)' }}>
+                            {c.cap_label || '📉 CALL OVERWRITE'}
+                          </span>
+                          {c.call_wall > 0 && (
+                            <span className="opt-lu-mini-pill" style={{ color: '#cbd5e1', background: 'rgba(15,23,42,0.7)', borderColor: 'rgba(148,163,184,0.3)' }}>
+                              CW ${Number(c.call_wall).toFixed(c.call_wall >= 100 ? 0 : 2)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="opt-lu-footer">
+                          <span className="opt-lu-exec" style={{ color: '#f9a8d4', background: 'rgba(236,72,153,0.16)', borderColor: 'rgba(244,114,182,0.45)' }}>
+                            ⚠️ SOLD AT BID
+                          </span>
+                          <span style={{ color: '#7dd3fc', fontWeight: 700 }}>{c.ticker_call_pct}% Calls</span>
+                          <span style={{ color: '#64748b', marginLeft: 'auto' }}>{c.last_trade_et || ''}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : renderEmpty('Upside cap / call writers (heavy bid-side OTM calls into strength) populate automatically during RTH.')
+              ) : liveStripMode === 'sector_flow' ? (
+                sectorList.length > 0 ? (
+                  <div>
+                    <div className="opt-live-sector-kpis">
+                      <div className="opt-live-sector-kpi">
+                        <span style={{ fontSize: '0.62rem', color: '#94a3b8', fontWeight: 700 }}>LIVE CALL FLOW</span>
+                        <strong style={{ fontSize: '0.95rem', color: '#34d399', fontFamily: 'monospace' }}>{fmtPrem(lsr.total_call_prem)}</strong>
+                      </div>
+                      <div className="opt-live-sector-kpi">
+                        <span style={{ fontSize: '0.62rem', color: '#94a3b8', fontWeight: 700 }}>LIVE PUT FLOW</span>
+                        <strong style={{ fontSize: '0.95rem', color: '#fb7185', fontFamily: 'monospace' }}>{fmtPrem(lsr.total_put_prem)}</strong>
+                      </div>
+                      <div className="opt-live-sector-kpi">
+                        <span style={{ fontSize: '0.62rem', color: '#94a3b8', fontWeight: 700 }}>NET MARKET FLOW</span>
+                        <strong style={{ fontSize: '0.95rem', color: Number(lsr.net_prem || 0) >= 0 ? '#34d399' : '#fb7185', fontFamily: 'monospace' }}>
+                          {Number(lsr.net_prem || 0) >= 0 ? '+' : ''}{fmtPrem(lsr.net_prem)}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="opt-live-sector-grid">
+                      {(() => {
+                        const maxAbs = Math.max(1, ...sectorList.map((s) => Math.abs(Number(s.net_prem || 0))));
+                        return sectorList.map((sec) => {
+                          const net = Number(sec.net_prem || 0);
+                          const pos = net >= 0;
+                          const pctW = Math.min(50, (Math.abs(net) / maxAbs) * 50);
+                          return (
+                            <div key={sec.sector} className="opt-live-sector-row" data-testid={`live-sector-row-${sec.sector.replace(/[^a-zA-Z0-9]+/g, '_')}`}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                <strong style={{ fontSize: '0.75rem', color: '#e2e8f0' }}>{sec.sector}</strong>
+                                <span style={{ fontSize: '0.74rem', fontWeight: 800, fontFamily: 'monospace', color: pos ? '#34d399' : '#fb7185' }}>
+                                  {pos ? '+' : ''}{fmtPrem(net)}
+                                </span>
+                              </div>
+                              <div className="opt-live-sector-bar-track">
+                                <div className="opt-live-sector-bar-center" />
+                                <div
+                                  className="opt-live-sector-bar-fill"
+                                  style={{
+                                    left: pos ? '50%' : `${50 - pctW}%`,
+                                    width: `${pctW}%`,
+                                    background: pos ? 'linear-gradient(90deg,#059669,#34d399)' : 'linear-gradient(90deg,#fb7185,#e11d48)',
+                                  }}
+                                />
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.64rem', color: '#94a3b8', fontFamily: 'monospace' }}>
+                                <span style={{ color: sec.call_pct >= 55 ? '#6ee7b7' : sec.call_pct <= 45 ? '#fda4af' : '#cbd5e1' }}>{sec.call_pct}% C</span>
+                                <span>{sec.bull_tickers}B/{sec.bear_tickers}S</span>
+                                {sec.top_ticker && (
+                                  <button
+                                    type="button"
+                                    className="opt-live-sector-leader-btn"
+                                    style={{ marginLeft: 'auto' }}
+                                    onClick={() => handleOpenDeepAnalytics(sec.top_ticker)}
+                                  >
+                                    {sec.top_ticker} {Number(sec.top_ticker_net || 0) >= 0 ? '+' : ''}{fmtPrem(sec.top_ticker_net)}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                    {divList.length > 0 && (
+                      <>
+                        <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#cbd5e1', marginTop: '0.7rem', letterSpacing: '0.04em' }}>
+                          PRICE vs LIVE FLOW DIVERGENCES ({divList.length})
+                        </div>
+                        <div className="opt-live-div-grid">
+                          {divList.map((dv, idx) => {
+                            const isBullDiv = dv.div_type === 'BULLISH_DIV';
+                            return (
+                              <div
+                                key={`div-${dv.ticker}-${idx}`}
+                                role="button"
+                                tabIndex={0}
+                                className="opt-live-sector-row"
+                                style={{ cursor: 'pointer', borderColor: isBullDiv ? 'rgba(16,185,129,0.38)' : 'rgba(244,63,94,0.38)' }}
+                                onClick={() => handleOpenDeepAnalytics(dv.ticker)}
+                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenDeepAnalytics(dv.ticker); }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <strong style={{ fontSize: '0.82rem', color: '#f8fafc' }}>{dv.ticker}</strong>
+                                  <span style={{ fontSize: '0.67rem', fontFamily: 'monospace', fontWeight: 700, color: Number(dv.day_change_pct || 0) >= 0 ? '#34d399' : '#f87171' }}>
+                                    {Number(dv.day_change_pct || 0) >= 0 ? '+' : ''}{Number(dv.day_change_pct || 0).toFixed(1)}%
+                                  </span>
+                                  <span style={{ marginLeft: 'auto', fontSize: '0.63rem', fontWeight: 700, color: isBullDiv ? '#6ee7b7' : '#fda4af' }}>
+                                    {isBullDiv ? `${dv.ticker_call_pct}% Calls` : `${dv.ticker_put_pct}% Puts`}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: '0.64rem', color: isBullDiv ? '#34d399' : '#fb7185', fontWeight: 700 }}>
+                                  {dv.div_label} · {fmtPrem(isBullDiv ? dv.call_prem : dv.put_prem)}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : renderEmpty('Live sector money-flow leaderboard populates automatically on the next RTH scan.')
               ) : topUnusual.length > 0 ? (
                 <div className="opt-live-unusual-grid">
-                  {topUnusual.map((u, idx) => {
+                  {sortLive(topUnusual).map((u, idx) => {
                     const chg = u.day_change_pct != null ? Number(u.day_change_pct) : null;
                     const premStr = u.est_premium >= 1e6
                       ? `$${(u.est_premium / 1e6).toFixed(2)}M`
@@ -1793,6 +2610,7 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                             {Math.round(u.score || 0)}
                           </span>
                         </div>
+                        {renderVelAndConfBadges(u)}
 
                         <div className="opt-lu-contract">
                           <span>
@@ -6876,6 +7694,13 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
               >
                 ⚡ Dealer Gamma & Microstructure Vectors ({OPTIONS_SCREENER_GUIDE.vectors.length})
               </button>
+              <button
+                data-testid="guide-tab-liveFlow"
+                className={`modal-tab-btn ${guideTab === 'liveFlow' ? 'active' : ''}`}
+                onClick={() => setGuideTab('liveFlow')}
+              >
+                🌊 11 Live Flow Scanners ({OPTIONS_SCREENER_GUIDE.liveFlow.length})
+              </button>
             </div>
 
             {/* Modal Body */}
@@ -7065,6 +7890,95 @@ export default function OptionsIntelligenceScreener({ onNavigateTab }) {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {guideTab === 'liveFlow' && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '0.85rem' }}>
+                  {OPTIONS_SCREENER_GUIDE.liveFlow.map((lf) => {
+                    const isCurrentLive = liveStripMode === lf.id;
+                    return (
+                      <div
+                        key={lf.id}
+                        style={{
+                          padding: '0.95rem 1.1rem',
+                          borderRadius: '10px',
+                          background: isCurrentLive ? 'rgba(30, 41, 59, 0.92)' : 'rgba(15, 23, 42, 0.78)',
+                          border: `1px solid ${isCurrentLive ? lf.color : 'rgba(148, 163, 184, 0.18)'}`,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.55rem'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <span
+                            style={{
+                              padding: '0.24rem 0.7rem',
+                              borderRadius: '6px',
+                              background: `${lf.color}20`,
+                              color: lf.color,
+                              border: `1px solid ${lf.color}60`,
+                              fontWeight: 700,
+                              fontSize: '0.81rem',
+                              fontFamily: 'monospace'
+                            }}
+                          >
+                            {lf.badge}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`guide-open-live-${lf.id}`}
+                            onClick={() => {
+                              setLiveStripMode(lf.id);
+                              setShowLiveUnusualBullish(true);
+                              setShowGuideModal(false);
+                            }}
+                            style={{
+                              padding: '0.28rem 0.72rem',
+                              borderRadius: '6px',
+                              border: `1px solid ${lf.color}80`,
+                              background: isCurrentLive ? lf.color : `${lf.color}18`,
+                              color: isCurrentLive ? '#020617' : lf.color,
+                              fontWeight: 700,
+                              fontSize: '0.73rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {isCurrentLive ? '✓ Active Scanner' : 'Open Scanner →'}
+                          </button>
+                        </div>
+
+                        <div
+                          style={{
+                            padding: '0.45rem 0.72rem',
+                            borderRadius: '6px',
+                            background: 'rgba(2, 6, 23, 0.78)',
+                            border: '1px solid rgba(148, 163, 184, 0.15)',
+                            fontFamily: 'monospace',
+                            fontSize: '0.73rem',
+                            color: '#e2e8f0'
+                          }}
+                        >
+                          <strong style={{ color: '#38bdf8' }}>Exact Rule: </strong>{lf.formula}
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', fontSize: '0.78rem', lineHeight: 1.5 }}>
+                          <div>
+                            <div style={{ color: '#f8fafc', fontWeight: 700, marginBottom: '2px' }}>🔍 What It Detects</div>
+                            <div style={{ color: '#94a3b8' }}>{lf.meaning}</div>
+                          </div>
+                          <div>
+                            <div style={{ color: '#fbbf24', fontWeight: 700, marginBottom: '2px' }}>🏷️ Key Badges</div>
+                            <div style={{ color: '#94a3b8' }}>{lf.badges}</div>
+                          </div>
+                          <div>
+                            <div style={{ color: '#10b981', fontWeight: 700, marginBottom: '2px' }}>🎯 Trade Playbook</div>
+                            <div style={{ color: '#94a3b8' }}>{lf.playbook}</div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

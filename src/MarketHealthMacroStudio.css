@@ -951,6 +951,158 @@
   font-weight: 700;
 }
 
+.mhm-analog-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+@media (max-width: 1050px) {
+  .mhm-analog-guide-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .mhm-analog-guide-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mhm-analog-guide-card {
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 7px;
+  padding: 7px 9px;
+}
+
+.mhm-analog-guide-card strong {
+  display: block;
+  font-size: 9.8px;
+  color: #7dd3fc;
+  margin-bottom: 3px;
+}
+
+.mhm-analog-guide-card p {
+  margin: 0;
+  font-size: 9.3px;
+  line-height: 1.38;
+  color: #cbd5e1;
+}
+
+.mhm-analog-bridge {
+  background: rgba(10, 16, 30, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-left: 3px solid #38bdf8;
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mhm-analog-bridge.bull { border-left-color: #00E676; }
+.mhm-analog-bridge.warn { border-left-color: #fbbf24; }
+.mhm-analog-bridge.bear { border-left-color: #ff3366; }
+
+.mhm-analog-bridge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mhm-analog-sim-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 800;
+  color: #00F0FF;
+  background: rgba(0, 240, 255, 0.12);
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.mhm-analog-bridge-txt {
+  font-size: 10px;
+  color: #e2e8f0;
+  line-height: 1.35;
+}
+
+.mhm-analog-bridge-play {
+  font-size: 9.8px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+.mhm-analog-bridge-play strong {
+  color: #fbbf24;
+}
+
+.mhm-analog-implied-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 900px) {
+  .mhm-analog-implied-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.mhm-analog-implied-grid > div {
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 6px;
+  padding: 4px 7px;
+  display: flex;
+  flex-direction: column;
+}
+
+.mhm-analog-implied-grid span {
+  font-size: 8.4px;
+  color: #64748b;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.mhm-analog-implied-grid strong {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.8px;
+  color: #f8fafc;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.mhm-analog-align-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.mhm-analog-align-chip {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.mhm-analog-align-chip.tight {
+  border-color: rgba(0, 230, 118, 0.42);
+  background: rgba(0, 230, 118, 0.1);
+  color: #d1fae5;
+}
+.mhm-analog-align-chip.gap {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.12);
+  color: #fde68a;
+}
+
 /* ========================================================================= */
 /* SIGNAL INTELLIGENCE DECK (Breadth / Vol-Cred / Macro Lab)                 */
 /* ========================================================================= */

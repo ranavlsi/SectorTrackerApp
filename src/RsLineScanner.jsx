@@ -27,6 +27,7 @@ import TerminalInfoGuide, { RS_LINE_SCANNER_GUIDE_TABS } from './TerminalInfoGui
 
 const STRATEGY_PRESETS = [
   { id: 'ALL', label: '🌐 All RS Candidates', desc: 'All stocks passing IBD RS & Base filters' },
+  { id: 'SECTOR_THEME_ETFS', label: '🦅 Sector & Theme ETFs', desc: "Bird's-eye RS Line view of all 11 GICS Sector ETFs, 26 Theme ETFs & 5 Benchmarks" },
   { id: 'FLASHING_LIVE', label: '⚡ Flashing Pivots (Live)', desc: 'High-conviction stocks actively approaching or breaking pivot with Volume/VSA/VA/POC confirmation' },
   { id: 'BLUE_DOT_3D', label: '🔵 Blue Dot Pivots (3D)', desc: 'RS Line at 52W High BEFORE Price breakout (Last 3 Sessions)' },
   { id: 'BLUE_DOT_TODAY', label: '⚡ Blue Dot TODAY', desc: 'Fresh RS Line 52W High breakout triggered today' },
@@ -43,7 +44,7 @@ const STRATEGY_PRESETS = [
   { id: 'WATCHLIST', label: '⭐ Saved Watchlist', desc: 'Your starred RS setups saved in local storage' },
 ];
 
-const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
+const TickerCell = ({ item, onClick, onInspectChart, liveAlert, onDrillDownEtf, groupRankInfo }) => {
   const [hoverInfo, setHoverInfo] = useState(null);
   const [healthData, setHealthData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -89,6 +90,10 @@ const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
       ? '#f59e0b'
       : '#94a3b8';
 
+  const livePxVal = !item.is_etf && liveAlert ? Number(liveAlert.price || liveAlert.current_price || 0) : 0;
+  const displayPx = livePxVal > 0 ? livePxVal : Number(item.price || 0);
+  const hasLivePx = livePxVal > 0;
+
   return (
     <td
       className="rs-sticky-col-2"
@@ -112,15 +117,238 @@ const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
           </span>
           <span
             style={{
-              color: '#e2e8f0',
+              color: hasLivePx ? '#6ee7b7' : '#e2e8f0',
               fontFamily: 'monospace',
               fontSize: '0.82rem',
               fontWeight: 700,
             }}
+            title={hasLivePx ? 'Live RTH price from Intraday Pivot Radar' : 'Latest EOD close'}
           >
-            ${Number(item.price || 0).toFixed(2)}
+            ${displayPx.toFixed(2)}
           </span>
+          {hasLivePx && (
+            <span
+              title="Live RTH price from Intraday Pivot Radar"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '2px',
+                fontSize: '0.55rem',
+                fontWeight: 900,
+                fontFamily: 'monospace',
+                color: '#34d399',
+                padding: '0 4px',
+                borderRadius: '4px',
+                background: 'rgba(16, 185, 129, 0.16)',
+                border: '1px solid rgba(16, 185, 129, 0.45)',
+              }}
+            >
+              ● LIVE
+            </span>
+          )}
         </div>
+        {item.is_etf && item.etf_label && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'nowrap' }}>
+            <span
+              style={{
+                fontSize: '0.62rem',
+                fontFamily: 'monospace',
+                fontWeight: 800,
+                padding: '1px 5px',
+                borderRadius: '4px',
+                background:
+                  item.etf_group === 'SECTOR'
+                    ? 'rgba(56, 189, 248, 0.16)'
+                    : item.etf_group === 'THEME'
+                    ? 'rgba(167, 139, 250, 0.18)'
+                    : 'rgba(251, 191, 36, 0.16)',
+                border:
+                  item.etf_group === 'SECTOR'
+                    ? '1px solid rgba(56, 189, 248, 0.45)'
+                    : item.etf_group === 'THEME'
+                    ? '1px solid rgba(167, 139, 250, 0.48)'
+                    : '1px solid rgba(251, 191, 36, 0.45)',
+                color:
+                  item.etf_group === 'SECTOR'
+                    ? '#7dd3fc'
+                    : item.etf_group === 'THEME'
+                    ? '#ddd6fe'
+                    : '#fde68a',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {item.etf_group === 'SECTOR' ? '🏛️' : item.etf_group === 'THEME' ? '🎯' : '📊'} {item.etf_label}
+            </span>
+            {item.etf_group !== 'INDEX' && onDrillDownEtf && (
+              <button
+                type="button"
+                data-testid="rs-etf-drilldown-btn"
+                title={`Drill down to constituent stocks in ${item.etf_label}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDrillDownEtf(item);
+                }}
+                style={{
+                  fontSize: '0.57rem',
+                  fontFamily: 'monospace',
+                  fontWeight: 800,
+                  padding: '1px 5px',
+                  borderRadius: '4px',
+                  border: '1px solid rgba(52, 211, 153, 0.45)',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  color: '#6ee7b7',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                → Stocks
+              </button>
+            )}
+          </div>
+        )}
+        {item.is_etf && (item.lifecycle_label || (item._divState && item._divState !== 'ALIGNED')) && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap', fontSize: '0.56rem', fontFamily: 'monospace' }}>
+            {item.lifecycle_label && item.lifecycle_stage !== 'BENCHMARK' && (
+              <span
+                title={item.lifecycle_reason || item.lifecycle_label}
+                style={{
+                  padding: '0px 4px',
+                  borderRadius: '4px',
+                  fontWeight: 800,
+                  background: `${item.lifecycle_color || '#94a3b8'}22`,
+                  border: `1px solid ${item.lifecycle_color || '#94a3b8'}66`,
+                  color: item.lifecycle_color || '#cbd5e1',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {item.lifecycle_label}
+              </span>
+            )}
+            {item._divState && item._divState !== 'ALIGNED' && (
+              <span
+                title={`Breadth Alpha ${item.breadth_alpha_score} vs Price Alpha ${item.rs_alpha_score} (Spread ${item._divSpread >= 0 ? '+' : ''}${item._divSpread})${item.breadth_div_label ? ` · RRG: ${item.breadth_div_label}` : ''}`}
+                style={{
+                  padding: '0px 4px',
+                  borderRadius: '4px',
+                  fontWeight: 800,
+                  background: item._divState === 'STEALTH' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)',
+                  border: item._divState === 'STEALTH' ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid rgba(244, 63, 94, 0.45)',
+                  color: item._divState === 'STEALTH' ? '#6ee7b7' : '#fda4af',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {item._divState === 'STEALTH' ? '🟢 Stealth' : '🔴 Hollow'} {item._divSpread >= 0 ? '+' : ''}{item._divSpread}
+              </span>
+            )}
+          </div>
+        )}
+        {item.is_etf && item.etf_group !== 'INDEX' && (() => {
+          const vel = Number(item.breadth_velocity_5d ?? 0);
+          const cs = item.confluence_summary || {};
+          const drivers = (item.top_drivers || []).slice(0, 2);
+          const showVel = item.breadth_velocity_5d != null;
+          const showConf = (cs.opt_flow_count || 0) > 0 || (cs.ict_aplus_count || 0) > 0 || (cs.squeeze_count || 0) > 0;
+          if (!showVel && !showConf && !drivers.length) return null;
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '0.56rem', fontFamily: 'monospace' }}>
+              {(showVel || showConf) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }}>
+                  {showVel && (
+                    <span
+                      title={`5-Day Breadth Delta: Δ20d ${Number(item.breadth_delta_20_5d || 0) >= 0 ? '+' : ''}${Number(item.breadth_delta_20_5d || 0).toFixed(1)}% · Δ50d ${Number(item.breadth_delta_50_5d || 0) >= 0 ? '+' : ''}${Number(item.breadth_delta_50_5d || 0).toFixed(1)}%`}
+                      style={{
+                        padding: '0 4px',
+                        borderRadius: '3px',
+                        fontWeight: 800,
+                        background: vel >= 0 ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)',
+                        color: vel >= 0 ? '#6ee7b7' : '#fda4af',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      5D Δ {vel >= 0 ? '+' : ''}{vel.toFixed(1)}%
+                    </span>
+                  )}
+                  {(cs.opt_flow_count || 0) > 0 && (
+                    <span
+                      title={`Live Options Flow constituents: ${(cs.confluence_tickers || []).filter((x) => x.tags?.includes('OPT')).map((x) => x.ticker).join(', ')}`}
+                      style={{ padding: '0 4px', borderRadius: '3px', background: 'rgba(251,191,36,0.16)', color: '#fde68a', fontWeight: 800, whiteSpace: 'nowrap' }}
+                    >
+                      ⚡{cs.opt_flow_count} Opt
+                    </span>
+                  )}
+                  {(cs.ict_aplus_count || 0) > 0 && (
+                    <span
+                      title={`ICT Smart Money A++/A+ constituents: ${(cs.confluence_tickers || []).filter((x) => x.tags?.includes('ICT')).map((x) => x.ticker).join(', ')}`}
+                      style={{ padding: '0 4px', borderRadius: '3px', background: 'rgba(56,189,248,0.16)', color: '#7dd3fc', fontWeight: 800, whiteSpace: 'nowrap' }}
+                    >
+                      🏛️{cs.ict_aplus_count} ICT
+                    </span>
+                  )}
+                  {(cs.squeeze_count || 0) > 0 && (
+                    <span
+                      title={`Squeeze Radar constituents: ${(cs.confluence_tickers || []).filter((x) => x.tags?.includes('SQZ')).map((x) => x.ticker).join(', ')}`}
+                      style={{ padding: '0 4px', borderRadius: '3px', background: 'rgba(249,115,22,0.16)', color: '#fdba74', fontWeight: 800, whiteSpace: 'nowrap' }}
+                    >
+                      🔥{cs.squeeze_count} Sqz
+                    </span>
+                  )}
+                </div>
+              )}
+              {drivers.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '3px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                  <span>Top:</span>
+                  {drivers.map((drv, dIdx) => (
+                    <React.Fragment key={drv.ticker}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onClick) onClick(drv.ticker);
+                          else if (onInspectChart) onInspectChart(drv.ticker);
+                        }}
+                        title={`${drv.ticker} $${Number(drv.price || 0).toFixed(2)} · RS ${drv.rs_rating} · Alpha ${drv.rs_alpha_score}${drv.opt_flow ? ' · ⚡Opt' : ''}${drv.ict_aplus ? ' · 🏛️ICT A+' : ''}${drv.squeeze ? ' · 🔥Sqz' : ''}`}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          padding: 0,
+                          color: '#7dd3fc',
+                          fontFamily: 'monospace',
+                          fontSize: '0.57rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          textDecoration: 'underline',
+                        }}
+                      >
+                        {drv.ticker}
+                      </button>
+                      {dIdx < drivers.length - 1 && <span>·</span>}
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+        {item.is_etf && item._breadthMode && item.breadth_pct_50 != null && (() => {
+          const q = item.breadth_quadrant || '';
+          const qCol =
+            q === 'Leading' ? '#34d399' : q === 'Improving' ? '#38bdf8' : q === 'Weakening' ? '#fbbf24' : q === 'Lagging' ? '#f87171' : '#94a3b8';
+          return (
+            <div
+              title={`RRG_SMA Constituent Breadth (${item.breadth_n_stocks || 0} stocks${item.breadth_proxy_of ? `, proxy: ${item.breadth_proxy_of}` : ''}) · X=${item.breadth_x} Y=${item.breadth_y}${item.breadth_div_label ? ` · ${item.breadth_div_label}` : ''}`}
+              style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'nowrap', fontSize: '0.58rem', fontFamily: 'monospace' }}
+            >
+              <span style={{ color: '#cbd5e1', whiteSpace: 'nowrap' }}>
+                20d:{Math.round(item.breadth_pct_20)}%·50d:{Math.round(item.breadth_pct_50)}%·200d:{Math.round(item.breadth_pct_200)}%
+              </span>
+              {q && (
+                <span style={{ color: qCol, fontWeight: 800, whiteSpace: 'nowrap' }}>
+                  {q}
+                </span>
+              )}
+            </div>
+          );
+        })()}
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <span
             style={{
@@ -205,6 +433,25 @@ const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
             </span>
           </div>
 
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '5px', fontSize: '0.67rem', color: '#94a3b8' }}>
+            <span style={{ color: groupRankInfo?.sec?.isLeader ? '#34d399' : '#7dd3fc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {item.sector || 'Other'}
+              {groupRankInfo?.sec ? ` (#${groupRankInfo.sec.rank}/${groupRankInfo.sec.total})` : ''}
+            </span>
+            {item.theme && (
+              <span style={{ color: groupRankInfo?.th?.isLeader ? '#fde68a' : '#c4b5fd', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {item.theme.split(' · ')[0]}
+                {groupRankInfo?.th ? ` (#${groupRankInfo.th.rank}/${groupRankInfo.th.total})` : ''}
+              </span>
+            )}
+          </div>
+          {hasLivePx && liveAlert && (
+            <div style={{ fontSize: '0.66rem', color: '#6ee7b7', marginBottom: '4px', fontFamily: 'monospace' }}>
+              ● LIVE ${displayPx.toFixed(2)} ({liveAlert.pct_above >= 0 ? '+' : ''}{Number(liveAlert.pct_above || 0).toFixed(2)}% vs Pivot)
+              {liveAlert.rvol ? ` · ${Number(liveAlert.rvol).toFixed(2)}x RVOL` : ''}
+            </div>
+          )}
+
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', fontSize: '0.73rem', marginBottom: '6px' }}>
             <span style={{ color: '#94a3b8' }}>
               MS Buy Pt: <strong style={{ color: '#10b981' }}>${Number(item.buy_point || 0).toFixed(2)}</strong>
@@ -253,6 +500,20 @@ const TickerCell = ({ item, onClick, onInspectChart, liveAlert }) => {
 
 export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
   const [data, setData] = useState([]);
+  const [sectorThemeEtfs, setSectorThemeEtfs] = useState([]);
+  const [etfViewMode, setEtfViewMode] = useState('STOCKS'); // STOCKS | ALL_ETFS | SECTOR | THEME | INDEX
+  const [etfRsBasis, setEtfRsBasis] = useState('PRICE'); // PRICE | BREADTH (ONLY applies in ETF Bird's-Eye mode)
+  const [etfDivergenceFilter, setEtfDivergenceFilter] = useState('ALL'); // ALL | STEALTH | HOLLOW
+  const [etfLifecycleFilter, setEtfLifecycleFilter] = useState('ALL');
+  const [showEtfRadar, setShowEtfRadar] = useState(true);
+  const [showEtfQuadrantMap, setShowEtfQuadrantMap] = useState(false);
+  const [hoverQuadrantEtf, setHoverQuadrantEtf] = useState(null);
+  const [telegramStatus, setTelegramStatus] = useState(null); // null | 'sending' | 'sent' | error string
+  const [leadingGroupsOnly, setLeadingGroupsOnly] = useState(false);
+  const etfHydratedRef = useRef(false);
+  const breadthHydratedRef = useRef(false);
+  const lifecycleHydratedRef = useRef(false);
+  const driversHydratedRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [totalScanned, setTotalScanned] = useState(0);
@@ -286,6 +547,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
   const [minDailyVol, setMinDailyVol] = useState(400000); // 400K+ shares/day (William O'Neil / MarketSurge daily volume constraint)
   const [maxDailyVol, setMaxDailyVol] = useState(0); // 0 = no upper cap, or 5M / 10M cap
   const [minDailyRvol, setMinDailyRvol] = useState(0); // Daily Relative Volume vs 50D avg (e.g. 1.4x = +40% IBD breakout volume)
+  const [sectorFilter, setSectorFilter] = useState('ALL');
+  const [themeFilter, setThemeFilter] = useState('ALL');
   const [minDollarVol, setMinDollarVol] = useState(2); // $M/day liquidity filter (reliable across all tickers)
   const [minMcap, setMinMcap] = useState(0); // $B (optional since many tickers have mcap=0 in yq cache)
   const [alertEmail, setAlertEmail] = useState('ranavlsi@gmail.com');
@@ -359,6 +622,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         const json = await res.json();
         const rows = json.results || [];
         setData(rows);
+        setSectorThemeEtfs(json.sector_theme_etfs || []);
         setLastUpdated(json.last_updated);
         setTotalScanned(json.total_scanned || rows.length);
         if (rows.length > 0 && !selectedTicker) {
@@ -367,6 +631,98 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       }
     } catch (err) {
       console.error('Failed to load RS data', err);
+    }
+  };
+
+  // Auto-hydrate sector_theme_etfs (and RRG_SMA breadth fields) on already-open / HMR-reloaded tabs
+  useEffect(() => {
+    if (data.length > 0 && sectorThemeEtfs.length === 0 && !etfHydratedRef.current) {
+      etfHydratedRef.current = true;
+      fetchData();
+      return;
+    }
+    if (
+      sectorThemeEtfs.length > 0 &&
+      sectorThemeEtfs[0]?.breadth_composite == null &&
+      !breadthHydratedRef.current
+    ) {
+      breadthHydratedRef.current = true;
+      fetchData();
+      return;
+    }
+    if (
+      sectorThemeEtfs.length > 0 &&
+      !sectorThemeEtfs[0]?.lifecycle_stage &&
+      !lifecycleHydratedRef.current
+    ) {
+      lifecycleHydratedRef.current = true;
+      fetchData();
+      return;
+    }
+    if (
+      sectorThemeEtfs.length > 0 &&
+      sectorThemeEtfs[0]?.breadth_velocity_5d == null &&
+      !driversHydratedRef.current
+    ) {
+      driversHydratedRef.current = true;
+      fetchData();
+    }
+  }, [data.length, sectorThemeEtfs.length, sectorThemeEtfs[0]?.breadth_composite, sectorThemeEtfs[0]?.lifecycle_stage, sectorThemeEtfs[0]?.breadth_velocity_5d]);
+
+  const sendEtfTelegramBrief = async () => {
+    setTelegramStatus('sending');
+    try {
+      const res = await fetch('/api/rs_etf_rotation_telegram', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: false }),
+      });
+      const json = await res.json();
+      if (!res.ok || json.error) {
+        setTelegramStatus(json.error || `Error ${res.status}`);
+      } else {
+        setTelegramStatus('sent');
+      }
+    } catch (err) {
+      setTelegramStatus(err.message || 'Network error');
+    }
+    setTimeout(() => setTelegramStatus(null), 4000);
+  };
+
+  const selectEtfMode = (mode) => {
+    setEtfViewMode(mode);
+    setEtfDivergenceFilter('ALL');
+    setEtfLifecycleFilter('ALL');
+    if (mode === 'STOCKS') {
+      if (activePreset === 'SECTOR_THEME_ETFS') setActivePreset('ALL');
+      return;
+    }
+    setSectorFilter('ALL');
+    setThemeFilter('ALL');
+    setStageFilter('ALL');
+    setRsBadgeFilter('ALL');
+    setPatternFilter('ALL');
+    setMinDailyRvol(0);
+    if (sectorThemeEtfs.length === 0 || !sectorThemeEtfs[0]?.lifecycle_stage) {
+      fetchData();
+    }
+  };
+
+  const handleDrillDownEtf = (etfItem) => {
+    if (!etfItem) return;
+    setEtfViewMode('STOCKS');
+    setEtfDivergenceFilter('ALL');
+    setEtfLifecycleFilter('ALL');
+    setActivePreset('ALL');
+    setStageFilter('ALL');
+    setRsBadgeFilter('ALL');
+    setPatternFilter('ALL');
+    if (etfItem.etf_group === 'THEME' && etfItem.theme) {
+      setThemeFilter(etfItem.theme);
+      setSectorFilter('ALL');
+    } else if (etfItem.sector) {
+      setSectorFilter(etfItem.sector);
+      setThemeFilter('ALL');
     }
   };
 
@@ -474,7 +830,75 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
   const [showNextDayIdeas, setShowNextDayIdeas] = useState(true);
 
-  // Top 3 Liquid Next-Day Trade Ideas Engine (2-Tier Multi-Factor Conviction Ranking)
+  const liveAlertMap = useMemo(() => {
+    const m = {};
+    for (let i = 0; i < liveAlerts.length; i++) {
+      const a = liveAlerts[i];
+      if (a && a.ticker) m[a.ticker] = a;
+    }
+    return m;
+  }, [liveAlerts]);
+
+  // Rank all 11 Sectors and 26 Themes by max(Price Alpha, Breadth Alpha) for O'Neil Group Strength
+  const groupRankMap = useMemo(() => {
+    const sectorRank = {};
+    const themeRank = {};
+    const secs = sectorThemeEtfs
+      .filter((r) => r.etf_group === 'SECTOR')
+      .map((r) => ({
+        ...r,
+        _best: Math.max(Number(r.rs_alpha_score || 0), Number(r.breadth_alpha_score || 0)),
+      }))
+      .sort((a, b) => b._best - a._best);
+    secs.forEach((r, idx) => {
+      if (r.sector) {
+        sectorRank[r.sector] = {
+          rank: idx + 1,
+          total: secs.length,
+          isLeader: idx < 4,
+          etf: r.ticker,
+          priceAlpha: r.rs_alpha_score,
+          breadthAlpha: r.breadth_alpha_score,
+        };
+      }
+    });
+
+    const ths = sectorThemeEtfs
+      .filter((r) => r.etf_group === 'THEME' && r.theme)
+      .map((r) => ({
+        ...r,
+        _best: Math.max(Number(r.rs_alpha_score || 0), Number(r.breadth_alpha_score || 0)),
+      }))
+      .sort((a, b) => b._best - a._best);
+    const seenTheme = new Set();
+    let tIdx = 0;
+    ths.forEach((r) => {
+      if (seenTheme.has(r.theme)) return;
+      seenTheme.add(r.theme);
+      tIdx += 1;
+      themeRank[r.theme] = {
+        rank: tIdx,
+        total: 0,
+        isLeader: tIdx <= 7,
+        etf: r.ticker,
+        priceAlpha: r.rs_alpha_score,
+        breadthAlpha: r.breadth_alpha_score,
+      };
+    });
+    Object.values(themeRank).forEach((entry) => {
+      entry.total = tIdx;
+    });
+    return { sectorRank, themeRank };
+  }, [sectorThemeEtfs]);
+
+  const isStockInLeadingGroup = (item) => {
+    if (!item || item.is_etf) return false;
+    if (groupRankMap.sectorRank[item.sector]?.isLeader) return true;
+    const tList = Array.isArray(item.themes) ? item.themes : (item.theme ? [item.theme] : []);
+    return tList.some((t) => groupRankMap.themeRank[t]?.isLeader);
+  };
+
+  // Top 3 Liquid Next-Day Trade Ideas Engine (Dynamic Non-Saturating Conviction Ranking)
   const nextDayPlaybook = useMemo(() => {
     if (!data || data.length === 0) {
       return { ideas: [], usedFallback: false, strictCount: 0 };
@@ -489,35 +913,32 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       const dvolM = Number(r.dollar_vol_m || 0);
       const price = Number(r.price || 0);
       const buyPt = Number(r.buy_point || price);
+      const roc4w = Number(r.rs_roc_4w || 0);
+      const la = liveAlertMap[r.ticker];
 
-      // Pattern & Blue Dot bonuses
-      const patternBonus = r.pattern_status === 'c_and_h' ? 32 : r.pattern_status === 'cup' ? 24 : 0;
-      const blueDotBonus = r.is_blue_dot_today ? 18 : r.is_blue_dot ? 12 : 0;
-      // Proximity bonus: closest to 0% pivot gets highest score
-      const proximityScore = Math.max(0, 25 - Math.abs(dist) * 5);
-      // Context-aware volume quality bonus: rewards pre-breakout VDU dry-up & breakout surges
+      // Calibrated non-saturating scale (~0..96 typical max, preventing 99-ceiling tie pileup)
+      const basePts = rs * 0.16 + trendScore * 0.16;
+      const patternBonus = r.pattern_status === 'c_and_h' ? 16 : r.pattern_status === 'cup' ? 11 : 0;
+      const freshMomentumBonus =
+        (r.is_blue_dot_today ? 11 : r.is_blue_dot ? 6 : 0) +
+        (r.rs_dtl_breakout ? 7 : 0) +
+        Math.max(-6, Math.min(8, roc4w * 1.1)) +
+        (r.rs_accel_state === 'ACCELERATING' ? 3 : 0);
+      const proximityBonus = Math.max(0, 12 - Math.abs(dist) * 2.4);
       const volQualityBonus =
         dist >= 0
-          ? Math.min(18, Math.max(0, (rvol - 0.9) * 18))
+          ? Math.min(10, Math.max(0, (rvol - 0.95) * 10))
           : rvol <= 0.75
-            ? 12
+            ? 7
             : rvol <= 1.0
-              ? 8
-              : Math.min(14, (rvol - 0.9) * 12);
-      const liqBonus = Math.min(12, Math.log10(Math.max(10, dvolM)) * 4);
+              ? 4
+              : Math.min(9, (rvol - 0.9) * 8);
+      const liveAlertBonus = la?.is_flashing ? 8 : la && (la.state === 'APPROACHING' || la.state === 'AT_PIVOT') ? 4 : 0;
+      const groupLeaderBonus = isStockInLeadingGroup(r) ? 4 : 0;
 
-      const convictionScore = Math.min(
-        99,
-        Math.round(
-          rs * 0.25 +
-            trendScore * 0.25 +
-            patternBonus +
-            blueDotBonus +
-            proximityScore * 0.5 +
-            volQualityBonus +
-            liqBonus * 0.4
-        )
-      );
+      const rawConviction =
+        basePts + patternBonus + freshMomentumBonus + proximityBonus + volQualityBonus + liveAlertBonus + groupLeaderBonus;
+      const convictionScore = Math.max(1, Math.min(99, Math.round(rawConviction)));
 
       const volMode =
         dist < 0 && rvol <= 0.85
@@ -546,14 +967,23 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
               ? 'RS Blue Dot Pivot'
               : 'Stage 2A Pivot Base';
 
+      const freshTag = r.rs_dtl_breakout
+        ? ' • ⚡ RS DTL Breakout'
+        : r.is_blue_dot_today
+          ? ' • 🔵 Blue Dot Today'
+          : roc4w >= 1.5
+            ? ` • 4W RS ${roc4w >= 0 ? '+' : ''}${roc4w.toFixed(1)}%`
+            : '';
+
       const thesis = `${patternName} (${dist >= 0 ? `+${dist.toFixed(2)}% above` : `${dist.toFixed(2)}% below`} $${buyPt.toFixed(
         2
-      )} pivot) • Trend Meter ${trendScore}/99 (${r.ma_alignment_str || '21E>50S>200S'}) • ${volLabel} on ${volM.toFixed(2)}M sh/d ($${dvolM >= 1000 ? `${(dvolM / 1000).toFixed(2)}B` : `${Math.round(dvolM)}M`}/d).`;
+      )} pivot) • Trend ${trendScore}/99${freshTag} • ${volLabel} on ${volM.toFixed(2)}M sh/d ($${dvolM >= 1000 ? `${(dvolM / 1000).toFixed(2)}B` : `${Math.round(dvolM)}M`}/d).`;
 
       return {
         ...r,
         tierTag,
         volMode,
+        rawConviction,
         convictionScore,
         patternName,
         buyPt,
@@ -566,7 +996,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       };
     };
 
-    // Tier 1: Strict Liquid Institutional Stage-2A Pivot (context-aware RVOL: VDU allowed below pivot)
+    // Tier 1: Strict Liquid Institutional Stage-2A Pivot
     const strictCandidates = data.filter((r) => {
       if (r.is_etf) return false;
       const price = Number(r.price || 0);
@@ -590,7 +1020,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
     const strictScored = strictCandidates
       .map((r) => scoreCandidate(r, 'STRICT'))
-      .sort((a, b) => b.convictionScore - a.convictionScore || b.rs_rating - a.rs_rating);
+      .sort((a, b) => b.rawConviction - a.rawConviction || Number(b.rs_roc_4w || 0) - Number(a.rs_roc_4w || 0) || b.rs_rating - a.rs_rating);
 
     const picked = strictScored.slice(0, 3);
     const strictCount = picked.length;
@@ -620,7 +1050,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
       const fallbackScored = fallbackCandidates
         .map((r) => scoreCandidate(r, 'EXPANDED'))
-        .sort((a, b) => b.convictionScore - a.convictionScore || b.rs_rating - a.rs_rating);
+        .sort((a, b) => b.rawConviction - a.rawConviction || Number(b.rs_roc_4w || 0) - Number(a.rs_roc_4w || 0) || b.rs_rating - a.rs_rating);
 
       if (fallbackScored.length > 0) {
         usedFallback = true;
@@ -629,17 +1059,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     }
 
     return { ideas: picked, usedFallback, strictCount };
-  }, [data]);
+  }, [data, liveAlertMap, groupRankMap]);
   const nextDayIdeas = nextDayPlaybook.ideas;
-
-  const liveAlertMap = useMemo(() => {
-    const m = {};
-    for (let i = 0; i < liveAlerts.length; i++) {
-      const a = liveAlerts[i];
-      if (a && a.ticker) m[a.ticker] = a;
-    }
-    return m;
-  }, [liveAlerts]);
 
   const visibleLiveAlerts = useMemo(() => {
     if (alertStripFilter === 'FLASHING') return liveAlerts.filter((a) => a.is_flashing);
@@ -648,26 +1069,169 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     return liveAlerts;
   }, [liveAlerts, alertStripFilter]);
 
+  // Dynamic Sector & Theme dropdown options with counts from loaded dataset
+  const sectorOptions = useMemo(() => {
+    const counts = {};
+    for (let i = 0; i < data.length; i++) {
+      const s = data[i].sector || 'Other';
+      counts[s] = (counts[s] || 0) + 1;
+    }
+    return Object.entries(counts).sort((a, b) => {
+      if (a[0] === 'Other') return 1;
+      if (b[0] === 'Other') return -1;
+      return b[1] - a[1];
+    });
+  }, [data]);
+
+  const themeOptions = useMemo(() => {
+    const counts = {};
+    for (let i = 0; i < data.length; i++) {
+      const r = data[i];
+      const tList = Array.isArray(r.themes) ? r.themes : (r.theme ? [r.theme] : []);
+      for (let j = 0; j < tList.length; j++) {
+        const t = tList[j];
+        if (t) counts[t] = (counts[t] || 0) + 1;
+      }
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  }, [data]);
+
+  const isEtfMode = etfViewMode !== 'STOCKS' || activePreset === 'SECTOR_THEME_ETFS';
+
+  const etfGroupCounts = useMemo(() => {
+    const out = { ALL_ETFS: sectorThemeEtfs.length, SECTOR: 0, THEME: 0, INDEX: 0 };
+    for (let i = 0; i < sectorThemeEtfs.length; i++) {
+      const g = sectorThemeEtfs[i].etf_group;
+      if (g in out) out[g]++;
+    }
+    return out;
+  }, [sectorThemeEtfs]);
+
+  const annotateEtfDivergence = (row) => {
+    if (!row || !row.is_etf) return row;
+    if (row.breadth_alpha_score == null) return { ...row, _divState: 'ALIGNED', _divSpread: 0 };
+    const spread = Math.round(Number(row.breadth_alpha_score) - Number(row.rs_alpha_score || 0));
+    let divState = 'ALIGNED';
+    if (spread >= 18) divState = 'STEALTH';
+    else if (spread <= -18) divState = 'HOLLOW';
+    return { ...row, _divState: divState, _divSpread: spread };
+  };
+
+  const projectEtfForBasis = (row, basis) => {
+    const baseRow = annotateEtfDivergence(row);
+    if (!baseRow || !baseRow.is_etf || basis !== 'BREADTH') return baseRow;
+    if (baseRow.breadth_composite == null) {
+      return { ...baseRow, _breadthMode: true };
+    }
+    const comp = Number(baseRow.breadth_composite);
+    const bars = comp >= 70 ? 5 : comp >= 55 ? 4 : comp >= 40 ? 3 : comp >= 25 ? 2 : 1;
+    const tLabel =
+      comp >= 70 ? 'STRONG BREADTH' : comp >= 55 ? 'EXPANDING' : comp >= 40 ? 'MIXED BREADTH' : comp >= 25 ? 'WEAK BREADTH' : 'WASHOUT';
+    const tColor =
+      comp >= 70 ? '#00E676' : comp >= 55 ? '#10b981' : comp >= 40 ? '#38bdf8' : comp >= 25 ? '#f59e0b' : '#ef4444';
+    return {
+      ...row,
+      _breadthMode: true,
+      rs_alpha_score: row.breadth_alpha_score ?? row.rs_alpha_score,
+      rs_rating: row.breadth_rs_rating ?? row.rs_rating,
+      trend_strength_score: Math.round(comp),
+      trend_meter_bars: bars,
+      trend_meter_label: tLabel,
+      trend_meter_color: tColor,
+      sparkline: Array.isArray(row.breadth_sparkline) && row.breadth_sparkline.length >= 6 ? row.breadth_sparkline : row.sparkline,
+      rs_ma10_sparkline:
+        Array.isArray(row.breadth_ma10_sparkline) && row.breadth_ma10_sparkline.length >= 6 ? row.breadth_ma10_sparkline : row.rs_ma10_sparkline,
+      rs_trend_state: row.breadth_trend_state || row.rs_trend_state,
+      rs_trend_label: row.breadth_trend_label || row.rs_trend_label,
+      rs_trend_color: row.breadth_trend_color || row.rs_trend_color,
+      rs_trend_score: row.breadth_trend_score ?? row.rs_trend_score,
+      rs_dtl_breakout: Boolean(row.breadth_dtl_breakout),
+      rs_dtl_line: row.breadth_dtl_line ?? row.rs_dtl_line,
+      rs_roc_4w: row.breadth_roc_4w ?? row.rs_roc_4w,
+      rs_roc_13w: row.breadth_roc_13w ?? row.rs_roc_13w,
+      rs_roc_26w: row.breadth_roc_26w ?? row.rs_roc_26w,
+      mansfield_rs: Number(((row.breadth_x ?? 100) - 100).toFixed(2)),
+      mansfield_slope: Number(((row.breadth_y ?? 100) - 100).toFixed(2)),
+    };
+  };
+
+  const etfRegimeCounts = useMemo(() => {
+    const out = { RS_POWER_TREND: 0, RS_DTL_BREAKOUT: 0, RS_TURNAROUND: 0, RS_ROLLING_OVER: 0, STEALTH: 0, HOLLOW: 0, LAGGING: 0 };
+    const base = (
+      etfViewMode === 'SECTOR' || etfViewMode === 'THEME' || etfViewMode === 'INDEX'
+        ? sectorThemeEtfs.filter((r) => r.etf_group === etfViewMode)
+        : sectorThemeEtfs
+    ).map((r) => projectEtfForBasis(r, etfRsBasis));
+    for (let i = 0; i < base.length; i++) {
+      const r = base[i];
+      if (r.rs_trend_state === 'RS_POWER_UPTREND' || (r.rs_trend_score || 0) >= 76) out.RS_POWER_TREND++;
+      if (r.rs_dtl_breakout) out.RS_DTL_BREAKOUT++;
+      if (r.rs_trend_state === 'RS_TURNAROUND' || r.rs_trend_state === 'RS_TIGHT_COIL') out.RS_TURNAROUND++;
+      if (r.rs_trend_state === 'RS_ROLLING_OVER') out.RS_ROLLING_OVER++;
+      if (r._divState === 'STEALTH') out.STEALTH++;
+      if (r._divState === 'HOLLOW') out.HOLLOW++;
+      if (r.lifecycle_stage === 'LAGGING_WEAK') out.LAGGING++;
+    }
+    return out;
+  }, [sectorThemeEtfs, etfViewMode, etfRsBasis]);
+
+  const etfLifecycleBuckets = useMemo(() => {
+    const buckets = {
+      ACCELERATING_LEADER: [],
+      EARLY_EMERGING: [],
+      NEXT_RALLY_WATCH: [],
+      TIRING_LEADER: [],
+      LAGGING_WEAK: [],
+    };
+    const base = (
+      etfViewMode === 'SECTOR' || etfViewMode === 'THEME'
+        ? sectorThemeEtfs.filter((r) => r.etf_group === etfViewMode)
+        : sectorThemeEtfs.filter((r) => r.etf_group !== 'INDEX')
+    ).map((r) => annotateEtfDivergence(r));
+    base.forEach((r) => {
+      const k = r.lifecycle_stage;
+      if (k && buckets[k]) buckets[k].push(r);
+    });
+    buckets.EARLY_EMERGING.sort((a, b) => (b.next_leader_score || 0) - (a.next_leader_score || 0));
+    buckets.NEXT_RALLY_WATCH.sort((a, b) => (b.next_leader_score || 0) - (a.next_leader_score || 0));
+    buckets.ACCELERATING_LEADER.sort(
+      (a, b) => Math.max(b.rs_alpha_score || 0, b.breadth_alpha_score || 0) - Math.max(a.rs_alpha_score || 0, a.breadth_alpha_score || 0)
+    );
+    buckets.TIRING_LEADER.sort((a, b) => (a.rs_roc_4w || 0) - (b.rs_roc_4w || 0));
+    buckets.LAGGING_WEAK.sort((a, b) => (b.next_leader_score || 0) - (a.next_leader_score || 0));
+    return buckets;
+  }, [sectorThemeEtfs, etfViewMode]);
+
   // Apply Strategy Preset + User Filters + Sorting
   const filteredAndSortedData = useMemo(() => {
-    const sourceList = activePreset === 'WATCHLIST' ? watchlist : data;
+    let sourceList;
+    if (isEtfMode) {
+      const baseEtfs =
+        etfViewMode === 'SECTOR' || etfViewMode === 'THEME' || etfViewMode === 'INDEX'
+          ? sectorThemeEtfs.filter((r) => r.etf_group === etfViewMode)
+          : sectorThemeEtfs;
+      sourceList = baseEtfs.map((r) => projectEtfForBasis(r, etfRsBasis));
+    } else {
+      sourceList = activePreset === 'WATCHLIST' ? watchlist : data;
+    }
     const q = searchQuery.trim().toUpperCase();
 
     const filtered = sourceList.filter((item) => {
-      if (q && !item.ticker.toUpperCase().includes(q)) return false;
+      if (q && !item.ticker.toUpperCase().includes(q) && !(item.etf_label || '').toUpperCase().includes(q)) return false;
 
-      // Preset-specific rules
-      if (activePreset === 'FLASHING_LIVE') {
+      // Preset-specific rules (RS trend presets apply to both Stocks & ETF Bird's-Eye view)
+      if (!isEtfMode && activePreset === 'FLASHING_LIVE') {
         const la = liveAlertMap[item.ticker];
         if (!la || !la.is_flashing) return false;
       }
       if (activePreset === 'BLUE_DOT_3D' && !item.is_blue_dot) return false;
       if (activePreset === 'BLUE_DOT_TODAY' && !item.is_blue_dot_today) return false;
-      if (activePreset === 'CUP_AND_HANDLE' && item.pattern_status !== 'c_and_h' && item.pattern_status !== 'cup')
+      if (!isEtfMode && activePreset === 'CUP_AND_HANDLE' && item.pattern_status !== 'c_and_h' && item.pattern_status !== 'cup')
         return false;
-      if (activePreset === 'MONSTER_90' && (item.rs_rating < 90 || (item.mansfield_rs || 0) < 0)) return false;
-      if (activePreset === 'POWER_UPTREND' && (item.trend_strength_score || 0) < 85) return false;
+      if (!isEtfMode && activePreset === 'MONSTER_90' && (item.rs_rating < 90 || (item.mansfield_rs || 0) < 0)) return false;
+      if (!isEtfMode && activePreset === 'POWER_UPTREND' && (item.trend_strength_score || 0) < 85) return false;
       if (
+        !isEtfMode &&
         activePreset === 'NEAR_BUY_POINT' &&
         (item.dist_to_pivot_pct === undefined ||
           item.dist_to_pivot_pct < -5.0 ||
@@ -676,11 +1240,12 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
       )
         return false;
       if (
+        !isEtfMode &&
         activePreset === 'DUAL_BENCHMARK' &&
         ((item.rs_vs_high || 0) < 98.0 || (item.rs_qqq_vs_high || 0) < 98.0)
       )
         return false;
-      if (activePreset === 'TIGHT_INSTITUTIONAL' && ((item.adr_pct || 99) > 4.0 || item.rs_rating < 80))
+      if (!isEtfMode && activePreset === 'TIGHT_INSTITUTIONAL' && ((item.adr_pct || 99) > 4.0 || item.rs_rating < 80))
         return false;
       if (
         activePreset === 'RS_POWER_TREND' &&
@@ -697,35 +1262,51 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         return false;
       if (activePreset === 'RS_ROLLING_OVER' && item.rs_trend_state !== 'RS_ROLLING_OVER') return false;
 
-      // Manual filters
-      if (activePreset !== 'FLASHING_LIVE' && item.rs_rating < minRating) return false;
-      if (minTrendScore > 0 && (item.trend_strength_score || 0) < minTrendScore) return false;
-      if (blueDotOnly && !item.is_blue_dot) return false;
+      // Common filters across both modes
       if (rsBadgeFilter !== 'ALL' && item.rs_badge !== rsBadgeFilter) return false;
       if (patternFilter === 'c_and_h' && item.pattern_status !== 'c_and_h') return false;
       if (patternFilter === 'cup' && item.pattern_status !== 'cup') return false;
       if (patternFilter === 'ANY_BASE' && item.pattern_status !== 'c_and_h' && item.pattern_status !== 'cup')
         return false;
       if (stageFilter !== 'ALL' && item.stage_tag !== stageFilter) return false;
-      if (zacksOnly && item.zacks_rank > 2) return false;
-      if (skipEarnings && item.earnings_days !== 999 && item.earnings_days <= 14) return false;
-      if (item.adr_pct < minAdr || item.adr_pct > maxAdr) return false;
 
-      // Daily Trading Volume Constraints (50D Avg Daily Shares & Daily RVOL)
-      const avgDailyShares = item.avg_daily_vol_50d ?? Math.round((item.volume_20w_avg || 0) / 5);
-      const currDailyShares = item.daily_volume ?? Math.round((item.current_volume || 0) / 5);
-      const effectiveVol = Math.max(avgDailyShares, currDailyShares);
+      // Sector & Theme Filters
+      if (sectorFilter !== 'ALL' && (item.sector || 'Other') !== sectorFilter) return false;
+      if (themeFilter !== 'ALL') {
+        const tList = Array.isArray(item.themes) ? item.themes : (item.theme ? [item.theme] : []);
+        if (!tList.includes(themeFilter)) return false;
+      }
+
       const dRvol = item.daily_rvol ?? item.vol_ratio ?? 1.0;
-      if (activePreset !== 'FLASHING_LIVE' && minDailyVol > 0 && effectiveVol < minDailyVol) return false;
-      if (maxDailyVol > 0 && effectiveVol > maxDailyVol) return false;
       if (minDailyRvol > 0 && dRvol < minDailyRvol) return false;
 
-      if (minDollarVol > 0 && (item.dollar_vol_m || 0) < minDollarVol) return false;
-      if (minMcap > 0 && item.market_cap > 0 && item.market_cap / 1e9 < minMcap) return false;
+      // Stock-only default floors bypassed in Bird's-Eye ETF Mode so leading & lagging sectors/themes all show
+      if (isEtfMode) {
+        if (etfDivergenceFilter !== 'ALL' && item._divState !== etfDivergenceFilter) return false;
+        if (etfLifecycleFilter !== 'ALL' && item.lifecycle_stage !== etfLifecycleFilter) return false;
+      } else {
+        if (leadingGroupsOnly && !isStockInLeadingGroup(item)) return false;
+        if (activePreset !== 'FLASHING_LIVE' && item.rs_rating < minRating) return false;
+        if (minTrendScore > 0 && (item.trend_strength_score || 0) < minTrendScore) return false;
+        if (blueDotOnly && !item.is_blue_dot) return false;
+        if (zacksOnly && item.zacks_rank > 2) return false;
+        if (skipEarnings && item.earnings_days !== 999 && item.earnings_days <= 14) return false;
+        if (item.adr_pct < minAdr || item.adr_pct > maxAdr) return false;
 
-      if (personalityFilter === 'TIGHT' && item.adr_pct > 3.5) return false;
-      if (personalityFilter === 'IN_BETWEEN' && (item.adr_pct <= 3.5 || item.adr_pct > 6.0)) return false;
-      if (personalityFilter === 'WIDE' && item.adr_pct <= 6.0) return false;
+        // Daily Trading Volume Constraints (50D Avg Daily Shares & Daily RVOL)
+        const avgDailyShares = item.avg_daily_vol_50d ?? Math.round((item.volume_20w_avg || 0) / 5);
+        const currDailyShares = item.daily_volume ?? Math.round((item.current_volume || 0) / 5);
+        const effectiveVol = Math.max(avgDailyShares, currDailyShares);
+        if (activePreset !== 'FLASHING_LIVE' && minDailyVol > 0 && effectiveVol < minDailyVol) return false;
+        if (maxDailyVol > 0 && effectiveVol > maxDailyVol) return false;
+
+        if (minDollarVol > 0 && (item.dollar_vol_m || 0) < minDollarVol) return false;
+        if (minMcap > 0 && item.market_cap > 0 && item.market_cap / 1e9 < minMcap) return false;
+
+        if (personalityFilter === 'TIGHT' && item.adr_pct > 3.5) return false;
+        if (personalityFilter === 'IN_BETWEEN' && (item.adr_pct <= 3.5 || item.adr_pct > 6.0)) return false;
+        if (personalityFilter === 'WIDE' && item.adr_pct <= 6.0) return false;
+      }
 
       return true;
     });
@@ -734,7 +1315,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     const dir = direction === 'asc' ? 1 : -1;
 
     return [...filtered].sort((a, b) => {
-      if (activePreset === 'FLASHING_LIVE' && key === 'rs_alpha_score') {
+      if (!isEtfMode && activePreset === 'FLASHING_LIVE' && key === 'rs_alpha_score') {
         const ca = Number(liveAlertMap[a.ticker]?.conviction_score || 0);
         const cb = Number(liveAlertMap[b.ticker]?.conviction_score || 0);
         if (ca !== cb) return cb - ca;
@@ -749,6 +1330,14 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     });
   }, [
     data,
+    sectorThemeEtfs,
+    etfViewMode,
+    etfRsBasis,
+    etfDivergenceFilter,
+    etfLifecycleFilter,
+    leadingGroupsOnly,
+    groupRankMap,
+    isEtfMode,
     watchlist,
     liveAlertMap,
     activePreset,
@@ -766,6 +1355,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     minDailyVol,
     maxDailyVol,
     minDailyRvol,
+    sectorFilter,
+    themeFilter,
     minDollarVol,
     minMcap,
     personalityFilter,
@@ -777,6 +1368,10 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     setCurrentPage(1);
   }, [
     activePreset,
+    etfViewMode,
+    etfDivergenceFilter,
+    etfLifecycleFilter,
+    leadingGroupsOnly,
     searchQuery,
     minRating,
     minTrendScore,
@@ -791,6 +1386,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     minDailyVol,
     maxDailyVol,
     minDailyRvol,
+    sectorFilter,
+    themeFilter,
     minDollarVol,
     minMcap,
     personalityFilter,
@@ -811,6 +1408,11 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
 
   const resetAllFilters = () => {
     setActivePreset('ALL');
+    setEtfViewMode('STOCKS');
+    setEtfRsBasis('PRICE');
+    setEtfDivergenceFilter('ALL');
+    setEtfLifecycleFilter('ALL');
+    setLeadingGroupsOnly(false);
     setSearchQuery('');
     setMinRating(70);
     setMinTrendScore(0);
@@ -826,6 +1428,8 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
     setMinDailyVol(0);
     setMaxDailyVol(0);
     setMinDailyRvol(0);
+    setSectorFilter('ALL');
+    setThemeFilter('ALL');
     setMinDollarVol(0);
     setMinMcap(0);
     setSortConfig({ key: 'rs_alpha_score', direction: 'desc' });
@@ -1334,11 +1938,24 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           {STRATEGY_PRESETS.map((p) => {
             const active = activePreset === p.id;
+            const handlePresetClick = () => {
+              if (p.id === 'SECTOR_THEME_ETFS') {
+                setActivePreset('SECTOR_THEME_ETFS');
+                selectEtfMode(etfViewMode === 'STOCKS' ? 'ALL_ETFS' : etfViewMode);
+              } else if (
+                ['RS_POWER_TREND', 'RS_DTL_BREAKOUT', 'RS_TURNAROUND', 'RS_ROLLING_OVER', 'BLUE_DOT_3D', 'BLUE_DOT_TODAY'].includes(p.id)
+              ) {
+                setActivePreset(p.id);
+              } else {
+                setActivePreset(p.id);
+                setEtfViewMode('STOCKS');
+              }
+            };
             return (
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setActivePreset(p.id)}
+                onClick={handlePresetClick}
                 title={p.desc}
                 style={{
                   padding: '5px 10px',
@@ -1354,6 +1971,7 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
               >
                 {p.label}
                 {p.id === 'WATCHLIST' ? ` (${watchlist.length})` : ''}
+                {p.id === 'SECTOR_THEME_ETFS' && etfGroupCounts.ALL_ETFS > 0 ? ` (${etfGroupCounts.ALL_ETFS})` : ''}
                 {p.id === 'FLASHING_LIVE' && liveAlertsSummary ? ` (${liveAlertsSummary.flashing_count ?? 0})` : ''}
               </button>
             );
@@ -1689,6 +2307,22 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
               >
                 🎯 TOP 3 NEXT-DAY INSTITUTIONAL TRADE IDEAS (LIQUID PLAYBOOK)
               </span>
+              {lastUpdated && (
+                <span
+                  style={{
+                    fontSize: '0.66rem',
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    border: '1px solid rgba(56, 189, 248, 0.38)',
+                    color: '#7dd3fc',
+                    fontFamily: 'monospace',
+                    fontWeight: 700,
+                  }}
+                >
+                  Scan: {String(lastUpdated).replace('T', ' ').slice(0, 16)}
+                </span>
+              )}
               <span
                 style={{
                   fontSize: '0.68rem',
@@ -2320,6 +2954,116 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
           </select>
         </div>
 
+        {/* Universe / Sector & Theme ETF Bird's-Eye View Mode */}
+        <div data-testid="rs-etf-mode-bar">
+          <label
+            style={{
+              display: 'block',
+              fontSize: '0.68rem',
+              color: isEtfMode ? '#38bdf8' : '#94a3b8',
+              fontFamily: 'monospace',
+              fontWeight: 800,
+              marginBottom: '4px',
+            }}
+          >
+            UNIVERSE / ETF VIEW (BIRD&apos;S-EYE)
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+            {[
+              { id: 'STOCKS', label: '📈 Stocks', color: '#10b981' },
+              { id: 'ALL_ETFS', label: `🦅 All Sector/Theme ETFs (${etfGroupCounts.ALL_ETFS})`, color: '#38bdf8' },
+              { id: 'SECTOR', label: `🏛️ ${etfGroupCounts.SECTOR} Sectors`, color: '#38bdf8' },
+              { id: 'THEME', label: `🎯 ${etfGroupCounts.THEME} Themes`, color: '#a78bfa' },
+              { id: 'INDEX', label: `📊 ${etfGroupCounts.INDEX} Indexes`, color: '#fbbf24' },
+            ].map((opt) => {
+              const active =
+                opt.id === 'STOCKS' ? !isEtfMode : isEtfMode && (etfViewMode === opt.id || (opt.id === 'ALL_ETFS' && etfViewMode === 'STOCKS'));
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`rs-etf-btn-${opt.id}`}
+                  onClick={() => selectEtfMode(opt.id)}
+                  style={{
+                    padding: '4px 7px',
+                    borderRadius: '5px',
+                    border: active ? `1px solid ${opt.color}` : '1px solid rgba(148,163,184,0.2)',
+                    background: active ? `${opt.color}26` : '#090d16',
+                    color: active ? opt.color : '#94a3b8',
+                    fontFamily: 'monospace',
+                    fontSize: '0.71rem',
+                    fontWeight: active ? 800 : 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Sector Filter (Canonical GICS) */}
+        <div>
+          <label style={{ display: 'block', fontSize: '0.68rem', color: sectorFilter !== 'ALL' ? '#38bdf8' : '#94a3b8', fontFamily: 'monospace', fontWeight: sectorFilter !== 'ALL' ? 800 : 600, marginBottom: '4px' }}>
+            SECTOR
+          </label>
+          <select
+            data-testid="rs-sector-filter"
+            value={sectorFilter}
+            onChange={(e) => setSectorFilter(e.target.value)}
+            style={{
+              padding: '5px 8px',
+              background: sectorFilter !== 'ALL' ? 'rgba(56, 189, 248, 0.14)' : '#090d16',
+              border: sectorFilter !== 'ALL' ? '1px solid #38bdf8' : '1px solid rgba(148,163,184,0.25)',
+              color: sectorFilter !== 'ALL' ? '#7dd3fc' : '#e2e8f0',
+              borderRadius: '6px',
+              fontFamily: 'monospace',
+              fontSize: '0.74rem',
+              fontWeight: sectorFilter !== 'ALL' ? 700 : 500,
+              maxWidth: '195px',
+            }}
+          >
+            <option value="ALL">All Sectors ({data.length})</option>
+            {sectorOptions.map(([sec, cnt]) => (
+              <option key={sec} value={sec}>
+                {sec} ({cnt})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Theme / ETF Group Filter */}
+        <div>
+          <label style={{ display: 'block', fontSize: '0.68rem', color: themeFilter !== 'ALL' ? '#a78bfa' : '#94a3b8', fontFamily: 'monospace', fontWeight: themeFilter !== 'ALL' ? 800 : 600, marginBottom: '4px' }}>
+            THEME / ETF GROUP
+          </label>
+          <select
+            data-testid="rs-theme-filter"
+            value={themeFilter}
+            onChange={(e) => setThemeFilter(e.target.value)}
+            style={{
+              padding: '5px 8px',
+              background: themeFilter !== 'ALL' ? 'rgba(167, 139, 250, 0.16)' : '#090d16',
+              border: themeFilter !== 'ALL' ? '1px solid #a78bfa' : '1px solid rgba(148,163,184,0.25)',
+              color: themeFilter !== 'ALL' ? '#ddd6fe' : '#e2e8f0',
+              borderRadius: '6px',
+              fontFamily: 'monospace',
+              fontSize: '0.74rem',
+              fontWeight: themeFilter !== 'ALL' ? 700 : 500,
+              maxWidth: '215px',
+            }}
+          >
+            <option value="ALL">All Themes ({themeOptions.length})</option>
+            {themeOptions.map(([th, cnt]) => (
+              <option key={th} value={th}>
+                {th} ({cnt})
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Min Liquidity ($M/day Dollar Volume) */}
         <div>
           <label style={{ display: 'block', fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace', marginBottom: '4px' }}>
@@ -2480,8 +3224,571 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
             />
             🛡️ Skip Earnings ≤14d
           </label>
+          <label
+            title="Show only stocks whose Sector is Top 4/11 or Theme is Top 7/26 (O'Neil Leading Stock in Leading Group)"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              cursor: 'pointer',
+              color: leadingGroupsOnly ? '#fde68a' : '#cbd5e1',
+              fontSize: '0.74rem',
+              fontFamily: 'monospace',
+              fontWeight: leadingGroupsOnly ? 800 : 500,
+            }}
+          >
+            <input
+              type="checkbox"
+              data-testid="rs-leading-groups-checkbox"
+              checked={leadingGroupsOnly}
+              onChange={(e) => setLeadingGroupsOnly(e.target.checked)}
+            />
+            🏆 Leading Groups Only
+          </label>
         </div>
       </div>
+
+      {/* ===================================================================== */}
+      {/* 3B. BIRD'S-EYE ETF ROTATION SUMMARY BAR (WHEN IN ETF VIEW MODE)       */}
+      {/* ===================================================================== */}
+      {isEtfMode && (
+        <div
+          data-testid="rs-etf-rotation-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+            padding: '0.6rem 0.9rem',
+            borderRadius: '10px',
+            background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.10), rgba(15, 23, 42, 0.95) 55%, rgba(167, 139, 250, 0.12))',
+            border: '1px solid rgba(56, 189, 248, 0.35)',
+            fontFamily: 'monospace',
+            fontSize: '0.72rem',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <strong style={{ color: '#7dd3fc' }}>
+              🦅 BIRD&apos;S-EYE ETF ROTATION ({etfViewMode === 'SECTOR' ? '11 Sectors' : etfViewMode === 'THEME' ? '26 Themes' : etfViewMode === 'INDEX' ? '5 Indexes' : `${etfGroupCounts.ALL_ETFS} Sector/Theme ETFs`})
+            </strong>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '2px', borderRadius: '7px', background: 'rgba(6, 10, 18, 0.85)', border: '1px solid rgba(148, 163, 184, 0.25)' }}>
+              {[
+                { id: 'PRICE', label: '💲 Price RS (vs SPY)', col: '#38bdf8' },
+                { id: 'BREADTH', label: '📊 SMA Breadth RS (% > 20/50/200 SMA)', col: '#10b981' },
+              ].map((bOpt) => {
+                const bAct = etfRsBasis === bOpt.id;
+                return (
+                  <button
+                    key={bOpt.id}
+                    type="button"
+                    data-testid={`rs-etf-basis-${bOpt.id}`}
+                    onClick={() => {
+                      setEtfRsBasis(bOpt.id);
+                      if (
+                        bOpt.id === 'BREADTH' &&
+                        (sectorThemeEtfs.length === 0 || sectorThemeEtfs[0]?.breadth_composite == null)
+                      ) {
+                        fetchData();
+                      }
+                    }}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: '5px',
+                      border: bAct ? `1px solid ${bOpt.col}` : '1px solid transparent',
+                      background: bAct ? `${bOpt.col}28` : 'transparent',
+                      color: bAct ? bOpt.col : '#94a3b8',
+                      fontFamily: 'monospace',
+                      fontSize: '0.68rem',
+                      fontWeight: bAct ? 800 : 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {bOpt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span style={{ color: '#64748b', fontSize: '0.65rem' }}>
+              {etfRsBasis === 'BREADTH' ? 'RRG_SMA % above 20/50/200 SMA • Click regime:' : 'Stock floors bypassed • Click regime:'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {[
+              { id: 'RS_POWER_TREND', label: `🚀 RS Power Trend (${etfRegimeCounts.RS_POWER_TREND})`, col: '#34d399' },
+              { id: 'RS_DTL_BREAKOUT', label: `⚡ RS DTL Breakout (${etfRegimeCounts.RS_DTL_BREAKOUT})`, col: '#38bdf8' },
+              { id: 'RS_TURNAROUND', label: `🌱 RS Turnaround/Coil (${etfRegimeCounts.RS_TURNAROUND})`, col: '#fbbf24' },
+              { id: 'RS_ROLLING_OVER', label: `⚠️ RS Rolling Over (${etfRegimeCounts.RS_ROLLING_OVER})`, col: '#f87171' },
+            ].map((pill) => {
+              const active = activePreset === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setActivePreset(active ? 'SECTOR_THEME_ETFS' : pill.id)}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: '6px',
+                    border: active ? `1px solid ${pill.col}` : `1px solid ${pill.col}44`,
+                    background: active ? `${pill.col}28` : 'rgba(9, 13, 22, 0.72)',
+                    color: pill.col,
+                    fontFamily: 'monospace',
+                    fontSize: '0.69rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              data-testid="rs-etf-stealth-btn"
+              onClick={() => setEtfDivergenceFilter((d) => (d === 'STEALTH' ? 'ALL' : 'STEALTH'))}
+              title="ETFs where SMA Breadth RS leads Price RS by >=18 pts (early accumulation before price breaks out)"
+              style={{
+                padding: '3px 8px',
+                borderRadius: '6px',
+                border: etfDivergenceFilter === 'STEALTH' ? '1px solid #10b981' : '1px solid rgba(16, 185, 129, 0.4)',
+                background: etfDivergenceFilter === 'STEALTH' ? 'rgba(16, 185, 129, 0.28)' : 'rgba(9, 13, 22, 0.72)',
+                color: '#6ee7b7',
+                fontFamily: 'monospace',
+                fontSize: '0.69rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              🟢 Stealth Accum ({etfRegimeCounts.STEALTH})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEtfDivergenceFilter((d) => (d === 'HOLLOW' ? 'ALL' : 'HOLLOW'))}
+              title="ETFs where Price RS leads SMA Breadth RS by >=18 pts (narrow rally warning)"
+              style={{
+                padding: '3px 8px',
+                borderRadius: '6px',
+                border: etfDivergenceFilter === 'HOLLOW' ? '1px solid #f43f5e' : '1px solid rgba(244, 63, 94, 0.4)',
+                background: etfDivergenceFilter === 'HOLLOW' ? 'rgba(244, 63, 94, 0.28)' : 'rgba(9, 13, 22, 0.72)',
+                color: '#fda4af',
+                fontFamily: 'monospace',
+                fontSize: '0.69rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              🔴 Hollow ({etfRegimeCounts.HOLLOW})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEtfLifecycleFilter((s) => (s === 'LAGGING_WEAK' ? 'ALL' : 'LAGGING_WEAK'))}
+              title="Show lagging / weak sector & theme ETFs"
+              style={{
+                padding: '3px 8px',
+                borderRadius: '6px',
+                border: etfLifecycleFilter === 'LAGGING_WEAK' ? '1px solid #fb7185' : '1px solid rgba(244, 63, 94, 0.35)',
+                background: etfLifecycleFilter === 'LAGGING_WEAK' ? 'rgba(244, 63, 94, 0.28)' : 'rgba(9, 13, 22, 0.72)',
+                color: '#fda4af',
+                fontFamily: 'monospace',
+                fontSize: '0.69rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              🧊 Lagging ({etfRegimeCounts.LAGGING})
+            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '1px 2px', borderRadius: '6px', background: 'rgba(6, 10, 18, 0.85)', border: '1px solid rgba(148, 163, 184, 0.22)' }}>
+              {[
+                { key: 'rs_alpha_score', label: 'RS Alpha' },
+                { key: 'next_leader_score', label: '🎯 Next-Leader' },
+                { key: 'breadth_velocity_5d', label: '⚡ 5D Velocity' },
+                { key: 'etf_confluence_count', label: '🔗 Confluence' },
+                { key: 'trend_strength_score', label: '🔥 Trend' },
+              ].map((sOpt) => {
+                const sAct = sortConfig.key === sOpt.key;
+                return (
+                  <button
+                    key={sOpt.key}
+                    type="button"
+                    data-testid={`rs-etf-sort-${sOpt.key}`}
+                    onClick={() => setSortConfig({ key: sOpt.key, direction: 'desc' })}
+                    style={{
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      border: sAct ? '1px solid #38bdf8' : '1px solid transparent',
+                      background: sAct ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+                      color: sAct ? '#7dd3fc' : '#94a3b8',
+                      fontFamily: 'monospace',
+                      fontSize: '0.64rem',
+                      fontWeight: sAct ? 800 : 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {sOpt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              data-testid="rs-etf-quadrant-toggle"
+              onClick={() => setShowEtfQuadrantMap((v) => !v)}
+              style={{
+                padding: '3px 8px',
+                borderRadius: '6px',
+                border: showEtfQuadrantMap ? '1px solid #38bdf8' : '1px solid rgba(56, 189, 248, 0.42)',
+                background: showEtfQuadrantMap ? 'rgba(56, 189, 248, 0.26)' : 'rgba(9, 13, 22, 0.72)',
+                color: '#7dd3fc',
+                fontFamily: 'monospace',
+                fontSize: '0.65rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              🗺️ Quadrant Map
+            </button>
+            <button
+              type="button"
+              data-testid="rs-etf-telegram-btn"
+              disabled={telegramStatus === 'sending'}
+              onClick={sendEtfTelegramBrief}
+              title="Send Bird's-Eye Sector/Theme Rotation + Top 3 Next-Day Brief to Telegram"
+              style={{
+                padding: '3px 8px',
+                borderRadius: '6px',
+                border:
+                  telegramStatus === 'sent'
+                    ? '1px solid #10b981'
+                    : telegramStatus && telegramStatus !== 'sending'
+                    ? '1px solid #f43f5e'
+                    : '1px solid rgba(167, 139, 250, 0.45)',
+                background:
+                  telegramStatus === 'sent'
+                    ? 'rgba(16, 185, 129, 0.24)'
+                    : 'rgba(9, 13, 22, 0.72)',
+                color:
+                  telegramStatus === 'sent'
+                    ? '#6ee7b7'
+                    : telegramStatus && telegramStatus !== 'sending'
+                    ? '#fda4af'
+                    : '#ddd6fe',
+                fontFamily: 'monospace',
+                fontSize: '0.65rem',
+                fontWeight: 800,
+                cursor: telegramStatus === 'sending' ? 'wait' : 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {telegramStatus === 'sending'
+                ? 'Sending...'
+                : telegramStatus === 'sent'
+                ? '✅ Sent'
+                : telegramStatus
+                ? `⚠ ${String(telegramStatus).slice(0, 22)}`
+                : '📨 Telegram Brief'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowEtfRadar((v) => !v)}
+              style={{
+                padding: '3px 7px',
+                borderRadius: '6px',
+                border: '1px solid rgba(148, 163, 184, 0.28)',
+                background: 'rgba(9, 13, 22, 0.72)',
+                color: '#cbd5e1',
+                fontFamily: 'monospace',
+                fontSize: '0.65rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {showEtfRadar ? '▲ Hide Radar' : '▼ Show Radar'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 3B-2. INTERACTIVE 2x2 PRICE RS vs BREADTH RS QUADRANT MAP (ETF ONLY)  */}
+      {/* ===================================================================== */}
+      {isEtfMode && showEtfQuadrantMap && (() => {
+        const plotEtfs = (
+          etfViewMode === 'SECTOR' || etfViewMode === 'THEME'
+            ? sectorThemeEtfs.filter((r) => r.etf_group === etfViewMode)
+            : sectorThemeEtfs.filter((r) => r.etf_group !== 'INDEX')
+        ).map((r) => annotateEtfDivergence(r));
+        const W = 820;
+        const H = 340;
+        const padL = 48;
+        const padR = 26;
+        const padT = 26;
+        const padB = 34;
+        const pW = W - padL - padR;
+        const pH = H - padT - padB;
+        const xOf = (val) => padL + (Math.max(0, Math.min(100, Number(val || 0))) / 100) * pW;
+        const yOf = (val) => padT + pH - (Math.max(0, Math.min(100, Number(val || 0))) / 100) * pH;
+        const midX = xOf(50);
+        const midY = yOf(50);
+
+        return (
+          <div
+            data-testid="rs-etf-quadrant-map"
+            style={{
+              position: 'relative',
+              background: 'linear-gradient(160deg, rgba(7, 11, 20, 0.96), rgba(11, 17, 30, 0.96))',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              borderRadius: '12px',
+              padding: '0.7rem 0.9rem',
+              fontFamily: 'monospace',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
+              <strong style={{ color: '#7dd3fc', fontSize: '0.76rem' }}>
+                🗺️ 2×2 PRICE RS vs. SMA BREADTH RS QUADRANT MAP ({plotEtfs.length} ETFs)
+              </strong>
+              <span style={{ color: '#94a3b8', fontSize: '0.64rem' }}>
+                X = Price RS Alpha · Y = SMA Breadth RS Alpha · Larger dot = Higher Cross-Engine Confluence · Click any dot → Stocks
+              </span>
+            </div>
+
+            <div style={{ position: 'relative', width: '100%' }}>
+              <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: '#070b14', borderRadius: '9px', border: '1px solid rgba(148,163,184,0.18)' }}>
+                {/* Subtle Quadrant Tints */}
+                <rect x={midX} y={padT} width={W - padR - midX} height={midY - padT} fill="rgba(16, 185, 129, 0.06)" />
+                <rect x={padL} y={padT} width={midX - padL} height={midY - padT} fill="rgba(56, 189, 248, 0.06)" />
+                <rect x={midX} y={midY} width={W - padR - midX} height={H - padB - midY} fill="rgba(244, 63, 94, 0.05)" />
+                <rect x={padL} y={midY} width={midX - padL} height={H - padB - midY} fill="rgba(100, 116, 139, 0.04)" />
+
+                {/* Crosshair 50 / 50 */}
+                <line x1={midX} y1={padT} x2={midX} y2={H - padB} stroke="rgba(148,163,184,0.35)" strokeWidth="1" strokeDasharray="4 3" />
+                <line x1={padL} y1={midY} x2={W - padR} y2={midY} stroke="rgba(148,163,184,0.35)" strokeWidth="1" strokeDasharray="4 3" />
+                <rect x={padL} y={padT} width={pW} height={pH} fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="1" />
+
+                {/* Corner Watermarks */}
+                <text x={W - padR - 8} y={padT + 15} textAnchor="end" fill="#34d399" fontSize="9.5" fontWeight="800" opacity="0.82">🚀 CONFIRMED LEADERS</text>
+                <text x={padL + 8} y={padT + 15} textAnchor="start" fill="#38bdf8" fontSize="9.5" fontWeight="800" opacity="0.82">🟢 STEALTH ACCUM / EARLY EMERGING</text>
+                <text x={W - padR - 8} y={H - padB - 7} textAnchor="end" fill="#fb7185" fontSize="9.5" fontWeight="800" opacity="0.82">🔴 HOLLOW / NARROW RALLY</text>
+                <text x={padL + 8} y={H - padB - 7} textAnchor="start" fill="#94a3b8" fontSize="9.5" fontWeight="800" opacity="0.72">🧊 LAGGING / WASHOUT</text>
+
+                {/* Axis Titles & Ticks */}
+                {[0, 25, 50, 75, 100].map((v) => (
+                  <g key={`qtick-${v}`}>
+                    <text x={xOf(v)} y={H - padB + 14} textAnchor="middle" fill="#64748b" fontSize="8.5">{v}</text>
+                    <text x={padL - 8} y={yOf(v) + 3} textAnchor="end" fill="#64748b" fontSize="8.5">{v}</text>
+                  </g>
+                ))}
+                <text x={padL + pW / 2} y={H - 5} textAnchor="middle" fill="#cbd5e1" fontSize="9.5" fontWeight="700">Price RS Alpha (ETF vs SPY) →</text>
+                <text x={14} y={padT + pH / 2} textAnchor="middle" fill="#cbd5e1" fontSize="9.5" fontWeight="700" transform={`rotate(-90 14 ${padT + pH / 2})`}>SMA Breadth RS Alpha →</text>
+
+                {/* ETF Dots */}
+                {plotEtfs.map((etf, idx) => {
+                  const cx = xOf(etf.rs_alpha_score);
+                  const cy = yOf(etf.breadth_alpha_score);
+                  const conf = Number(etf.etf_confluence_count || 0);
+                  const r = conf >= 6 ? 7.5 : conf >= 3 ? 6.2 : 5.0;
+                  const col = etf.lifecycle_color || '#38bdf8';
+                  const isHov = hoverQuadrantEtf?.ticker === etf.ticker;
+                  const dyLbl = idx % 2 === 0 ? -9 : 14;
+                  const anchor = cx > W - padR - 55 ? 'end' : 'middle';
+                  return (
+                    <g
+                      key={etf.ticker}
+                      style={{ cursor: 'pointer' }}
+                      onMouseEnter={() => setHoverQuadrantEtf(etf)}
+                      onMouseLeave={() => setHoverQuadrantEtf(null)}
+                      onClick={() => handleDrillDownEtf(etf)}
+                    >
+                      <circle cx={cx} cy={cy} r={isHov ? r + 2.5 : r} fill={col} fillOpacity={isHov ? 1 : 0.82} stroke={isHov ? '#fff' : '#0b1220'} strokeWidth={isHov ? 2 : 1} />
+                      <text x={cx} y={Math.max(padT + 10, Math.min(H - padB - 4, cy + dyLbl))} textAnchor={anchor} fill={isHov ? '#fff' : '#e2e8f0'} fontSize={isHov ? '10' : '8.3'} fontWeight="800">
+                        {etf.ticker}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {hoverQuadrantEtf && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '10px',
+                    right: '12px',
+                    width: '250px',
+                    padding: '0.58rem 0.72rem',
+                    borderRadius: '8px',
+                    background: 'rgba(6, 10, 18, 0.96)',
+                    border: `1px solid ${hoverQuadrantEtf.lifecycle_color || '#38bdf8'}`,
+                    boxShadow: '0 10px 24px rgba(0,0,0,0.65)',
+                    fontSize: '0.66rem',
+                    color: '#e2e8f0',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                    <strong style={{ color: hoverQuadrantEtf.lifecycle_color || '#38bdf8', fontSize: '0.78rem' }}>
+                      {hoverQuadrantEtf.ticker} · {hoverQuadrantEtf.etf_label}
+                    </strong>
+                  </div>
+                  <div style={{ color: '#cbd5e1', marginBottom: '3px' }}>{hoverQuadrantEtf.lifecycle_label}</div>
+                  <div style={{ color: '#94a3b8' }}>
+                    Price: <strong style={{ color: '#fff' }}>{hoverQuadrantEtf.rs_alpha_score}</strong> · Breadth: <strong style={{ color: '#fff' }}>{hoverQuadrantEtf.breadth_alpha_score}</strong> · 5D Δ: <strong style={{ color: (hoverQuadrantEtf.breadth_velocity_5d || 0) >= 0 ? '#6ee7b7' : '#fda4af' }}>{Number(hoverQuadrantEtf.breadth_velocity_5d || 0) >= 0 ? '+' : ''}{Number(hoverQuadrantEtf.breadth_velocity_5d || 0).toFixed(1)}%</strong>
+                  </div>
+                  {(hoverQuadrantEtf.top_drivers || []).length > 0 && (
+                    <div style={{ color: '#7dd3fc', marginTop: '3px' }}>
+                      Top Drivers: {(hoverQuadrantEtf.top_drivers || []).slice(0, 2).map((d) => `${d.ticker}(RS${d.rs_rating})`).join(', ')}
+                    </div>
+                  )}
+                  <div style={{ color: '#fde68a', marginTop: '2px' }}>
+                    Confluence: ⚡{hoverQuadrantEtf.confluence_summary?.opt_flow_count || 0} Opt · 🏛️{hoverQuadrantEtf.confluence_summary?.ict_aplus_count || 0} ICT · 🔥{hoverQuadrantEtf.confluence_summary?.squeeze_count || 0} Sqz
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===================================================================== */}
+      {/* 3C. 4-CARD SECTOR / THEME ROTATION LIFECYCLE RADAR (ETF MODE ONLY)    */}
+      {/* ===================================================================== */}
+      {isEtfMode && showEtfRadar && (
+        <div
+          data-testid="rs-etf-lifecycle-radar"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+            gap: '8px',
+          }}
+        >
+          {[
+            {
+              key: 'ACCELERATING_LEADER',
+              title: '🚀 Accelerating Leaders',
+              sub: 'Strong RS & momentum holding/expanding',
+              color: '#10b981',
+              metric: (e) => `${e.rs_alpha_score}P/${e.breadth_alpha_score}B`,
+            },
+            {
+              key: 'EARLY_EMERGING',
+              title: '🌱 Early Emerging Leaders',
+              sub: 'Breadth leading/improving + turning higher',
+              color: '#38bdf8',
+              metric: (e) => `NL ${e.next_leader_score} · ${Number(e.rs_roc_4w || 0) >= 0 ? '+' : ''}${Number(e.rs_roc_4w || 0).toFixed(1)}%`,
+            },
+            {
+              key: 'NEXT_RALLY_WATCH',
+              title: '🎯 Next Possible Rally Leaders',
+              sub: 'High breadth thrust while price bases',
+              color: '#c084fc',
+              metric: (e) => `NL ${e.next_leader_score} · 20d:${Math.round(e.breadth_pct_20 || 0)}%`,
+            },
+            {
+              key: 'TIRING_LEADER',
+              title: '😮‍💨 Tiring / Exhausting',
+              sub: 'Prior strength fading on 4W RS & breadth',
+              color: '#f59e0b',
+              metric: (e) => `4W ${Number(e.rs_roc_4w || 0).toFixed(1)}%`,
+            },
+          ].map((card) => {
+            const list = etfLifecycleBuckets[card.key] || [];
+            const isCardAct = etfLifecycleFilter === card.key;
+            return (
+              <div
+                key={card.key}
+                style={{
+                  background: isCardAct
+                    ? `linear-gradient(155deg, ${card.color}22, rgba(9, 13, 22, 0.96))`
+                    : 'rgba(11, 17, 30, 0.92)',
+                  borderTop: `3px solid ${card.color}`,
+                  borderRight: isCardAct ? `1.5px solid ${card.color}` : `1px solid ${card.color}44`,
+                  borderBottom: isCardAct ? `1.5px solid ${card.color}` : `1px solid ${card.color}44`,
+                  borderLeft: isCardAct ? `1.5px solid ${card.color}` : `1px solid ${card.color}44`,
+                  borderRadius: '10px',
+                  padding: '0.62rem 0.78rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '7px',
+                  fontFamily: 'monospace',
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid={`rs-lifecycle-card-${card.key}`}
+                  onClick={() => setEtfLifecycleFilter((prev) => (prev === card.key ? 'ALL' : card.key))}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                    <strong style={{ color: card.color, fontSize: '0.74rem' }}>{card.title}</strong>
+                    <span
+                      style={{
+                        fontSize: '0.66rem',
+                        fontWeight: 900,
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        background: `${card.color}24`,
+                        color: card.color,
+                      }}
+                    >
+                      {list.length}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: '0.61rem', color: '#94a3b8' }}>
+                    {card.sub}{isCardAct ? ' · (Filtered — click to clear)' : ' · (Click to filter)'}
+                  </span>
+                </button>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                  {list.length === 0 ? (
+                    <span style={{ fontSize: '0.64rem', color: '#64748b' }}>None in current group filter</span>
+                  ) : (
+                    list.map((etf) => (
+                      <button
+                        key={etf.ticker}
+                        type="button"
+                        onClick={() => handleDrillDownEtf(etf)}
+                        title={`${etf.ticker} (${etf.etf_label}) — ${etf.lifecycle_reason || ''}${(etf.top_drivers || []).length ? ` • Top Drivers: ${(etf.top_drivers || []).slice(0, 2).map((d) => d.ticker).join(', ')}` : ''} • Click to view constituent stocks`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '3px 6px',
+                          borderRadius: '6px',
+                          border: `1px solid ${card.color}55`,
+                          background: 'rgba(6, 10, 18, 0.85)',
+                          color: '#f8fafc',
+                          fontSize: '0.65rem',
+                          fontFamily: 'monospace',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <strong style={{ color: card.color }}>{etf.ticker}</strong>
+                        <span style={{ color: '#94a3b8', fontSize: '0.59rem' }}>{card.metric(etf)}</span>
+                        {(card.key === 'EARLY_EMERGING' || card.key === 'NEXT_RALLY_WATCH') && Number(etf.breadth_velocity_5d || 0) >= 3 && (
+                          <span style={{ color: '#6ee7b7', fontSize: '0.55rem', fontWeight: 800 }}>
+                            Δ+{Number(etf.breadth_velocity_5d).toFixed(0)}%
+                          </span>
+                        )}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* ===================================================================== */}
       {/* 4. MAIN WORKSPACE: FULL TABLE OR SPLIT-SCREEN TABLE + LIVE RS CHART   */}
@@ -2827,6 +4134,17 @@ export default function RsLineScanner({ onTickerClick, onOpenDeepChart }) {
                       <TickerCell
                         item={item}
                         liveAlert={liveAlert}
+                        onDrillDownEtf={handleDrillDownEtf}
+                        groupRankInfo={
+                          !item.is_etf
+                            ? {
+                                sec: groupRankMap.sectorRank[item.sector],
+                                th: (Array.isArray(item.themes) && item.themes.length
+                                  ? groupRankMap.themeRank[item.themes[0]]
+                                  : groupRankMap.themeRank[item.theme]),
+                              }
+                            : null
+                        }
                         onClick={onTickerClick}
                         onInspectChart={(sym) => {
                           setSelectedTicker(sym);

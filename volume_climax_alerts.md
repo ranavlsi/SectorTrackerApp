@@ -1,3 +1,47 @@
+## 🌋 Volume Climax Consolidation Scanner - December 30, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 30, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+*No Volume Climax setups perfectly coiled today.*
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 29, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $67.37
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 4.0x avg | MCap: $36.7B | AvgVol: 16.0M
+
+### MOS
+- **Current Price:** $22.06
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 9.4x avg | MCap: $7.0B | AvgVol: 11.0M
+
+---
+
+## 🌋 Volume Climax Consolidation Scanner - December 29, 2026
+Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
+
+### MCHP
+- **Current Price:** $67.37
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 4.0x avg | MCap: $36.7B | AvgVol: 16.0M
+
+### MOS
+- **Current Price:** $22.06
+- **Climax Date:** 2026-12-18 (Held the 50% midpoint since this date)
+- **Status:** Inside Day setup | Climax Vol: 9.4x avg | MCap: $7.0B | AvgVol: 11.0M
+
+---
+
 ## 🌋 Volume Climax Consolidation Scanner - December 28, 2026
 Stocks that printed their Highest Volume in a Year (massive accumulation) within the last 20 days, have quietly consolidated, and are tightly coiled for a breakout.
 

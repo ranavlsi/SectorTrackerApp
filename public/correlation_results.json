@@ -1,7 +1,7 @@
 {
     "version": "3.0",
-    "trade_date": "2026-12-28",
-    "last_updated": "2026-12-28 17:49:37",
+    "trade_date": "2026-12-30",
+    "last_updated": "2026-12-30 17:48:51",
     "macro_quotes": {
         "^TNX": {
             "symbol": "^TNX",
@@ -9,14 +9,12 @@
             "short_name": "10-Yr Yield",
             "category": "Interest Rates & Cost of Capital",
             "unit": "%",
-            "current_price": 5.04,
-            "change_1d": 0.16,
-            "change_5d": 1.14,
-            "change_20d": 2.03,
-            "trend": "Rising",
+            "current_price": 5.06,
+            "change_1d": -0.16,
+            "change_5d": 0.9,
+            "change_20d": 0.04,
+            "trend": "Neutral",
             "sparkline_20d": [
-                4.92,
-                5.05,
                 5.08,
                 5.08,
                 5.02,
@@ -34,7 +32,9 @@
                 5.01,
                 5.03,
                 5.03,
-                5.04
+                5.04,
+                5.06,
+                5.06
             ],
             "description": "Benchmark risk-free rate dictating discount rates and consumer borrowing costs.",
             "transmission": "Rising yields increase the discount rate on future earnings (compressing high-P/E growth stocks) while boosting bank Net Interest Margins. Falling yields unleash equity valuation multiple expansion.",
@@ -65,14 +65,12 @@
             "short_name": "US Dollar (DXY)",
             "category": "Currencies & Global Liquidity",
             "unit": "pts",
-            "current_price": 106.42,
-            "change_1d": 0.34,
-            "change_5d": 0.12,
-            "change_20d": 2.32,
+            "current_price": 106.98,
+            "change_1d": 0.16,
+            "change_5d": 0.82,
+            "change_20d": 2.16,
             "trend": "Neutral",
             "sparkline_20d": [
-                104.39,
-                104.72,
                 104.84,
                 105.04,
                 104.9,
@@ -90,7 +88,9 @@
                 106.11,
                 106.37,
                 106.06,
-                106.42
+                106.4,
+                106.81,
+                106.98
             ],
             "description": "Measures USD purchasing power against major global currencies (EUR, JPY, GBP, CAD).",
             "transmission": "A strengthening Dollar tightens global financial conditions, denting multinational foreign revenues and commodity prices. A softer Dollar fuels rallies in Gold, Emerging Markets, and Big Tech.",
@@ -121,14 +121,12 @@
             "short_name": "Crude Oil",
             "category": "Energy & Headline Inflation",
             "unit": "$/bbl",
-            "current_price": 80.11,
-            "change_1d": -1.01,
-            "change_5d": -1.4,
-            "change_20d": -3.57,
+            "current_price": 77.42,
+            "change_1d": -1.91,
+            "change_5d": -8.2,
+            "change_20d": -10.4,
             "trend": "Falling",
             "sparkline_20d": [
-                82.4,
-                86.41,
                 86.99,
                 84.36,
                 83.15,
@@ -146,7 +144,9 @@
                 84.34,
                 81.29,
                 80.93,
-                80.11
+                79.89,
+                78.93,
+                77.42
             ],
             "description": "Prime industrial commodity and prime driver of headline Consumer Price Index (CPI) volatility.",
             "transmission": "Surging oil acts as a direct consumer tax, increasing airline, logistics, and manufacturing costs. Plunging oil frees consumer disposable cash and dramatically expands logistics margins.",
@@ -177,14 +177,12 @@
             "short_name": "Gold",
             "category": "Safe Haven & Debasement Hedge",
             "unit": "$/oz",
-            "current_price": 3616.2,
-            "change_1d": -0.84,
-            "change_5d": -1.68,
-            "change_20d": -0.64,
+            "current_price": 3534.5,
+            "change_1d": -0.83,
+            "change_5d": -2.02,
+            "change_20d": -2.57,
             "trend": "Falling",
             "sparkline_20d": [
-                3665.8,
-                3627.7,
                 3679.5,
                 3770.9,
                 3783.3,
@@ -202,7 +200,9 @@
                 3607.3,
                 3618.6,
                 3646.7,
-                3616.2
+                3603.1,
+                3564.2,
+                3534.5
             ],
             "description": "Historical monetary anchor and supreme hedge against negative real rates and sovereign debasement.",
             "transmission": "Gold surges when real yields fall or geopolitical and fiscal risks escalate. Soft gold reflects confidence in fiat stability and risk-seeking capital deployment.",
@@ -229,14 +229,12 @@
             "short_name": "Bitcoin",
             "category": "Digital Asset & Liquidity Beta",
             "unit": "$",
-            "current_price": 49087.09,
-            "change_1d": -0.2,
-            "change_5d": 7.4,
-            "change_20d": -18.01,
+            "current_price": 49946.92,
+            "change_1d": 3.98,
+            "change_5d": 4.09,
+            "change_20d": -16.23,
             "trend": "Rising",
             "sparkline_20d": [
-                59535.66,
-                59621.58,
                 58867.99,
                 52760.89,
                 45358.29,
@@ -254,7 +252,9 @@
                 47983.52,
                 46998.79,
                 49187.5,
-                49087.09
+                48965.03,
+                48033.08,
+                49946.92
             ],
             "description": "Pristine market barometer of global fiat money supply (M2) expansion and speculative risk tolerance.",
             "transmission": "Bitcoin front-runs broader speculative equity cycles by 2-4 weeks. When BTC accelerates with rising net ETF inflows, speculative tech, fintech, and semiconductor momentum invariably follows.",
@@ -281,14 +281,12 @@
             "short_name": "VIX",
             "category": "Market Sentiment & Dealer Gamma",
             "unit": "pts",
-            "current_price": 15.43,
-            "change_1d": 4.12,
-            "change_5d": -11.27,
-            "change_20d": -35.2,
+            "current_price": 16.82,
+            "change_1d": 8.17,
+            "change_5d": -3.05,
+            "change_20d": -12.67,
             "trend": "Falling",
             "sparkline_20d": [
-                21.96,
-                19.26,
                 18.38,
                 18.46,
                 21.67,
@@ -306,7 +304,9 @@
                 17.35,
                 15.68,
                 14.82,
-                15.43
+                15.43,
+                15.55,
+                16.82
             ],
             "description": "30-day implied volatility of the S&P 500, measuring market fear and options hedging demand.",
             "transmission": "Sub-16 VIX signals positive dealer gamma (market makers dampen volatility by buying dips). VIX > 20 signals negative gamma, where institutional hedging accelerates market drawdowns.",
@@ -329,107 +329,106 @@
         }
     },
     "active_regime": {
-        "id": "REFLATION",
-        "name": "Reflationary Expansion",
-        "description": "Both Growth and Inflation/Yields are rising. Expanding economic activity fuels corporate revenue and capex, while elevated yields and commodity inputs lift cost curves. Capital aggressively rotates from long-duration bond proxies and unprofitable tech into cyclicals, energy, materials, and asset-sensitive banks.",
+        "id": "GOLDILOCKS",
+        "name": "Goldilocks / Disinflationary Expansion",
+        "description": "Growth is expanding while inflation and bond yields are softening with compliant volatility (VIX < 20). This provides the optimal runway for Technology, Growth, and Semiconductors via valuation multiple expansion.",
         "favored_sectors": [
-            "XLE (Energy)",
-            "XLF (Financials)",
-            "XLI (Industrials)",
-            "XLB (Materials)"
+            "XLK (Technology)",
+            "SMH (Semiconductors)",
+            "XLY (Consumer Discretionary)"
         ],
         "unfavored_sectors": [
             "XLU (Utilities)",
-            "XLRE (Real Estate)",
-            "TLT (Long Treasuries)"
+            "XLE (Energy)",
+            "Cash / T-Bills"
         ],
-        "confidence": 78,
-        "driver_summary": "Growth Resilient & Expanding (SPY 20D: +1.41%); Yields/Inflation Rising (10Y Yield: 5.04%, 20D: +2.03%, Oil 20D: -3.57%). Broad cyclical participation."
+        "confidence": 76,
+        "driver_summary": "VIX (16.82) in calm regime; Oil 20D (-10.4%) & 10Y Yields (+0.04% 20D) softening; Equity Trend Constructive (SPY 20D: -1.28%)."
     },
     "regime_trail": [
         {
-            "date": "2026-10-08",
-            "label": "10/08",
-            "growth_score": 1.96,
-            "inflation_score": 1.65,
+            "date": "2026-10-12",
+            "label": "10/12",
+            "growth_score": 2.03,
+            "inflation_score": 1.32,
             "quadrant": "REFLATION"
         },
         {
-            "date": "2026-10-15",
-            "label": "10/15",
-            "growth_score": 1.56,
-            "inflation_score": 0.8,
+            "date": "2026-10-19",
+            "label": "10/19",
+            "growth_score": 0.7,
+            "inflation_score": 0.72,
             "quadrant": "REFLATION"
         },
         {
-            "date": "2026-10-22",
-            "label": "10/22",
-            "growth_score": 0.72,
-            "inflation_score": 1.44,
+            "date": "2026-10-26",
+            "label": "10/26",
+            "growth_score": 0.93,
+            "inflation_score": 1.67,
             "quadrant": "REFLATION"
         },
         {
-            "date": "2026-10-29",
-            "label": "10/29",
-            "growth_score": 1.31,
-            "inflation_score": 1.64,
-            "quadrant": "REFLATION"
-        },
-        {
-            "date": "2026-11-05",
-            "label": "11/05",
-            "growth_score": -1.72,
-            "inflation_score": -2.44,
-            "quadrant": "DEFLATION"
-        },
-        {
-            "date": "2026-11-12",
-            "label": "11/12",
-            "growth_score": 0.41,
-            "inflation_score": -1.49,
-            "quadrant": "GOLDILOCKS"
-        },
-        {
-            "date": "2026-11-19",
-            "label": "11/19",
-            "growth_score": -2.0,
-            "inflation_score": 2.36,
+            "date": "2026-11-02",
+            "label": "11/02",
+            "growth_score": -0.35,
+            "inflation_score": 2.53,
             "quadrant": "STAGFLATION"
         },
         {
-            "date": "2026-11-27",
-            "label": "11/27",
-            "growth_score": -1.18,
-            "inflation_score": -2.63,
+            "date": "2026-11-09",
+            "label": "11/09",
+            "growth_score": -0.35,
+            "inflation_score": -2.34,
             "quadrant": "DEFLATION"
         },
         {
-            "date": "2026-12-04",
-            "label": "12/04",
-            "growth_score": -0.42,
-            "inflation_score": 1.33,
+            "date": "2026-11-16",
+            "label": "11/16",
+            "growth_score": -0.6,
+            "inflation_score": -2.48,
+            "quadrant": "DEFLATION"
+        },
+        {
+            "date": "2026-11-23",
+            "label": "11/23",
+            "growth_score": -1.61,
+            "inflation_score": -2.96,
+            "quadrant": "DEFLATION"
+        },
+        {
+            "date": "2026-12-01",
+            "label": "12/01",
+            "growth_score": 0.36,
+            "inflation_score": 1.61,
+            "quadrant": "REFLATION"
+        },
+        {
+            "date": "2026-12-08",
+            "label": "12/08",
+            "growth_score": -0.54,
+            "inflation_score": 0.97,
             "quadrant": "STAGFLATION"
         },
         {
-            "date": "2026-12-11",
-            "label": "12/11",
-            "growth_score": -1.49,
-            "inflation_score": -1.94,
+            "date": "2026-12-15",
+            "label": "12/15",
+            "growth_score": -1.79,
+            "inflation_score": -1.86,
             "quadrant": "DEFLATION"
         },
         {
-            "date": "2026-12-18",
-            "label": "12/18",
-            "growth_score": 1.5,
-            "inflation_score": -0.7,
-            "quadrant": "GOLDILOCKS"
+            "date": "2026-12-22",
+            "label": "12/22",
+            "growth_score": 1.33,
+            "inflation_score": 0.35,
+            "quadrant": "REFLATION"
         },
         {
-            "date": "2026-12-28",
-            "label": "12/28",
-            "growth_score": 1.78,
-            "inflation_score": 0.76,
-            "quadrant": "REFLATION"
+            "date": "2026-12-30",
+            "label": "12/30",
+            "growth_score": 0.88,
+            "inflation_score": -1.61,
+            "quadrant": "GOLDILOCKS"
         }
     ],
     "scenarios": [
@@ -438,11 +437,11 @@
             "full_name": "10-Yr US Treasury Yield",
             "symbol": "^TNX",
             "category": "Interest Rates & Cost of Capital",
-            "current_price": 5.04,
+            "current_price": 5.06,
             "unit": "%",
-            "current_value": "5.04 %",
-            "change_1d": 0.16,
-            "trend": "Rising",
+            "current_value": "5.06 %",
+            "change_1d": -0.16,
+            "trend": "Neutral",
             "transmission": "Rising yields increase the discount rate on future earnings (compressing high-P/E growth stocks) while boosting bank Net Interest Margins. Falling yields unleash equity valuation multiple expansion.",
             "if_up": {
                 "label": "If 10-Yr Yield Rallies \u2197\ufe0f",
@@ -462,143 +461,143 @@
                         "ticker": "PWR",
                         "corr": 0.37,
                         "action": "buy",
-                        "price": 669.14,
-                        "change_pct": 0.19
+                        "price": 669.24,
+                        "change_pct": 0.0
                     },
                     {
                         "ticker": "ETN",
                         "corr": 0.35,
                         "action": "buy",
-                        "price": 336.07,
-                        "change_pct": 0.24
+                        "price": 331.14,
+                        "change_pct": -0.61
                     },
                     {
                         "ticker": "AVGO",
-                        "corr": 0.34,
+                        "corr": 0.35,
                         "action": "buy",
-                        "price": 404.12,
-                        "change_pct": 1.44
+                        "price": 393.69,
+                        "change_pct": -1.08
                     },
                     {
                         "ticker": "AMD",
-                        "corr": 0.34,
+                        "corr": 0.35,
                         "action": "buy",
-                        "price": 484.13,
-                        "change_pct": 0.63
+                        "price": 473.05,
+                        "change_pct": -0.82
                     },
                     {
                         "ticker": "XOM",
                         "corr": 0.33,
                         "action": "buy",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "CVX",
                         "corr": 0.33,
                         "action": "buy",
-                        "price": 213.21,
-                        "change_pct": 1.66
-                    },
-                    {
-                        "ticker": "COP",
-                        "corr": 0.32,
-                        "action": "buy",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "EOG",
                         "corr": 0.32,
                         "action": "buy",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
+                    },
+                    {
+                        "ticker": "COP",
+                        "corr": 0.31,
+                        "action": "buy",
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "CAT",
                         "corr": 0.31,
                         "action": "buy",
-                        "price": 586.31,
-                        "change_pct": -0.42
+                        "price": 574.12,
+                        "change_pct": -1.69
                     },
                     {
-                        "ticker": "MPC",
-                        "corr": 0.25,
+                        "ticker": "PLTR",
+                        "corr": 0.27,
                         "action": "buy",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 212.92,
+                        "change_pct": 2.11
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "HD",
-                        "corr": -0.48,
+                        "corr": -0.49,
                         "action": "avoid",
-                        "price": 331.55,
-                        "change_pct": -0.26
+                        "price": 324.49,
+                        "change_pct": -1.78
                     },
                     {
                         "ticker": "LOW",
-                        "corr": -0.48,
+                        "corr": -0.47,
                         "action": "avoid",
-                        "price": 219.73,
-                        "change_pct": 0.15
+                        "price": 215.55,
+                        "change_pct": -2.02
                     },
                     {
                         "ticker": "SHW",
                         "corr": -0.41,
                         "action": "avoid",
-                        "price": 344.77,
-                        "change_pct": -0.59
-                    },
-                    {
-                        "ticker": "MCD",
-                        "corr": -0.35,
-                        "action": "avoid",
-                        "price": 287.81,
-                        "change_pct": 0.27
+                        "price": 337.21,
+                        "change_pct": -1.83
                     },
                     {
                         "ticker": "NEE",
-                        "corr": -0.35,
+                        "corr": -0.37,
                         "action": "avoid",
-                        "price": 84.14,
-                        "change_pct": 0.23
+                        "price": 83.12,
+                        "change_pct": -1.22
                     },
                     {
                         "ticker": "DUK",
-                        "corr": -0.34,
+                        "corr": -0.35,
                         "action": "avoid",
-                        "price": 129.1,
-                        "change_pct": -0.03
+                        "price": 127.99,
+                        "change_pct": -0.71
                     },
                     {
                         "ticker": "PG",
-                        "corr": -0.33,
+                        "corr": -0.34,
                         "action": "avoid",
-                        "price": 175.35,
-                        "change_pct": -0.65
+                        "price": 173.85,
+                        "change_pct": -0.83
+                    },
+                    {
+                        "ticker": "MCD",
+                        "corr": -0.34,
+                        "action": "avoid",
+                        "price": 288.72,
+                        "change_pct": -0.49
                     },
                     {
                         "ticker": "SO",
-                        "corr": -0.32,
+                        "corr": -0.33,
                         "action": "avoid",
-                        "price": 94.43,
-                        "change_pct": 0.05
+                        "price": 93.27,
+                        "change_pct": -0.87
                     },
                     {
                         "ticker": "D",
-                        "corr": -0.3,
+                        "corr": -0.32,
                         "action": "avoid",
-                        "price": 67.18,
-                        "change_pct": 0.3
+                        "price": 66.26,
+                        "change_pct": -1.21
                     },
                     {
                         "ticker": "WMT",
-                        "corr": -0.29,
+                        "corr": -0.3,
                         "action": "avoid",
-                        "price": 124.33,
-                        "change_pct": -0.3
+                        "price": 123.3,
+                        "change_pct": -1.05
                     }
                 ]
             },
@@ -618,73 +617,73 @@
                 "winning_stocks": [
                     {
                         "ticker": "HD",
-                        "corr": -0.48,
+                        "corr": -0.49,
                         "action": "buy",
-                        "price": 331.55,
-                        "change_pct": -0.26
+                        "price": 324.49,
+                        "change_pct": -1.78
                     },
                     {
                         "ticker": "LOW",
-                        "corr": -0.48,
+                        "corr": -0.47,
                         "action": "buy",
-                        "price": 219.73,
-                        "change_pct": 0.15
+                        "price": 215.55,
+                        "change_pct": -2.02
                     },
                     {
                         "ticker": "SHW",
                         "corr": -0.41,
                         "action": "buy",
-                        "price": 344.77,
-                        "change_pct": -0.59
-                    },
-                    {
-                        "ticker": "MCD",
-                        "corr": -0.35,
-                        "action": "buy",
-                        "price": 287.81,
-                        "change_pct": 0.27
+                        "price": 337.21,
+                        "change_pct": -1.83
                     },
                     {
                         "ticker": "NEE",
-                        "corr": -0.35,
+                        "corr": -0.37,
                         "action": "buy",
-                        "price": 84.14,
-                        "change_pct": 0.23
+                        "price": 83.12,
+                        "change_pct": -1.22
                     },
                     {
                         "ticker": "DUK",
-                        "corr": -0.34,
+                        "corr": -0.35,
                         "action": "buy",
-                        "price": 129.1,
-                        "change_pct": -0.03
+                        "price": 127.99,
+                        "change_pct": -0.71
                     },
                     {
                         "ticker": "PG",
-                        "corr": -0.33,
+                        "corr": -0.34,
                         "action": "buy",
-                        "price": 175.35,
-                        "change_pct": -0.65
+                        "price": 173.85,
+                        "change_pct": -0.83
+                    },
+                    {
+                        "ticker": "MCD",
+                        "corr": -0.34,
+                        "action": "buy",
+                        "price": 288.72,
+                        "change_pct": -0.49
                     },
                     {
                         "ticker": "SO",
-                        "corr": -0.32,
+                        "corr": -0.33,
                         "action": "buy",
-                        "price": 94.43,
-                        "change_pct": 0.05
+                        "price": 93.27,
+                        "change_pct": -0.87
                     },
                     {
                         "ticker": "D",
-                        "corr": -0.3,
+                        "corr": -0.32,
                         "action": "buy",
-                        "price": 67.18,
-                        "change_pct": 0.3
+                        "price": 66.26,
+                        "change_pct": -1.21
                     },
                     {
                         "ticker": "WMT",
-                        "corr": -0.29,
+                        "corr": -0.3,
                         "action": "buy",
-                        "price": 124.33,
-                        "change_pct": -0.3
+                        "price": 123.3,
+                        "change_pct": -1.05
                     }
                 ],
                 "at_risk_stocks": [
@@ -692,71 +691,71 @@
                         "ticker": "PWR",
                         "corr": 0.37,
                         "action": "avoid",
-                        "price": 669.14,
-                        "change_pct": 0.19
+                        "price": 669.24,
+                        "change_pct": 0.0
                     },
                     {
                         "ticker": "ETN",
                         "corr": 0.35,
                         "action": "avoid",
-                        "price": 336.07,
-                        "change_pct": 0.24
+                        "price": 331.14,
+                        "change_pct": -0.61
                     },
                     {
                         "ticker": "AVGO",
-                        "corr": 0.34,
+                        "corr": 0.35,
                         "action": "avoid",
-                        "price": 404.12,
-                        "change_pct": 1.44
+                        "price": 393.69,
+                        "change_pct": -1.08
                     },
                     {
                         "ticker": "AMD",
-                        "corr": 0.34,
+                        "corr": 0.35,
                         "action": "avoid",
-                        "price": 484.13,
-                        "change_pct": 0.63
+                        "price": 473.05,
+                        "change_pct": -0.82
                     },
                     {
                         "ticker": "XOM",
                         "corr": 0.33,
                         "action": "avoid",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "CVX",
                         "corr": 0.33,
                         "action": "avoid",
-                        "price": 213.21,
-                        "change_pct": 1.66
-                    },
-                    {
-                        "ticker": "COP",
-                        "corr": 0.32,
-                        "action": "avoid",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "EOG",
                         "corr": 0.32,
                         "action": "avoid",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
+                    },
+                    {
+                        "ticker": "COP",
+                        "corr": 0.31,
+                        "action": "avoid",
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "CAT",
                         "corr": 0.31,
                         "action": "avoid",
-                        "price": 586.31,
-                        "change_pct": -0.42
+                        "price": 574.12,
+                        "change_pct": -1.69
                     },
                     {
-                        "ticker": "MPC",
-                        "corr": 0.25,
+                        "ticker": "PLTR",
+                        "corr": 0.27,
                         "action": "avoid",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 212.92,
+                        "change_pct": 2.11
                     }
                 ]
             }
@@ -766,10 +765,10 @@
             "full_name": "US Dollar Index (DXY)",
             "symbol": "DX-Y.NYB",
             "category": "Currencies & Global Liquidity",
-            "current_price": 106.42,
+            "current_price": 106.98,
             "unit": "pts",
-            "current_value": "106.42 pts",
-            "change_1d": 0.34,
+            "current_value": "106.98 pts",
+            "change_1d": 0.16,
             "trend": "Neutral",
             "transmission": "A strengthening Dollar tightens global financial conditions, denting multinational foreign revenues and commodity prices. A softer Dollar fuels rallies in Gold, Emerging Markets, and Big Tech.",
             "if_up": {
@@ -790,129 +789,129 @@
                         "ticker": "NET",
                         "corr": 0.13,
                         "action": "buy",
-                        "price": 393.82,
-                        "change_pct": -0.78
+                        "price": 417.01,
+                        "change_pct": 4.9
                     },
                     {
                         "ticker": "AVGO",
                         "corr": 0.12,
                         "action": "buy",
-                        "price": 404.12,
-                        "change_pct": 1.44
+                        "price": 393.69,
+                        "change_pct": -1.08
                     },
                     {
                         "ticker": "NVDA",
                         "corr": 0.11,
                         "action": "buy",
-                        "price": 141.85,
-                        "change_pct": 0.01
-                    },
-                    {
-                        "ticker": "ETN",
-                        "corr": 0.11,
-                        "action": "buy",
-                        "price": 336.07,
-                        "change_pct": 0.24
+                        "price": 136.67,
+                        "change_pct": -2.46
                     },
                     {
                         "ticker": "AMD",
                         "corr": 0.1,
                         "action": "buy",
-                        "price": 484.13,
-                        "change_pct": 0.63
+                        "price": 473.05,
+                        "change_pct": -0.82
+                    },
+                    {
+                        "ticker": "ETN",
+                        "corr": 0.1,
+                        "action": "buy",
+                        "price": 331.14,
+                        "change_pct": -0.61
                     },
                     {
                         "ticker": "PWR",
                         "corr": 0.08,
                         "action": "buy",
-                        "price": 669.14,
-                        "change_pct": 0.19
+                        "price": 669.24,
+                        "change_pct": 0.0
                     },
                     {
                         "ticker": "CRWD",
                         "corr": 0.07,
                         "action": "buy",
-                        "price": 259.28,
-                        "change_pct": -0.14
+                        "price": 272.1,
+                        "change_pct": 3.41
                     },
                     {
-                        "ticker": "MPC",
+                        "ticker": "PLTR",
                         "corr": 0.05,
                         "action": "buy",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 212.92,
+                        "change_pct": 2.11
                     }
                 ],
                 "at_risk_stocks": [
                     {
-                        "ticker": "SHW",
-                        "corr": -0.4,
-                        "action": "avoid",
-                        "price": 344.77,
-                        "change_pct": -0.59
-                    },
-                    {
                         "ticker": "NEM",
-                        "corr": -0.4,
+                        "corr": -0.42,
                         "action": "avoid",
-                        "price": 107.98,
-                        "change_pct": -0.65
+                        "price": 104.77,
+                        "change_pct": -1.5
                     },
                     {
                         "ticker": "HD",
                         "corr": -0.4,
                         "action": "avoid",
-                        "price": 331.55,
-                        "change_pct": -0.26
+                        "price": 324.49,
+                        "change_pct": -1.78
+                    },
+                    {
+                        "ticker": "SHW",
+                        "corr": -0.39,
+                        "action": "avoid",
+                        "price": 337.21,
+                        "change_pct": -1.83
                     },
                     {
                         "ticker": "LOW",
                         "corr": -0.38,
                         "action": "avoid",
-                        "price": 219.73,
-                        "change_pct": 0.15
+                        "price": 215.55,
+                        "change_pct": -2.02
                     },
                     {
                         "ticker": "PFE",
-                        "corr": -0.32,
+                        "corr": -0.33,
                         "action": "avoid",
-                        "price": 26.72,
-                        "change_pct": 0.04
-                    },
-                    {
-                        "ticker": "DUK",
-                        "corr": -0.31,
-                        "action": "avoid",
-                        "price": 129.1,
-                        "change_pct": -0.03
+                        "price": 26.55,
+                        "change_pct": -0.45
                     },
                     {
                         "ticker": "NEE",
                         "corr": -0.31,
                         "action": "avoid",
-                        "price": 84.14,
-                        "change_pct": 0.23
+                        "price": 83.12,
+                        "change_pct": -1.22
                     },
                     {
                         "ticker": "NKE",
-                        "corr": -0.29,
+                        "corr": -0.3,
                         "action": "avoid",
-                        "price": 33.69,
-                        "change_pct": 1.2
+                        "price": 32.47,
+                        "change_pct": -2.84
                     },
                     {
-                        "ticker": "MCD",
-                        "corr": -0.28,
+                        "ticker": "DUK",
+                        "corr": -0.29,
                         "action": "avoid",
-                        "price": 287.81,
-                        "change_pct": 0.27
+                        "price": 127.99,
+                        "change_pct": -0.71
                     },
                     {
                         "ticker": "COIN",
                         "corr": -0.27,
                         "action": "avoid",
-                        "price": 98.08,
-                        "change_pct": -3.58
+                        "price": 93.3,
+                        "change_pct": -3.22
+                    },
+                    {
+                        "ticker": "MCD",
+                        "corr": -0.27,
+                        "action": "avoid",
+                        "price": 288.72,
+                        "change_pct": -0.49
                     }
                 ]
             },
@@ -931,74 +930,74 @@
                 ],
                 "winning_stocks": [
                     {
-                        "ticker": "SHW",
-                        "corr": -0.4,
-                        "action": "buy",
-                        "price": 344.77,
-                        "change_pct": -0.59
-                    },
-                    {
                         "ticker": "NEM",
-                        "corr": -0.4,
+                        "corr": -0.42,
                         "action": "buy",
-                        "price": 107.98,
-                        "change_pct": -0.65
+                        "price": 104.77,
+                        "change_pct": -1.5
                     },
                     {
                         "ticker": "HD",
                         "corr": -0.4,
                         "action": "buy",
-                        "price": 331.55,
-                        "change_pct": -0.26
+                        "price": 324.49,
+                        "change_pct": -1.78
+                    },
+                    {
+                        "ticker": "SHW",
+                        "corr": -0.39,
+                        "action": "buy",
+                        "price": 337.21,
+                        "change_pct": -1.83
                     },
                     {
                         "ticker": "LOW",
                         "corr": -0.38,
                         "action": "buy",
-                        "price": 219.73,
-                        "change_pct": 0.15
+                        "price": 215.55,
+                        "change_pct": -2.02
                     },
                     {
                         "ticker": "PFE",
-                        "corr": -0.32,
+                        "corr": -0.33,
                         "action": "buy",
-                        "price": 26.72,
-                        "change_pct": 0.04
-                    },
-                    {
-                        "ticker": "DUK",
-                        "corr": -0.31,
-                        "action": "buy",
-                        "price": 129.1,
-                        "change_pct": -0.03
+                        "price": 26.55,
+                        "change_pct": -0.45
                     },
                     {
                         "ticker": "NEE",
                         "corr": -0.31,
                         "action": "buy",
-                        "price": 84.14,
-                        "change_pct": 0.23
+                        "price": 83.12,
+                        "change_pct": -1.22
                     },
                     {
                         "ticker": "NKE",
-                        "corr": -0.29,
+                        "corr": -0.3,
                         "action": "buy",
-                        "price": 33.69,
-                        "change_pct": 1.2
+                        "price": 32.47,
+                        "change_pct": -2.84
                     },
                     {
-                        "ticker": "MCD",
-                        "corr": -0.28,
+                        "ticker": "DUK",
+                        "corr": -0.29,
                         "action": "buy",
-                        "price": 287.81,
-                        "change_pct": 0.27
+                        "price": 127.99,
+                        "change_pct": -0.71
                     },
                     {
                         "ticker": "COIN",
                         "corr": -0.27,
                         "action": "buy",
-                        "price": 98.08,
-                        "change_pct": -3.58
+                        "price": 93.3,
+                        "change_pct": -3.22
+                    },
+                    {
+                        "ticker": "MCD",
+                        "corr": -0.27,
+                        "action": "buy",
+                        "price": 288.72,
+                        "change_pct": -0.49
                     }
                 ],
                 "at_risk_stocks": [
@@ -1006,57 +1005,57 @@
                         "ticker": "NET",
                         "corr": 0.13,
                         "action": "avoid",
-                        "price": 393.82,
-                        "change_pct": -0.78
+                        "price": 417.01,
+                        "change_pct": 4.9
                     },
                     {
                         "ticker": "AVGO",
                         "corr": 0.12,
                         "action": "avoid",
-                        "price": 404.12,
-                        "change_pct": 1.44
+                        "price": 393.69,
+                        "change_pct": -1.08
                     },
                     {
                         "ticker": "NVDA",
                         "corr": 0.11,
                         "action": "avoid",
-                        "price": 141.85,
-                        "change_pct": 0.01
-                    },
-                    {
-                        "ticker": "ETN",
-                        "corr": 0.11,
-                        "action": "avoid",
-                        "price": 336.07,
-                        "change_pct": 0.24
+                        "price": 136.67,
+                        "change_pct": -2.46
                     },
                     {
                         "ticker": "AMD",
                         "corr": 0.1,
                         "action": "avoid",
-                        "price": 484.13,
-                        "change_pct": 0.63
+                        "price": 473.05,
+                        "change_pct": -0.82
+                    },
+                    {
+                        "ticker": "ETN",
+                        "corr": 0.1,
+                        "action": "avoid",
+                        "price": 331.14,
+                        "change_pct": -0.61
                     },
                     {
                         "ticker": "PWR",
                         "corr": 0.08,
                         "action": "avoid",
-                        "price": 669.14,
-                        "change_pct": 0.19
+                        "price": 669.24,
+                        "change_pct": 0.0
                     },
                     {
                         "ticker": "CRWD",
                         "corr": 0.07,
                         "action": "avoid",
-                        "price": 259.28,
-                        "change_pct": -0.14
+                        "price": 272.1,
+                        "change_pct": 3.41
                     },
                     {
-                        "ticker": "MPC",
+                        "ticker": "PLTR",
                         "corr": 0.05,
                         "action": "avoid",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 212.92,
+                        "change_pct": 2.11
                     }
                 ]
             }
@@ -1066,10 +1065,10 @@
             "full_name": "WTI Crude Oil",
             "symbol": "CL=F",
             "category": "Energy & Headline Inflation",
-            "current_price": 80.11,
+            "current_price": 77.42,
             "unit": "$/bbl",
-            "current_value": "80.11 $/bbl",
-            "change_1d": -1.01,
+            "current_value": "77.42 $/bbl",
+            "change_1d": -1.91,
             "trend": "Falling",
             "transmission": "Surging oil acts as a direct consumer tax, increasing airline, logistics, and manufacturing costs. Plunging oil frees consumer disposable cash and dramatically expands logistics margins.",
             "if_up": {
@@ -1088,117 +1087,117 @@
                 "winning_stocks": [
                     {
                         "ticker": "COP",
-                        "corr": 0.71,
+                        "corr": 0.69,
                         "action": "buy",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "XOM",
-                        "corr": 0.67,
+                        "corr": 0.65,
                         "action": "buy",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "CVX",
-                        "corr": 0.67,
+                        "corr": 0.65,
                         "action": "buy",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "EOG",
-                        "corr": 0.67,
+                        "corr": 0.65,
                         "action": "buy",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
                     },
                     {
                         "ticker": "MPC",
-                        "corr": 0.43,
+                        "corr": 0.38,
                         "action": "buy",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 376.13,
+                        "change_pct": -0.12
                     },
                     {
                         "ticker": "SLB",
-                        "corr": 0.24,
+                        "corr": 0.2,
                         "action": "buy",
-                        "price": 47.4,
-                        "change_pct": 0.79
+                        "price": 47.07,
+                        "change_pct": -1.24
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "SHW",
-                        "corr": -0.45,
+                        "corr": -0.44,
                         "action": "avoid",
-                        "price": 344.77,
-                        "change_pct": -0.59
-                    },
-                    {
-                        "ticker": "GE",
-                        "corr": -0.37,
-                        "action": "avoid",
-                        "price": 359.23,
-                        "change_pct": -0.25
+                        "price": 337.21,
+                        "change_pct": -1.83
                     },
                     {
                         "ticker": "ECL",
-                        "corr": -0.35,
+                        "corr": -0.36,
                         "action": "avoid",
-                        "price": 306.3,
-                        "change_pct": -0.17
+                        "price": 304.19,
+                        "change_pct": -0.82
+                    },
+                    {
+                        "ticker": "GE",
+                        "corr": -0.36,
+                        "action": "avoid",
+                        "price": 351.43,
+                        "change_pct": -0.86
                     },
                     {
                         "ticker": "AMZN",
-                        "corr": -0.31,
+                        "corr": -0.32,
                         "action": "avoid",
-                        "price": 274.04,
-                        "change_pct": -0.06
+                        "price": 271.84,
+                        "change_pct": -0.78
                     },
                     {
                         "ticker": "MS",
                         "corr": -0.3,
                         "action": "avoid",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 164.37,
+                        "change_pct": -1.45
                     },
                     {
                         "ticker": "GS",
-                        "corr": -0.28,
+                        "corr": -0.29,
                         "action": "avoid",
-                        "price": 817.37,
-                        "change_pct": -0.22
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "LOW",
-                        "corr": -0.27,
+                        "corr": -0.26,
                         "action": "avoid",
-                        "price": 219.73,
-                        "change_pct": 0.15
+                        "price": 215.55,
+                        "change_pct": -2.02
                     },
                     {
                         "ticker": "SBUX",
                         "corr": -0.24,
                         "action": "avoid",
-                        "price": 107.89,
-                        "change_pct": 1.15
+                        "price": 107.37,
+                        "change_pct": -0.42
+                    },
+                    {
+                        "ticker": "MCD",
+                        "corr": -0.24,
+                        "action": "avoid",
+                        "price": 288.72,
+                        "change_pct": -0.49
                     },
                     {
                         "ticker": "HD",
                         "corr": -0.24,
                         "action": "avoid",
-                        "price": 331.55,
-                        "change_pct": -0.26
-                    },
-                    {
-                        "ticker": "MCD",
-                        "corr": -0.23,
-                        "action": "avoid",
-                        "price": 287.81,
-                        "change_pct": 0.27
+                        "price": 324.49,
+                        "change_pct": -1.78
                     }
                 ]
             },
@@ -1218,117 +1217,117 @@
                 "winning_stocks": [
                     {
                         "ticker": "SHW",
-                        "corr": -0.45,
+                        "corr": -0.44,
                         "action": "buy",
-                        "price": 344.77,
-                        "change_pct": -0.59
-                    },
-                    {
-                        "ticker": "GE",
-                        "corr": -0.37,
-                        "action": "buy",
-                        "price": 359.23,
-                        "change_pct": -0.25
+                        "price": 337.21,
+                        "change_pct": -1.83
                     },
                     {
                         "ticker": "ECL",
-                        "corr": -0.35,
+                        "corr": -0.36,
                         "action": "buy",
-                        "price": 306.3,
-                        "change_pct": -0.17
+                        "price": 304.19,
+                        "change_pct": -0.82
+                    },
+                    {
+                        "ticker": "GE",
+                        "corr": -0.36,
+                        "action": "buy",
+                        "price": 351.43,
+                        "change_pct": -0.86
                     },
                     {
                         "ticker": "AMZN",
-                        "corr": -0.31,
+                        "corr": -0.32,
                         "action": "buy",
-                        "price": 274.04,
-                        "change_pct": -0.06
+                        "price": 271.84,
+                        "change_pct": -0.78
                     },
                     {
                         "ticker": "MS",
                         "corr": -0.3,
                         "action": "buy",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 164.37,
+                        "change_pct": -1.45
                     },
                     {
                         "ticker": "GS",
-                        "corr": -0.28,
+                        "corr": -0.29,
                         "action": "buy",
-                        "price": 817.37,
-                        "change_pct": -0.22
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "LOW",
-                        "corr": -0.27,
+                        "corr": -0.26,
                         "action": "buy",
-                        "price": 219.73,
-                        "change_pct": 0.15
+                        "price": 215.55,
+                        "change_pct": -2.02
                     },
                     {
                         "ticker": "SBUX",
                         "corr": -0.24,
                         "action": "buy",
-                        "price": 107.89,
-                        "change_pct": 1.15
+                        "price": 107.37,
+                        "change_pct": -0.42
+                    },
+                    {
+                        "ticker": "MCD",
+                        "corr": -0.24,
+                        "action": "buy",
+                        "price": 288.72,
+                        "change_pct": -0.49
                     },
                     {
                         "ticker": "HD",
                         "corr": -0.24,
                         "action": "buy",
-                        "price": 331.55,
-                        "change_pct": -0.26
-                    },
-                    {
-                        "ticker": "MCD",
-                        "corr": -0.23,
-                        "action": "buy",
-                        "price": 287.81,
-                        "change_pct": 0.27
+                        "price": 324.49,
+                        "change_pct": -1.78
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "COP",
-                        "corr": 0.71,
+                        "corr": 0.69,
                         "action": "avoid",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "XOM",
-                        "corr": 0.67,
+                        "corr": 0.65,
                         "action": "avoid",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "CVX",
-                        "corr": 0.67,
+                        "corr": 0.65,
                         "action": "avoid",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "EOG",
-                        "corr": 0.67,
+                        "corr": 0.65,
                         "action": "avoid",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
                     },
                     {
                         "ticker": "MPC",
-                        "corr": 0.43,
+                        "corr": 0.38,
                         "action": "avoid",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 376.13,
+                        "change_pct": -0.12
                     },
                     {
                         "ticker": "SLB",
-                        "corr": 0.24,
+                        "corr": 0.2,
                         "action": "avoid",
-                        "price": 47.4,
-                        "change_pct": 0.79
+                        "price": 47.07,
+                        "change_pct": -1.24
                     }
                 ]
             }
@@ -1338,10 +1337,10 @@
             "full_name": "Gold (COMEX)",
             "symbol": "GC=F",
             "category": "Safe Haven & Debasement Hedge",
-            "current_price": 3616.2,
+            "current_price": 3534.5,
             "unit": "$/oz",
-            "current_value": "3616.2 $/oz",
-            "change_1d": -0.84,
+            "current_value": "3534.5 $/oz",
+            "change_1d": -0.83,
             "trend": "Falling",
             "transmission": "Gold surges when real yields fall or geopolitical and fiscal risks escalate. Soft gold reflects confidence in fiat stability and risk-seeking capital deployment.",
             "if_up": {
@@ -1362,129 +1361,129 @@
                         "ticker": "NEM",
                         "corr": 0.81,
                         "action": "buy",
-                        "price": 107.98,
-                        "change_pct": -0.65
+                        "price": 104.77,
+                        "change_pct": -1.5
                     },
                     {
                         "ticker": "FCX",
                         "corr": 0.57,
                         "action": "buy",
-                        "price": 51.47,
-                        "change_pct": 0.57
+                        "price": 50.03,
+                        "change_pct": -1.46
                     },
                     {
                         "ticker": "GS",
                         "corr": 0.48,
                         "action": "buy",
-                        "price": 817.37,
-                        "change_pct": -0.22
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "MS",
                         "corr": 0.48,
                         "action": "buy",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 164.37,
+                        "change_pct": -1.45
+                    },
+                    {
+                        "ticker": "COIN",
+                        "corr": 0.42,
+                        "action": "buy",
+                        "price": 93.3,
+                        "change_pct": -3.22
                     },
                     {
                         "ticker": "NVDA",
                         "corr": 0.41,
                         "action": "buy",
-                        "price": 141.85,
-                        "change_pct": 0.01
+                        "price": 136.67,
+                        "change_pct": -2.46
                     },
                     {
-                        "ticker": "COIN",
-                        "corr": 0.41,
+                        "ticker": "GE",
+                        "corr": 0.38,
                         "action": "buy",
-                        "price": 98.08,
-                        "change_pct": -3.58
+                        "price": 351.43,
+                        "change_pct": -0.86
                     },
                     {
                         "ticker": "JPM",
                         "corr": 0.38,
                         "action": "buy",
-                        "price": 311.42,
-                        "change_pct": -0.03
-                    },
-                    {
-                        "ticker": "GE",
-                        "corr": 0.37,
-                        "action": "buy",
-                        "price": 359.23,
-                        "change_pct": -0.25
-                    },
-                    {
-                        "ticker": "AMZN",
-                        "corr": 0.36,
-                        "action": "buy",
-                        "price": 274.04,
-                        "change_pct": -0.06
+                        "price": 308.22,
+                        "change_pct": -0.95
                     },
                     {
                         "ticker": "QCOM",
+                        "corr": 0.36,
+                        "action": "buy",
+                        "price": 160.38,
+                        "change_pct": -1.66
+                    },
+                    {
+                        "ticker": "AMZN",
                         "corr": 0.35,
                         "action": "buy",
-                        "price": 164.41,
-                        "change_pct": -0.27
+                        "price": 271.84,
+                        "change_pct": -0.78
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "XOM",
-                        "corr": -0.24,
+                        "corr": -0.26,
                         "action": "avoid",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "COP",
-                        "corr": -0.22,
+                        "corr": -0.24,
                         "action": "avoid",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "CVX",
-                        "corr": -0.21,
+                        "corr": -0.24,
                         "action": "avoid",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "EOG",
-                        "corr": -0.19,
+                        "corr": -0.21,
                         "action": "avoid",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
                     },
                     {
                         "ticker": "MPC",
-                        "corr": -0.07,
+                        "corr": -0.09,
                         "action": "avoid",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 376.13,
+                        "change_pct": -0.12
                     },
                     {
                         "ticker": "ABBV",
                         "corr": -0.05,
                         "action": "avoid",
-                        "price": 293.21,
-                        "change_pct": 0.2
+                        "price": 291.99,
+                        "change_pct": -1.03
                     },
                     {
                         "ticker": "PEP",
-                        "corr": -0.04,
+                        "corr": -0.03,
                         "action": "avoid",
-                        "price": 141.34,
-                        "change_pct": -0.42
+                        "price": 138.78,
+                        "change_pct": -2.16
                     },
                     {
                         "ticker": "PG",
                         "corr": -0.03,
                         "action": "avoid",
-                        "price": 175.35,
-                        "change_pct": -0.65
+                        "price": 173.85,
+                        "change_pct": -0.83
                     }
                 ]
             },
@@ -1500,59 +1499,59 @@
                 "winning_stocks": [
                     {
                         "ticker": "XOM",
-                        "corr": -0.24,
+                        "corr": -0.26,
                         "action": "buy",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "COP",
-                        "corr": -0.22,
+                        "corr": -0.24,
                         "action": "buy",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "CVX",
-                        "corr": -0.21,
+                        "corr": -0.24,
                         "action": "buy",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "EOG",
-                        "corr": -0.19,
+                        "corr": -0.21,
                         "action": "buy",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
                     },
                     {
                         "ticker": "MPC",
-                        "corr": -0.07,
+                        "corr": -0.09,
                         "action": "buy",
-                        "price": 365.38,
-                        "change_pct": -0.21
+                        "price": 376.13,
+                        "change_pct": -0.12
                     },
                     {
                         "ticker": "ABBV",
                         "corr": -0.05,
                         "action": "buy",
-                        "price": 293.21,
-                        "change_pct": 0.2
+                        "price": 291.99,
+                        "change_pct": -1.03
                     },
                     {
                         "ticker": "PEP",
-                        "corr": -0.04,
+                        "corr": -0.03,
                         "action": "buy",
-                        "price": 141.34,
-                        "change_pct": -0.42
+                        "price": 138.78,
+                        "change_pct": -2.16
                     },
                     {
                         "ticker": "PG",
                         "corr": -0.03,
                         "action": "buy",
-                        "price": 175.35,
-                        "change_pct": -0.65
+                        "price": 173.85,
+                        "change_pct": -0.83
                     }
                 ],
                 "at_risk_stocks": [
@@ -1560,71 +1559,71 @@
                         "ticker": "NEM",
                         "corr": 0.81,
                         "action": "avoid",
-                        "price": 107.98,
-                        "change_pct": -0.65
+                        "price": 104.77,
+                        "change_pct": -1.5
                     },
                     {
                         "ticker": "FCX",
                         "corr": 0.57,
                         "action": "avoid",
-                        "price": 51.47,
-                        "change_pct": 0.57
+                        "price": 50.03,
+                        "change_pct": -1.46
                     },
                     {
                         "ticker": "GS",
                         "corr": 0.48,
                         "action": "avoid",
-                        "price": 817.37,
-                        "change_pct": -0.22
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "MS",
                         "corr": 0.48,
                         "action": "avoid",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 164.37,
+                        "change_pct": -1.45
+                    },
+                    {
+                        "ticker": "COIN",
+                        "corr": 0.42,
+                        "action": "avoid",
+                        "price": 93.3,
+                        "change_pct": -3.22
                     },
                     {
                         "ticker": "NVDA",
                         "corr": 0.41,
                         "action": "avoid",
-                        "price": 141.85,
-                        "change_pct": 0.01
+                        "price": 136.67,
+                        "change_pct": -2.46
                     },
                     {
-                        "ticker": "COIN",
-                        "corr": 0.41,
+                        "ticker": "GE",
+                        "corr": 0.38,
                         "action": "avoid",
-                        "price": 98.08,
-                        "change_pct": -3.58
+                        "price": 351.43,
+                        "change_pct": -0.86
                     },
                     {
                         "ticker": "JPM",
                         "corr": 0.38,
                         "action": "avoid",
-                        "price": 311.42,
-                        "change_pct": -0.03
-                    },
-                    {
-                        "ticker": "GE",
-                        "corr": 0.37,
-                        "action": "avoid",
-                        "price": 359.23,
-                        "change_pct": -0.25
-                    },
-                    {
-                        "ticker": "AMZN",
-                        "corr": 0.36,
-                        "action": "avoid",
-                        "price": 274.04,
-                        "change_pct": -0.06
+                        "price": 308.22,
+                        "change_pct": -0.95
                     },
                     {
                         "ticker": "QCOM",
+                        "corr": 0.36,
+                        "action": "avoid",
+                        "price": 160.38,
+                        "change_pct": -1.66
+                    },
+                    {
+                        "ticker": "AMZN",
                         "corr": 0.35,
                         "action": "avoid",
-                        "price": 164.41,
-                        "change_pct": -0.27
+                        "price": 271.84,
+                        "change_pct": -0.78
                     }
                 ]
             }
@@ -1634,10 +1633,10 @@
             "full_name": "Bitcoin",
             "symbol": "BTC-USD",
             "category": "Digital Asset & Liquidity Beta",
-            "current_price": 49087.09,
+            "current_price": 49946.92,
             "unit": "$",
-            "current_value": "49087.09 $",
-            "change_1d": -0.2,
+            "current_value": "49946.92 $",
+            "change_1d": 3.98,
             "trend": "Rising",
             "transmission": "Bitcoin front-runs broader speculative equity cycles by 2-4 weeks. When BTC accelerates with rising net ETF inflows, speculative tech, fintech, and semiconductor momentum invariably follows.",
             "if_up": {
@@ -1656,131 +1655,131 @@
                 "winning_stocks": [
                     {
                         "ticker": "COIN",
-                        "corr": 0.71,
+                        "corr": 0.7,
                         "action": "buy",
-                        "price": 98.08,
-                        "change_pct": -3.58
+                        "price": 93.3,
+                        "change_pct": -3.22
                     },
                     {
                         "ticker": "MSFT",
                         "corr": 0.45,
                         "action": "buy",
-                        "price": 463.73,
-                        "change_pct": -0.62
-                    },
-                    {
-                        "ticker": "AMZN",
-                        "corr": 0.44,
-                        "action": "buy",
-                        "price": 274.04,
-                        "change_pct": -0.06
-                    },
-                    {
-                        "ticker": "GS",
-                        "corr": 0.43,
-                        "action": "buy",
-                        "price": 817.37,
-                        "change_pct": -0.22
-                    },
-                    {
-                        "ticker": "MS",
-                        "corr": 0.43,
-                        "action": "buy",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 462.17,
+                        "change_pct": 0.07
                     },
                     {
                         "ticker": "PLTR",
+                        "corr": 0.43,
+                        "action": "buy",
+                        "price": 212.92,
+                        "change_pct": 2.11
+                    },
+                    {
+                        "ticker": "AMZN",
                         "corr": 0.42,
                         "action": "buy",
-                        "price": 206.82,
-                        "change_pct": -0.64
+                        "price": 271.84,
+                        "change_pct": -0.78
+                    },
+                    {
+                        "ticker": "MS",
+                        "corr": 0.42,
+                        "action": "buy",
+                        "price": 164.37,
+                        "change_pct": -1.45
+                    },
+                    {
+                        "ticker": "GS",
+                        "corr": 0.41,
+                        "action": "buy",
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "NVDA",
-                        "corr": 0.41,
+                        "corr": 0.4,
                         "action": "buy",
-                        "price": 141.85,
-                        "change_pct": 0.01
+                        "price": 136.67,
+                        "change_pct": -2.46
                     },
                     {
                         "ticker": "GOOGL",
-                        "corr": 0.41,
+                        "corr": 0.4,
                         "action": "buy",
-                        "price": 290.16,
-                        "change_pct": -0.94
+                        "price": 282.05,
+                        "change_pct": -1.23
                     },
                     {
                         "ticker": "JPM",
-                        "corr": 0.4,
+                        "corr": 0.38,
                         "action": "buy",
-                        "price": 311.42,
-                        "change_pct": -0.03
+                        "price": 308.22,
+                        "change_pct": -0.95
                     },
                     {
                         "ticker": "META",
-                        "corr": 0.39,
+                        "corr": 0.38,
                         "action": "buy",
-                        "price": 729.11,
-                        "change_pct": -1.06
+                        "price": 705.19,
+                        "change_pct": -2.34
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "KO",
-                        "corr": -0.14,
+                        "corr": -0.15,
                         "action": "avoid",
-                        "price": 94.86,
-                        "change_pct": 0.84
+                        "price": 94.11,
+                        "change_pct": -0.62
                     },
                     {
                         "ticker": "PG",
-                        "corr": -0.09,
+                        "corr": -0.1,
                         "action": "avoid",
-                        "price": 175.35,
-                        "change_pct": -0.65
-                    },
-                    {
-                        "ticker": "COP",
-                        "corr": -0.08,
-                        "action": "avoid",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 173.85,
+                        "change_pct": -0.83
                     },
                     {
                         "ticker": "DUK",
-                        "corr": -0.08,
+                        "corr": -0.09,
                         "action": "avoid",
-                        "price": 129.1,
-                        "change_pct": -0.03
+                        "price": 127.99,
+                        "change_pct": -0.71
+                    },
+                    {
+                        "ticker": "COP",
+                        "corr": -0.09,
+                        "action": "avoid",
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "SO",
-                        "corr": -0.07,
+                        "corr": -0.08,
                         "action": "avoid",
-                        "price": 94.43,
-                        "change_pct": 0.05
+                        "price": 93.27,
+                        "change_pct": -0.87
                     },
                     {
                         "ticker": "XOM",
                         "corr": -0.04,
                         "action": "avoid",
-                        "price": 161.4,
-                        "change_pct": 0.77
-                    },
-                    {
-                        "ticker": "CVX",
-                        "corr": -0.02,
-                        "action": "avoid",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "COST",
-                        "corr": -0.02,
+                        "corr": -0.03,
                         "action": "avoid",
-                        "price": 1053.08,
-                        "change_pct": 0.12
+                        "price": 1053.83,
+                        "change_pct": -0.28
+                    },
+                    {
+                        "ticker": "ABBV",
+                        "corr": -0.03,
+                        "action": "avoid",
+                        "price": 291.99,
+                        "change_pct": -1.03
                     }
                 ]
             },
@@ -1796,131 +1795,131 @@
                 "winning_stocks": [
                     {
                         "ticker": "KO",
-                        "corr": -0.14,
+                        "corr": -0.15,
                         "action": "buy",
-                        "price": 94.86,
-                        "change_pct": 0.84
+                        "price": 94.11,
+                        "change_pct": -0.62
                     },
                     {
                         "ticker": "PG",
-                        "corr": -0.09,
+                        "corr": -0.1,
                         "action": "buy",
-                        "price": 175.35,
-                        "change_pct": -0.65
-                    },
-                    {
-                        "ticker": "COP",
-                        "corr": -0.08,
-                        "action": "buy",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 173.85,
+                        "change_pct": -0.83
                     },
                     {
                         "ticker": "DUK",
-                        "corr": -0.08,
+                        "corr": -0.09,
                         "action": "buy",
-                        "price": 129.1,
-                        "change_pct": -0.03
+                        "price": 127.99,
+                        "change_pct": -0.71
+                    },
+                    {
+                        "ticker": "COP",
+                        "corr": -0.09,
+                        "action": "buy",
+                        "price": 138.39,
+                        "change_pct": -0.84
                     },
                     {
                         "ticker": "SO",
-                        "corr": -0.07,
+                        "corr": -0.08,
                         "action": "buy",
-                        "price": 94.43,
-                        "change_pct": 0.05
+                        "price": 93.27,
+                        "change_pct": -0.87
                     },
                     {
                         "ticker": "XOM",
                         "corr": -0.04,
                         "action": "buy",
-                        "price": 161.4,
-                        "change_pct": 0.77
-                    },
-                    {
-                        "ticker": "CVX",
-                        "corr": -0.02,
-                        "action": "buy",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 161.81,
+                        "change_pct": -0.63
                     },
                     {
                         "ticker": "COST",
-                        "corr": -0.02,
+                        "corr": -0.03,
                         "action": "buy",
-                        "price": 1053.08,
-                        "change_pct": 0.12
+                        "price": 1053.83,
+                        "change_pct": -0.28
+                    },
+                    {
+                        "ticker": "ABBV",
+                        "corr": -0.03,
+                        "action": "buy",
+                        "price": 291.99,
+                        "change_pct": -1.03
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "COIN",
-                        "corr": 0.71,
+                        "corr": 0.7,
                         "action": "avoid",
-                        "price": 98.08,
-                        "change_pct": -3.58
+                        "price": 93.3,
+                        "change_pct": -3.22
                     },
                     {
                         "ticker": "MSFT",
                         "corr": 0.45,
                         "action": "avoid",
-                        "price": 463.73,
-                        "change_pct": -0.62
-                    },
-                    {
-                        "ticker": "AMZN",
-                        "corr": 0.44,
-                        "action": "avoid",
-                        "price": 274.04,
-                        "change_pct": -0.06
-                    },
-                    {
-                        "ticker": "GS",
-                        "corr": 0.43,
-                        "action": "avoid",
-                        "price": 817.37,
-                        "change_pct": -0.22
-                    },
-                    {
-                        "ticker": "MS",
-                        "corr": 0.43,
-                        "action": "avoid",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 462.17,
+                        "change_pct": 0.07
                     },
                     {
                         "ticker": "PLTR",
+                        "corr": 0.43,
+                        "action": "avoid",
+                        "price": 212.92,
+                        "change_pct": 2.11
+                    },
+                    {
+                        "ticker": "AMZN",
                         "corr": 0.42,
                         "action": "avoid",
-                        "price": 206.82,
-                        "change_pct": -0.64
+                        "price": 271.84,
+                        "change_pct": -0.78
+                    },
+                    {
+                        "ticker": "MS",
+                        "corr": 0.42,
+                        "action": "avoid",
+                        "price": 164.37,
+                        "change_pct": -1.45
+                    },
+                    {
+                        "ticker": "GS",
+                        "corr": 0.41,
+                        "action": "avoid",
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "NVDA",
-                        "corr": 0.41,
+                        "corr": 0.4,
                         "action": "avoid",
-                        "price": 141.85,
-                        "change_pct": 0.01
+                        "price": 136.67,
+                        "change_pct": -2.46
                     },
                     {
                         "ticker": "GOOGL",
-                        "corr": 0.41,
+                        "corr": 0.4,
                         "action": "avoid",
-                        "price": 290.16,
-                        "change_pct": -0.94
+                        "price": 282.05,
+                        "change_pct": -1.23
                     },
                     {
                         "ticker": "JPM",
-                        "corr": 0.4,
+                        "corr": 0.38,
                         "action": "avoid",
-                        "price": 311.42,
-                        "change_pct": -0.03
+                        "price": 308.22,
+                        "change_pct": -0.95
                     },
                     {
                         "ticker": "META",
-                        "corr": 0.39,
+                        "corr": 0.38,
                         "action": "avoid",
-                        "price": 729.11,
-                        "change_pct": -1.06
+                        "price": 705.19,
+                        "change_pct": -2.34
                     }
                 ]
             }
@@ -1930,10 +1929,10 @@
             "full_name": "CBOE Volatility Index (VIX)",
             "symbol": "^VIX",
             "category": "Market Sentiment & Dealer Gamma",
-            "current_price": 15.43,
+            "current_price": 16.82,
             "unit": "pts",
-            "current_value": "15.43 pts",
-            "change_1d": 4.12,
+            "current_value": "16.82 pts",
+            "change_1d": 8.17,
             "trend": "Falling",
             "transmission": "Sub-16 VIX signals positive dealer gamma (market makers dampen volatility by buying dips). VIX > 20 signals negative gamma, where institutional hedging accelerates market drawdowns.",
             "if_up": {
@@ -1952,131 +1951,131 @@
                 "winning_stocks": [
                     {
                         "ticker": "DUK",
-                        "corr": 0.17,
+                        "corr": 0.13,
                         "action": "buy",
-                        "price": 129.1,
-                        "change_pct": -0.03
-                    },
-                    {
-                        "ticker": "SO",
-                        "corr": 0.11,
-                        "action": "buy",
-                        "price": 94.43,
-                        "change_pct": 0.05
-                    },
-                    {
-                        "ticker": "COP",
-                        "corr": 0.11,
-                        "action": "buy",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 127.99,
+                        "change_pct": -0.71
                     },
                     {
                         "ticker": "COST",
                         "corr": 0.1,
                         "action": "buy",
-                        "price": 1053.08,
-                        "change_pct": 0.12
+                        "price": 1053.83,
+                        "change_pct": -0.28
                     },
                     {
-                        "ticker": "KO",
+                        "ticker": "COP",
+                        "corr": 0.1,
+                        "action": "buy",
+                        "price": 138.39,
+                        "change_pct": -0.84
+                    },
+                    {
+                        "ticker": "SO",
                         "corr": 0.08,
                         "action": "buy",
-                        "price": 94.86,
-                        "change_pct": 0.84
+                        "price": 93.27,
+                        "change_pct": -0.87
                     },
                     {
                         "ticker": "EOG",
-                        "corr": 0.08,
+                        "corr": 0.07,
                         "action": "buy",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
                     },
                     {
                         "ticker": "CVX",
-                        "corr": 0.08,
+                        "corr": 0.07,
                         "action": "buy",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "XOM",
-                        "corr": 0.06,
+                        "corr": 0.05,
                         "action": "buy",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
+                    },
+                    {
+                        "ticker": "KO",
+                        "corr": 0.05,
+                        "action": "buy",
+                        "price": 94.11,
+                        "change_pct": -0.62
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "GS",
-                        "corr": -0.75,
+                        "corr": -0.76,
                         "action": "avoid",
-                        "price": 817.37,
-                        "change_pct": -0.22
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "MS",
-                        "corr": -0.72,
+                        "corr": -0.73,
                         "action": "avoid",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 164.37,
+                        "change_pct": -1.45
+                    },
+                    {
+                        "ticker": "PLTR",
+                        "corr": -0.68,
+                        "action": "avoid",
+                        "price": 212.92,
+                        "change_pct": 2.11
                     },
                     {
                         "ticker": "AMD",
                         "corr": -0.68,
                         "action": "avoid",
-                        "price": 484.13,
-                        "change_pct": 0.63
+                        "price": 473.05,
+                        "change_pct": -0.82
                     },
                     {
                         "ticker": "AVGO",
                         "corr": -0.62,
                         "action": "avoid",
-                        "price": 404.12,
-                        "change_pct": 1.44
-                    },
-                    {
-                        "ticker": "TSLA",
-                        "corr": -0.61,
-                        "action": "avoid",
-                        "price": 385.83,
-                        "change_pct": -1.95
+                        "price": 393.69,
+                        "change_pct": -1.08
                     },
                     {
                         "ticker": "FCX",
                         "corr": -0.6,
                         "action": "avoid",
-                        "price": 51.47,
-                        "change_pct": 0.57
+                        "price": 50.03,
+                        "change_pct": -1.46
                     },
                     {
                         "ticker": "JPM",
+                        "corr": -0.6,
+                        "action": "avoid",
+                        "price": 308.22,
+                        "change_pct": -0.95
+                    },
+                    {
+                        "ticker": "TSLA",
+                        "corr": -0.6,
+                        "action": "avoid",
+                        "price": 387.54,
+                        "change_pct": 0.86
+                    },
+                    {
+                        "ticker": "BAC",
                         "corr": -0.59,
                         "action": "avoid",
-                        "price": 311.42,
-                        "change_pct": -0.03
+                        "price": 46.7,
+                        "change_pct": -1.04
                     },
                     {
                         "ticker": "NVDA",
                         "corr": -0.58,
                         "action": "avoid",
-                        "price": 141.85,
-                        "change_pct": 0.01
-                    },
-                    {
-                        "ticker": "QCOM",
-                        "corr": -0.58,
-                        "action": "avoid",
-                        "price": 164.41,
-                        "change_pct": -0.27
-                    },
-                    {
-                        "ticker": "BAC",
-                        "corr": -0.58,
-                        "action": "avoid",
-                        "price": 47.23,
-                        "change_pct": -0.46
+                        "price": 136.67,
+                        "change_pct": -2.46
                     }
                 ]
             },
@@ -2092,131 +2091,131 @@
                 "winning_stocks": [
                     {
                         "ticker": "GS",
-                        "corr": -0.75,
+                        "corr": -0.76,
                         "action": "buy",
-                        "price": 817.37,
-                        "change_pct": -0.22
+                        "price": 803.22,
+                        "change_pct": -1.28
                     },
                     {
                         "ticker": "MS",
-                        "corr": -0.72,
+                        "corr": -0.73,
                         "action": "buy",
-                        "price": 167.95,
-                        "change_pct": -0.42
+                        "price": 164.37,
+                        "change_pct": -1.45
+                    },
+                    {
+                        "ticker": "PLTR",
+                        "corr": -0.68,
+                        "action": "buy",
+                        "price": 212.92,
+                        "change_pct": 2.11
                     },
                     {
                         "ticker": "AMD",
                         "corr": -0.68,
                         "action": "buy",
-                        "price": 484.13,
-                        "change_pct": 0.63
+                        "price": 473.05,
+                        "change_pct": -0.82
                     },
                     {
                         "ticker": "AVGO",
                         "corr": -0.62,
                         "action": "buy",
-                        "price": 404.12,
-                        "change_pct": 1.44
-                    },
-                    {
-                        "ticker": "TSLA",
-                        "corr": -0.61,
-                        "action": "buy",
-                        "price": 385.83,
-                        "change_pct": -1.95
+                        "price": 393.69,
+                        "change_pct": -1.08
                     },
                     {
                         "ticker": "FCX",
                         "corr": -0.6,
                         "action": "buy",
-                        "price": 51.47,
-                        "change_pct": 0.57
+                        "price": 50.03,
+                        "change_pct": -1.46
                     },
                     {
                         "ticker": "JPM",
+                        "corr": -0.6,
+                        "action": "buy",
+                        "price": 308.22,
+                        "change_pct": -0.95
+                    },
+                    {
+                        "ticker": "TSLA",
+                        "corr": -0.6,
+                        "action": "buy",
+                        "price": 387.54,
+                        "change_pct": 0.86
+                    },
+                    {
+                        "ticker": "BAC",
                         "corr": -0.59,
                         "action": "buy",
-                        "price": 311.42,
-                        "change_pct": -0.03
+                        "price": 46.7,
+                        "change_pct": -1.04
                     },
                     {
                         "ticker": "NVDA",
                         "corr": -0.58,
                         "action": "buy",
-                        "price": 141.85,
-                        "change_pct": 0.01
-                    },
-                    {
-                        "ticker": "QCOM",
-                        "corr": -0.58,
-                        "action": "buy",
-                        "price": 164.41,
-                        "change_pct": -0.27
-                    },
-                    {
-                        "ticker": "BAC",
-                        "corr": -0.58,
-                        "action": "buy",
-                        "price": 47.23,
-                        "change_pct": -0.46
+                        "price": 136.67,
+                        "change_pct": -2.46
                     }
                 ],
                 "at_risk_stocks": [
                     {
                         "ticker": "DUK",
-                        "corr": 0.17,
+                        "corr": 0.13,
                         "action": "avoid",
-                        "price": 129.1,
-                        "change_pct": -0.03
-                    },
-                    {
-                        "ticker": "SO",
-                        "corr": 0.11,
-                        "action": "avoid",
-                        "price": 94.43,
-                        "change_pct": 0.05
-                    },
-                    {
-                        "ticker": "COP",
-                        "corr": 0.11,
-                        "action": "avoid",
-                        "price": 137.63,
-                        "change_pct": 1.02
+                        "price": 127.99,
+                        "change_pct": -0.71
                     },
                     {
                         "ticker": "COST",
                         "corr": 0.1,
                         "action": "avoid",
-                        "price": 1053.08,
-                        "change_pct": 0.12
+                        "price": 1053.83,
+                        "change_pct": -0.28
                     },
                     {
-                        "ticker": "KO",
+                        "ticker": "COP",
+                        "corr": 0.1,
+                        "action": "avoid",
+                        "price": 138.39,
+                        "change_pct": -0.84
+                    },
+                    {
+                        "ticker": "SO",
                         "corr": 0.08,
                         "action": "avoid",
-                        "price": 94.86,
-                        "change_pct": 0.84
+                        "price": 93.27,
+                        "change_pct": -0.87
                     },
                     {
                         "ticker": "EOG",
-                        "corr": 0.08,
+                        "corr": 0.07,
                         "action": "avoid",
-                        "price": 148.39,
-                        "change_pct": 0.45
+                        "price": 149.46,
+                        "change_pct": -0.65
                     },
                     {
                         "ticker": "CVX",
-                        "corr": 0.08,
+                        "corr": 0.07,
                         "action": "avoid",
-                        "price": 213.21,
-                        "change_pct": 1.66
+                        "price": 213.12,
+                        "change_pct": -0.93
                     },
                     {
                         "ticker": "XOM",
-                        "corr": 0.06,
+                        "corr": 0.05,
                         "action": "avoid",
-                        "price": 161.4,
-                        "change_pct": 0.77
+                        "price": 161.81,
+                        "change_pct": -0.63
+                    },
+                    {
+                        "ticker": "KO",
+                        "corr": 0.05,
+                        "action": "avoid",
+                        "price": 94.11,
+                        "change_pct": -0.62
                     }
                 ]
             }
@@ -2305,278 +2304,278 @@
                 "DX-Y.NYB": -0.08,
                 "CL=F": -0.24,
                 "GC=F": 0.47,
-                "BTC-USD": 0.51,
+                "BTC-USD": 0.49,
                 "^VIX": -0.87,
                 "XLK": 0.89,
-                "XLF": 0.65,
+                "XLF": 0.66,
                 "XLE": 0.07,
                 "XLI": 0.79,
-                "XLU": 0.27,
+                "XLU": 0.29,
                 "XLV": 0.27,
                 "XLY": 0.74,
-                "XLP": 0.02,
-                "XLB": 0.58,
-                "SMH": 0.82
+                "XLP": 0.04,
+                "XLB": 0.59,
+                "SMH": 0.83
             },
             "QQQ": {
                 "SPY": 0.95,
                 "QQQ": 1.0,
-                "^TNX": 0.26,
-                "DX-Y.NYB": 0.05,
+                "^TNX": 0.27,
+                "DX-Y.NYB": 0.04,
                 "CL=F": -0.26,
                 "GC=F": 0.44,
-                "BTC-USD": 0.48,
+                "BTC-USD": 0.47,
                 "^VIX": -0.83,
                 "XLK": 0.98,
-                "XLF": 0.42,
-                "XLE": 0.0,
-                "XLI": 0.74,
-                "XLU": 0.15,
+                "XLF": 0.43,
+                "XLE": 0.02,
+                "XLI": 0.75,
+                "XLU": 0.16,
                 "XLV": 0.05,
                 "XLY": 0.61,
-                "XLP": -0.21,
-                "XLB": 0.42,
+                "XLP": -0.19,
+                "XLB": 0.43,
                 "SMH": 0.94
             },
             "^TNX": {
                 "SPY": 0.19,
-                "QQQ": 0.26,
+                "QQQ": 0.27,
                 "^TNX": 1.0,
                 "DX-Y.NYB": 0.34,
-                "CL=F": 0.21,
-                "GC=F": -0.03,
+                "CL=F": 0.2,
+                "GC=F": -0.04,
                 "BTC-USD": 0.05,
-                "^VIX": -0.23,
-                "XLK": 0.28,
-                "XLF": -0.07,
+                "^VIX": -0.24,
+                "XLK": 0.29,
+                "XLF": -0.08,
                 "XLE": 0.37,
                 "XLI": 0.15,
-                "XLU": -0.16,
+                "XLU": -0.17,
                 "XLV": -0.18,
                 "XLY": -0.05,
-                "XLP": -0.33,
+                "XLP": -0.35,
                 "XLB": -0.17,
-                "SMH": 0.31
+                "SMH": 0.32
             },
             "DX-Y.NYB": {
                 "SPY": -0.08,
-                "QQQ": 0.05,
+                "QQQ": 0.04,
                 "^TNX": 0.34,
                 "DX-Y.NYB": 1.0,
-                "CL=F": 0.01,
-                "GC=F": -0.32,
+                "CL=F": -0.0,
+                "GC=F": -0.33,
                 "BTC-USD": -0.17,
                 "^VIX": 0.08,
                 "XLK": 0.08,
                 "XLF": -0.27,
                 "XLE": -0.01,
-                "XLI": -0.08,
+                "XLI": -0.09,
                 "XLU": -0.22,
-                "XLV": -0.29,
+                "XLV": -0.3,
                 "XLY": -0.21,
                 "XLP": -0.24,
-                "XLB": -0.3,
+                "XLB": -0.31,
                 "SMH": 0.13
             },
             "CL=F": {
                 "SPY": -0.24,
                 "QQQ": -0.26,
-                "^TNX": 0.21,
-                "DX-Y.NYB": 0.01,
+                "^TNX": 0.2,
+                "DX-Y.NYB": -0.0,
                 "CL=F": 1.0,
-                "GC=F": -0.27,
+                "GC=F": -0.28,
                 "BTC-USD": -0.09,
-                "^VIX": 0.28,
+                "^VIX": 0.27,
                 "XLK": -0.2,
-                "XLF": -0.2,
-                "XLE": 0.63,
+                "XLF": -0.22,
+                "XLE": 0.61,
                 "XLI": -0.24,
-                "XLU": -0.05,
-                "XLV": -0.11,
+                "XLU": -0.04,
+                "XLV": -0.15,
                 "XLY": -0.39,
-                "XLP": -0.09,
-                "XLB": -0.21,
-                "SMH": -0.2
+                "XLP": -0.11,
+                "XLB": -0.23,
+                "SMH": -0.19
             },
             "GC=F": {
                 "SPY": 0.47,
                 "QQQ": 0.44,
-                "^TNX": -0.03,
-                "DX-Y.NYB": -0.32,
-                "CL=F": -0.27,
+                "^TNX": -0.04,
+                "DX-Y.NYB": -0.33,
+                "CL=F": -0.28,
                 "GC=F": 1.0,
-                "BTC-USD": 0.23,
-                "^VIX": -0.33,
+                "BTC-USD": 0.22,
+                "^VIX": -0.34,
                 "XLK": 0.41,
                 "XLF": 0.38,
-                "XLE": -0.16,
+                "XLE": -0.19,
                 "XLI": 0.41,
-                "XLU": 0.19,
+                "XLU": 0.2,
                 "XLV": 0.2,
                 "XLY": 0.44,
                 "XLP": 0.04,
                 "XLB": 0.44,
-                "SMH": 0.39
+                "SMH": 0.4
             },
             "BTC-USD": {
-                "SPY": 0.51,
-                "QQQ": 0.48,
+                "SPY": 0.49,
+                "QQQ": 0.47,
                 "^TNX": 0.05,
                 "DX-Y.NYB": -0.17,
                 "CL=F": -0.09,
-                "GC=F": 0.23,
+                "GC=F": 0.22,
                 "BTC-USD": 1.0,
-                "^VIX": -0.46,
-                "XLK": 0.44,
-                "XLF": 0.38,
-                "XLE": 0.03,
-                "XLI": 0.36,
-                "XLU": 0.09,
-                "XLV": 0.12,
-                "XLY": 0.39,
-                "XLP": -0.06,
-                "XLB": 0.23,
-                "SMH": 0.39
+                "^VIX": -0.44,
+                "XLK": 0.43,
+                "XLF": 0.36,
+                "XLE": 0.02,
+                "XLI": 0.35,
+                "XLU": 0.07,
+                "XLV": 0.11,
+                "XLY": 0.38,
+                "XLP": -0.08,
+                "XLB": 0.2,
+                "SMH": 0.38
             },
             "^VIX": {
                 "SPY": -0.87,
                 "QQQ": -0.83,
-                "^TNX": -0.23,
+                "^TNX": -0.24,
                 "DX-Y.NYB": 0.08,
-                "CL=F": 0.28,
-                "GC=F": -0.33,
-                "BTC-USD": -0.46,
+                "CL=F": 0.27,
+                "GC=F": -0.34,
+                "BTC-USD": -0.44,
                 "^VIX": 1.0,
                 "XLK": -0.78,
-                "XLF": -0.56,
-                "XLE": -0.07,
-                "XLI": -0.69,
-                "XLU": -0.2,
-                "XLV": -0.29,
+                "XLF": -0.57,
+                "XLE": -0.09,
+                "XLI": -0.7,
+                "XLU": -0.22,
+                "XLV": -0.31,
                 "XLY": -0.7,
-                "XLP": -0.01,
-                "XLB": -0.5,
+                "XLP": -0.05,
+                "XLB": -0.52,
                 "SMH": -0.72
             },
             "XLK": {
                 "SPY": 0.89,
                 "QQQ": 0.98,
-                "^TNX": 0.28,
+                "^TNX": 0.29,
                 "DX-Y.NYB": 0.08,
                 "CL=F": -0.2,
                 "GC=F": 0.41,
-                "BTC-USD": 0.44,
+                "BTC-USD": 0.43,
                 "^VIX": -0.78,
                 "XLK": 1.0,
-                "XLF": 0.33,
-                "XLE": 0.04,
+                "XLF": 0.35,
+                "XLE": 0.06,
                 "XLI": 0.72,
-                "XLU": 0.13,
-                "XLV": -0.05,
+                "XLU": 0.16,
+                "XLV": -0.04,
                 "XLY": 0.47,
-                "XLP": -0.31,
-                "XLB": 0.36,
+                "XLP": -0.29,
+                "XLB": 0.37,
                 "SMH": 0.97
             },
             "XLF": {
-                "SPY": 0.65,
-                "QQQ": 0.42,
-                "^TNX": -0.07,
+                "SPY": 0.66,
+                "QQQ": 0.43,
+                "^TNX": -0.08,
                 "DX-Y.NYB": -0.27,
-                "CL=F": -0.2,
+                "CL=F": -0.22,
                 "GC=F": 0.38,
-                "BTC-USD": 0.38,
-                "^VIX": -0.56,
-                "XLK": 0.33,
+                "BTC-USD": 0.36,
+                "^VIX": -0.57,
+                "XLK": 0.35,
                 "XLF": 1.0,
-                "XLE": 0.1,
+                "XLE": 0.07,
                 "XLI": 0.59,
                 "XLU": 0.42,
                 "XLV": 0.56,
                 "XLY": 0.66,
                 "XLP": 0.54,
-                "XLB": 0.67,
-                "SMH": 0.24
+                "XLB": 0.68,
+                "SMH": 0.25
             },
             "XLE": {
                 "SPY": 0.07,
-                "QQQ": 0.0,
+                "QQQ": 0.02,
                 "^TNX": 0.37,
                 "DX-Y.NYB": -0.01,
-                "CL=F": 0.63,
-                "GC=F": -0.16,
-                "BTC-USD": 0.03,
-                "^VIX": -0.07,
-                "XLK": 0.04,
-                "XLF": 0.1,
+                "CL=F": 0.61,
+                "GC=F": -0.19,
+                "BTC-USD": 0.02,
+                "^VIX": -0.09,
+                "XLK": 0.06,
+                "XLF": 0.07,
                 "XLE": 1.0,
                 "XLI": 0.1,
-                "XLU": 0.21,
-                "XLV": 0.04,
+                "XLU": 0.18,
+                "XLV": 0.02,
                 "XLY": -0.16,
-                "XLP": 0.05,
-                "XLB": 0.06,
-                "SMH": 0.02
+                "XLP": 0.02,
+                "XLB": 0.04,
+                "SMH": 0.04
             },
             "XLI": {
                 "SPY": 0.79,
-                "QQQ": 0.74,
+                "QQQ": 0.75,
                 "^TNX": 0.15,
-                "DX-Y.NYB": -0.08,
+                "DX-Y.NYB": -0.09,
                 "CL=F": -0.24,
                 "GC=F": 0.41,
-                "BTC-USD": 0.36,
-                "^VIX": -0.69,
+                "BTC-USD": 0.35,
+                "^VIX": -0.7,
                 "XLK": 0.72,
                 "XLF": 0.59,
                 "XLE": 0.1,
                 "XLI": 1.0,
-                "XLU": 0.41,
+                "XLU": 0.42,
                 "XLV": 0.19,
-                "XLY": 0.57,
-                "XLP": 0.04,
+                "XLY": 0.56,
+                "XLP": 0.05,
                 "XLB": 0.61,
-                "SMH": 0.71
+                "SMH": 0.72
             },
             "XLU": {
-                "SPY": 0.27,
-                "QQQ": 0.15,
-                "^TNX": -0.16,
+                "SPY": 0.29,
+                "QQQ": 0.16,
+                "^TNX": -0.17,
                 "DX-Y.NYB": -0.22,
-                "CL=F": -0.05,
-                "GC=F": 0.19,
-                "BTC-USD": 0.09,
-                "^VIX": -0.2,
-                "XLK": 0.13,
+                "CL=F": -0.04,
+                "GC=F": 0.2,
+                "BTC-USD": 0.07,
+                "^VIX": -0.22,
+                "XLK": 0.16,
                 "XLF": 0.42,
-                "XLE": 0.21,
-                "XLI": 0.41,
+                "XLE": 0.18,
+                "XLI": 0.42,
                 "XLU": 1.0,
-                "XLV": 0.24,
+                "XLV": 0.23,
                 "XLY": 0.24,
-                "XLP": 0.38,
+                "XLP": 0.4,
                 "XLB": 0.39,
-                "SMH": 0.12
+                "SMH": 0.15
             },
             "XLV": {
                 "SPY": 0.27,
                 "QQQ": 0.05,
                 "^TNX": -0.18,
-                "DX-Y.NYB": -0.29,
-                "CL=F": -0.11,
+                "DX-Y.NYB": -0.3,
+                "CL=F": -0.15,
                 "GC=F": 0.2,
-                "BTC-USD": 0.12,
-                "^VIX": -0.29,
-                "XLK": -0.05,
+                "BTC-USD": 0.11,
+                "^VIX": -0.31,
+                "XLK": -0.04,
                 "XLF": 0.56,
-                "XLE": 0.04,
+                "XLE": 0.02,
                 "XLI": 0.19,
-                "XLU": 0.24,
+                "XLU": 0.23,
                 "XLV": 1.0,
                 "XLY": 0.38,
                 "XLP": 0.64,
-                "XLB": 0.5,
-                "SMH": -0.12
+                "XLB": 0.51,
+                "SMH": -0.11
             },
             "XLY": {
                 "SPY": 0.74,
@@ -2585,12 +2584,12 @@
                 "DX-Y.NYB": -0.21,
                 "CL=F": -0.39,
                 "GC=F": 0.44,
-                "BTC-USD": 0.39,
+                "BTC-USD": 0.38,
                 "^VIX": -0.7,
                 "XLK": 0.47,
                 "XLF": 0.66,
                 "XLE": -0.16,
-                "XLI": 0.57,
+                "XLI": 0.56,
                 "XLU": 0.24,
                 "XLV": 0.38,
                 "XLY": 1.0,
@@ -2599,63 +2598,63 @@
                 "SMH": 0.4
             },
             "XLP": {
-                "SPY": 0.02,
-                "QQQ": -0.21,
-                "^TNX": -0.33,
+                "SPY": 0.04,
+                "QQQ": -0.19,
+                "^TNX": -0.35,
                 "DX-Y.NYB": -0.24,
-                "CL=F": -0.09,
+                "CL=F": -0.11,
                 "GC=F": 0.04,
-                "BTC-USD": -0.06,
-                "^VIX": -0.01,
-                "XLK": -0.31,
+                "BTC-USD": -0.08,
+                "^VIX": -0.05,
+                "XLK": -0.29,
                 "XLF": 0.54,
-                "XLE": 0.05,
-                "XLI": 0.04,
-                "XLU": 0.38,
+                "XLE": 0.02,
+                "XLI": 0.05,
+                "XLU": 0.4,
                 "XLV": 0.64,
                 "XLY": 0.35,
                 "XLP": 1.0,
-                "XLB": 0.51,
-                "SMH": -0.38
+                "XLB": 0.5,
+                "SMH": -0.36
             },
             "XLB": {
-                "SPY": 0.58,
-                "QQQ": 0.42,
+                "SPY": 0.59,
+                "QQQ": 0.43,
                 "^TNX": -0.17,
-                "DX-Y.NYB": -0.3,
-                "CL=F": -0.21,
+                "DX-Y.NYB": -0.31,
+                "CL=F": -0.23,
                 "GC=F": 0.44,
-                "BTC-USD": 0.23,
-                "^VIX": -0.5,
-                "XLK": 0.36,
-                "XLF": 0.67,
-                "XLE": 0.06,
+                "BTC-USD": 0.2,
+                "^VIX": -0.52,
+                "XLK": 0.37,
+                "XLF": 0.68,
+                "XLE": 0.04,
                 "XLI": 0.61,
                 "XLU": 0.39,
-                "XLV": 0.5,
+                "XLV": 0.51,
                 "XLY": 0.6,
-                "XLP": 0.51,
+                "XLP": 0.5,
                 "XLB": 1.0,
-                "SMH": 0.32
+                "SMH": 0.33
             },
             "SMH": {
-                "SPY": 0.82,
+                "SPY": 0.83,
                 "QQQ": 0.94,
-                "^TNX": 0.31,
+                "^TNX": 0.32,
                 "DX-Y.NYB": 0.13,
-                "CL=F": -0.2,
-                "GC=F": 0.39,
-                "BTC-USD": 0.39,
+                "CL=F": -0.19,
+                "GC=F": 0.4,
+                "BTC-USD": 0.38,
                 "^VIX": -0.72,
                 "XLK": 0.97,
-                "XLF": 0.24,
-                "XLE": 0.02,
-                "XLI": 0.71,
-                "XLU": 0.12,
-                "XLV": -0.12,
+                "XLF": 0.25,
+                "XLE": 0.04,
+                "XLI": 0.72,
+                "XLU": 0.15,
+                "XLV": -0.11,
                 "XLY": 0.4,
-                "XLP": -0.38,
-                "XLB": 0.32,
+                "XLP": -0.36,
+                "XLB": 0.33,
                 "SMH": 1.0
             }
         }
@@ -2666,23 +2665,23 @@
             "name": "Energy",
             "corr_tnx": 0.37,
             "corr_dxy": -0.01,
-            "corr_oil": 0.63,
-            "corr_gold": -0.16,
+            "corr_oil": 0.61,
+            "corr_gold": -0.19,
             "corr_spy": 0.07
         },
         {
             "symbol": "SMH",
             "name": "Semiconductors",
-            "corr_tnx": 0.31,
+            "corr_tnx": 0.32,
             "corr_dxy": 0.13,
-            "corr_oil": -0.2,
-            "corr_gold": 0.39,
-            "corr_spy": 0.82
+            "corr_oil": -0.19,
+            "corr_gold": 0.4,
+            "corr_spy": 0.83
         },
         {
             "symbol": "XLK",
             "name": "Technology",
-            "corr_tnx": 0.28,
+            "corr_tnx": 0.29,
             "corr_dxy": 0.08,
             "corr_oil": -0.2,
             "corr_gold": 0.41,
@@ -2692,7 +2691,7 @@
             "symbol": "XLI",
             "name": "Industrials",
             "corr_tnx": 0.15,
-            "corr_dxy": -0.08,
+            "corr_dxy": -0.09,
             "corr_oil": -0.24,
             "corr_gold": 0.41,
             "corr_spy": 0.79
@@ -2709,47 +2708,47 @@
         {
             "symbol": "XLF",
             "name": "Financials",
-            "corr_tnx": -0.07,
+            "corr_tnx": -0.08,
             "corr_dxy": -0.27,
-            "corr_oil": -0.2,
+            "corr_oil": -0.22,
             "corr_gold": 0.38,
-            "corr_spy": 0.65
+            "corr_spy": 0.66
         },
         {
             "symbol": "XLU",
             "name": "Utilities",
-            "corr_tnx": -0.16,
+            "corr_tnx": -0.17,
             "corr_dxy": -0.22,
-            "corr_oil": -0.05,
-            "corr_gold": 0.19,
-            "corr_spy": 0.27
+            "corr_oil": -0.04,
+            "corr_gold": 0.2,
+            "corr_spy": 0.29
         },
         {
             "symbol": "XLB",
             "name": "Materials",
             "corr_tnx": -0.17,
-            "corr_dxy": -0.3,
-            "corr_oil": -0.21,
+            "corr_dxy": -0.31,
+            "corr_oil": -0.23,
             "corr_gold": 0.44,
-            "corr_spy": 0.58
+            "corr_spy": 0.59
         },
         {
             "symbol": "XLV",
             "name": "Healthcare",
             "corr_tnx": -0.18,
-            "corr_dxy": -0.29,
-            "corr_oil": -0.11,
+            "corr_dxy": -0.3,
+            "corr_oil": -0.15,
             "corr_gold": 0.2,
             "corr_spy": 0.27
         },
         {
             "symbol": "XLP",
             "name": "Staples",
-            "corr_tnx": -0.33,
+            "corr_tnx": -0.35,
             "corr_dxy": -0.24,
-            "corr_oil": -0.09,
+            "corr_oil": -0.11,
             "corr_gold": 0.04,
-            "corr_spy": 0.02
+            "corr_spy": 0.04
         }
     ]
 }

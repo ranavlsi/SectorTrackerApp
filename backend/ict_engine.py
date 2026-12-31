@@ -65,7 +65,7 @@ except Exception:
     _HAS_ALPACA = False
 
 ET_TZ = pytz.timezone("America/New_York")
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "2.0"
 CACHE_TTL_SECONDS = 15 * 60
 MAX_UNIVERSE_STOCKS = 350
 
@@ -108,6 +108,11 @@ PLAYBOOK_META: Dict[str, Dict[str, str]] = {
         "label": "MSS Structure / Active PD Watch",
         "short": "MSS Watch",
         "color": "#94a3b8",
+    },
+    "ICT_SMT_DIVERGENCE": {
+        "label": "SMT Divergence (vs SPY/QQQ)",
+        "short": "SMT Div",
+        "color": "#a78bfa",
     },
 }
 
@@ -157,7 +162,7 @@ def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
 
 
 def get_killzone_context(now_et: Optional[dt.datetime] = None) -> Dict[str, Any]:
-    """Returns current NY Killzone & Silver Bullet window status in US/Eastern."""
+    """Returns current NY Killzone, Silver Bullet & 20-min Macro window status in US/Eastern."""
     now = now_et or dt.datetime.now(ET_TZ)
     if now.tzinfo is None:
         now = ET_TZ.localize(now)
@@ -170,6 +175,18 @@ def get_killzone_context(now_et: Optional[dt.datetime] = None) -> Dict[str, Any]
     active_window = "OFF_KILLZONE"
     is_sb = False
     sb_label = None
+
+    macro_windows = [
+        (530, 550, "NY Pre-Open Macro (08:50–09:10 ET)"),
+        (590, 610, "NY AM Open Macro (09:50–10:10 ET)"),
+        (650, 670, "AM Silver Bullet Macro (10:50–11:10 ET)"),
+        (710, 730, "NY Lunch Macro (11:50–12:10 ET)"),
+        (790, 820, "NY PM Open Macro (13:10–13:40 ET)"),
+        (890, 910, "PM Silver Bullet Macro (14:50–15:10 ET)"),
+        (915, 945, "MOC / Closing Macro (15:15–15:45 ET)"),
+    ]
+    is_macro = False
+    active_macro_label = None
 
     if is_weekday:
         if 120 <= mins < 300:
@@ -200,17 +217,88 @@ def get_killzone_context(now_et: Optional[dt.datetime] = None) -> Dict[str, Any]
             session_label = "Asian Range Build (20:00–02:00 ET)"
             active_window = "ASIAN_RANGE"
 
+        for m_start, m_end, m_lbl in macro_windows:
+            if m_start <= mins < m_end:
+                is_macro = True
+                active_macro_label = m_lbl
+                break
+
+    # Next key institutional window & countdown
+    key_schedule = [
+        (120, "London KZ"),
+        (510, "NY AM KZ"),
+        (600, "AM Silver Bullet"),
+        (720, "NY Lunch"),
+        (810, "NY PM KZ"),
+        (840, "PM Silver Bullet"),
+        (915, "MOC Macro"),
+        (960, "After-Hours"),
+        (1200, "Asian Range"),
+    ]
+    if is_weekday:
+        next_label = "London KZ"
+        mins_to_next = (1440 - mins) + 120
+        for t_m, t_lbl in key_schedule:
+            if t_m > mins:
+                next_label = t_lbl
+                mins_to_next = t_m - mins
+                break
+    else:
+        # Weekend countdown to Monday 02:00 ET London KZ
+        days_until_mon = (7 - now.weekday()) % 7
+        if days_until_mon == 0:
+            days_until_mon = 1
+        next_label = "Mon London KZ"
+        mins_to_next = days_until_mon * 1440 + 120 - mins
+        if mins_to_next < 0:
+            mins_to_next += 1440
+
+    # 7-segment session timeline
+    tl_active = "OFF_KILLZONE"
+    if is_weekday:
+        if mins >= 1200 or mins < 120:
+            tl_active = "ASIAN_RANGE"
+        elif 120 <= mins < 300:
+            tl_active = "LONDON_KZ"
+        elif 510 <= mins < 600:
+            tl_active = "NY_AM_KZ"
+        elif 600 <= mins < 660:
+            tl_active = "NY_AM_SB"
+        elif 660 <= mins < 810:
+            tl_active = "NY_LUNCH"
+        elif 810 <= mins < 960:
+            tl_active = "NY_PM_SB"
+        elif 960 <= mins < 1200:
+            tl_active = "AFTERHOURS"
+
+    timeline = [
+        {"id": "ASIAN_RANGE", "short": "Asian", "range": "20–02", "active": tl_active == "ASIAN_RANGE"},
+        {"id": "LONDON_KZ", "short": "London", "range": "02–05", "active": tl_active == "LONDON_KZ"},
+        {"id": "NY_AM_KZ", "short": "NY AM", "range": "08:30–10", "active": tl_active == "NY_AM_KZ"},
+        {"id": "NY_AM_SB", "short": "AM SB", "range": "10–11", "active": tl_active == "NY_AM_SB"},
+        {"id": "NY_LUNCH", "short": "Lunch", "range": "11–13:30", "active": tl_active == "NY_LUNCH"},
+        {"id": "NY_PM_SB", "short": "PM SB", "range": "13:30–16", "active": tl_active == "NY_PM_SB"},
+        {"id": "AFTERHOURS", "short": "AH", "range": "16–20", "active": tl_active == "AFTERHOURS"},
+    ]
+
     return {
         "session_label": session_label,
         "active_window": active_window,
         "is_silver_bullet_window": bool(is_sb),
         "silver_bullet_label": sb_label,
+        "is_macro_window": bool(is_macro),
+        "active_macro_label": active_macro_label,
+        "next_window_label": next_label,
+        "minutes_to_next": int(max(0, mins_to_next)),
+        "et_hhmm": now.strftime("%H:%M ET"),
+        "et_minutes": int(mins),
         "et_time": now.strftime("%Y-%m-%d %H:%M ET"),
+        "timeline": timeline,
     }
 
 
 def _bar_is_silver_bullet_window(ts_val: Any, timeframe: str) -> Optional[str]:
-    if timeframe not in ("15m", "1H"):
+    if timeframe not in ("5m", "15m", "1H"):
         return None
     try:
         ts = pd.Timestamp(ts_val)
@@ -362,6 +450,206 @@ def _find_liquidity_clusters(
     return pools
 
 
+def _compute_opening_gaps(
+    daily_df: Optional[pd.DataFrame],
+    close_p: float,
+) -> Dict[str, Optional[Dict[str, Any]]]:
+    """Detects ICT NWOG (New Week Opening Gap) and NDOG (New Day Opening Gap) from daily bars."""
+    out: Dict[str, Optional[Dict[str, Any]]] = {"nwog": None, "ndog": None}
+    if daily_df is None or len(daily_df) < 3:
+        return out
+
+    try:
+        d = daily_df.copy()
+        if "Date" in d.columns:
+            dt_idx = pd.to_datetime(d["Date"], errors="coerce")
+        else:
+            dt_idx = pd.to_datetime(d.index, errors="coerce")
+        d = d.assign(_dt=dt_idx).dropna(subset=["_dt"]).sort_values("_dt").reset_index(drop=True)
+        if len(d) < 3:
+            return out
+
+        opens = pd.to_numeric(d["Open"], errors="coerce").to_numpy(dtype=float)
+        highs = pd.to_numeric(d["High"], errors="coerce").to_numpy(dtype=float)
+        lows = pd.to_numeric(d["Low"], errors="coerce").to_numpy(dtype=float)
+        closes = pd.to_numeric(d["Close"], errors="coerce").to_numpy(dtype=float)
+        dts = d["_dt"].tolist()
+        m = len(closes)
+
+        # NDOG: prior day close -> latest day open
+        prev_c = float(closes[-2])
+        cur_o = float(opens[-1])
+        if prev_c > 0 and cur_o > 0:
+            gap_pct = ((cur_o - prev_c) / prev_c) * 100.0
+            if abs(gap_pct) >= 0.18:
+                g_lo = min(prev_c, cur_o)
+                g_hi = max(prev_c, cur_o)
+                ce = (g_lo + g_hi) / 2.0
+                if cur_o > prev_c:
+                    status = "FILLED" if lows[-1] <= prev_c else ("PARTIAL" if lows[-1] < cur_o else "UNFILLED")
+                    side = "BULL"
+                else:
+                    status = "FILLED" if highs[-1] >= prev_c else ("PARTIAL" if highs[-1] > cur_o else "UNFILLED")
+                    side = "BEAR"
+                out["ndog"] = {
+                    "kind": "NDOG",
+                    "label": "NDOG (Day Gap)",
+                    "side": side,
+                    "low": round(g_lo, 2),
+                    "high": round(g_hi, 2),
+                    "ce_50": round(ce, 2),
+                    "gap_pct": round(gap_pct, 2),
+                    "status": status,
+                    "date": str(dts[-1].date()),
+                    "dist_pct": round(((ce - close_p) / max(0.01, close_p)) * 100.0, 2),
+                }
+
+        # NWOG: prior week close -> first trading day open of latest ISO week
+        iso_weeks = [(ts.isocalendar()[0], ts.isocalendar()[1]) for ts in dts]
+        latest_wk = iso_weeks[-1]
+        w_start = m - 1
+        while w_start > 0 and iso_weeks[w_start - 1] == latest_wk:
+            w_start -= 1
+        if w_start >= 1:
+            p_wk_c = float(closes[w_start - 1])
+            wk_o = float(opens[w_start])
+            if p_wk_c > 0 and wk_o > 0:
+                gap_pct = ((wk_o - p_wk_c) / p_wk_c) * 100.0
+                if abs(gap_pct) >= 0.20:
+                    g_lo = min(p_wk_c, wk_o)
+                    g_hi = max(p_wk_c, wk_o)
+                    ce = (g_lo + g_hi) / 2.0
+                    sub_lo = float(np.min(lows[w_start:]))
+                    sub_hi = float(np.max(highs[w_start:]))
+                    if wk_o > p_wk_c:
+                        status = "FILLED" if sub_lo <= p_wk_c else ("PARTIAL" if sub_lo < wk_o else "UNFILLED")
+                        side = "BULL"
+                    else:
+                        status = "FILLED" if sub_hi >= p_wk_c else ("PARTIAL" if sub_hi > wk_o else "UNFILLED")
+                        side = "BEAR"
+                    out["nwog"] = {
+                        "kind": "NWOG",
+                        "label": "NWOG (Wk Gap)",
+                        "side": side,
+                        "low": round(g_lo, 2),
+                        "high": round(g_hi, 2),
+                        "ce_50": round(ce, 2),
+                        "gap_pct": round(gap_pct, 2),
+                        "status": status,
+                        "date": str(dts[w_start].date()),
+                        "dist_pct": round(((ce - close_p) / max(0.01, close_p)) * 100.0, 2),
+                    }
+    except Exception:
+        pass
+    return out
+
+
+def _compute_smt_divergence(
+    stock_df: Optional[pd.DataFrame],
+    bench_dfs: Optional[Dict[str, pd.DataFrame]],
+    ticker: str,
+) -> Dict[str, Any]:
+    """Detects ICT Smart Money Technique (SMT) divergence vs SPY / QQQ over trailing 20 daily bars."""
+    none_res: Dict[str, Any] = {
+        "type": "NONE",
+        "benchmark": None,
+        "label": "No SMT Div",
+        "detail": "Aligned with SPY/QQQ swing highs & lows",
+    }
+    if ticker.upper() in ("SPY", "QQQ") or stock_df is None or not bench_dfs:
+        return none_res
+
+    try:
+        sdf = stock_df.copy()
+        s_dt = pd.to_datetime(sdf["Date"] if "Date" in sdf.columns else sdf.index, errors="coerce")
+        sdf = sdf.assign(_d=s_dt.dt.normalize()).dropna(subset=["_d"]).drop_duplicates("_d", keep="last").sort_values("_d")
+        if len(sdf) < 20:
+            return none_res
+
+        for b_sym in ("SPY", "QQQ"):
+            bdf = bench_dfs.get(b_sym)
+            if bdf is None or len(bdf) < 20:
+                continue
+            b_work = bdf.copy()
+            b_dt = pd.to_datetime(b_work["Date"] if "Date" in b_work.columns else b_work.index, errors="coerce")
+            b_work = b_work.assign(_d=b_dt.dt.normalize()).dropna(subset=["_d"]).drop_duplicates("_d", keep="last").sort_values("_d")
+            merged = pd.merge(
+                sdf[["_d", "High", "Low", "Close"]],
+                b_work[["_d", "High", "Low", "Close"]],
+                on="_d",
+                suffixes=("_s", "_b"),
+            ).tail(20).reset_index(drop=True)
+            if len(merged) < 15:
+                continue
+
+            prior = merged.iloc[:-6]
+            recent = merged.iloc[-6:]
+            stk_p_lo = float(prior["Low_s"].min())
+            stk_r_lo = float(recent["Low_s"].min())
+            ben_p_lo = float(prior["Low_b"].min())
+            ben_r_lo = float(recent["Low_b"].min())
+            stk_last_c = float(recent["Close_s"].iloc[-1])
+
+            stk_p_hi = float(prior["High_s"].max())
+            stk_r_hi = float(recent["High_s"].max())
+            ben_p_hi = float(prior["High_b"].max())
+            ben_r_hi = float(recent["High_b"].max())
+
+            # Bullish SMT: Benchmark LL vs Stock HL, OR Stock sweeps LL while Benchmark holds HL & stock reclaims
+            if ben_r_lo < ben_p_lo * 0.998 and stk_r_lo > stk_p_lo * 1.002:
+                return {
+                    "type": "BULL_SMT",
+                    "benchmark": b_sym,
+                    "label": f"Bullish SMT vs {b_sym}",
+                    "detail": f"{b_sym} made LL (${ben_r_lo:.2f} < ${ben_p_lo:.2f}) while {ticker} held HL (${stk_r_lo:.2f} > ${stk_p_lo:.2f})",
+                }
+            if stk_r_lo < stk_p_lo * 0.998 and ben_r_lo > ben_p_lo * 1.002 and stk_last_c >= stk_p_lo:
+                return {
+                    "type": "BULL_SMT",
+                    "benchmark": b_sym,
+                    "label": f"Bullish SMT Reclaim vs {b_sym}",
+                    "detail": f"{ticker} swept SSL (${stk_r_lo:.2f}) & reclaimed while {b_sym} held HL (${ben_r_lo:.2f})",
+                }
+
+            # Bearish SMT: Benchmark HH vs Stock LH
+            if ben_r_hi > ben_p_hi * 1.002 and stk_r_hi < stk_p_hi * 0.998:
+                return {
+                    "type": "BEAR_SMT",
+                    "benchmark": b_sym,
+                    "label": f"Bearish SMT vs {b_sym}",
+                    "detail": f"{b_sym} made HH (${ben_r_hi:.2f} > ${ben_p_hi:.2f}) while {ticker} made LH (${stk_r_hi:.2f} < ${stk_p_hi:.2f})",
+                }
+    except Exception:
+        pass
+    return none_res
+
+
+def _load_bench_dfs(lookback_days: int = 80) -> Dict[str, pd.DataFrame]:
+    """Loads SPY & QQQ daily bars once from lakehouse for SMT Divergence comparison."""
+    out: Dict[str, pd.DataFrame] = {}
+    if not os.path.exists(LAKEHOUSE_PATH):
+        return out
+    try:
+        con = duckdb.connect()
+        df_b = con.execute(
+            f"""
+            SELECT Ticker, Date, High, Low, Close
+            FROM '{LAKEHOUSE_PATH}'
+            WHERE Ticker IN ('SPY', 'QQQ')
+              AND Date >= (SELECT MAX(Date) - INTERVAL {int(lookback_days)} DAY FROM '{LAKEHOUSE_PATH}')
+            ORDER BY Ticker, Date ASC
+            """
+        ).df()
+        con.close()
+        for sym in ("SPY", "QQQ"):
+            sub = df_b[df_b["Ticker"] == sym]
+            if not sub.empty:
+                out[sym] = sub.reset_index(drop=True)
+    except Exception:
+        pass
+    return out
+
+
 def analyze_ict_structure(
     df: pd.DataFrame,
     ticker: str,
@@ -370,6 +658,7 @@ def analyze_ict_structure(
     daily_df: Optional[pd.DataFrame] = None,
     live_quote: Optional[Dict[str, Any]] = None,
     candle_limit: int = 120,
+    bench_dfs: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Computes complete ICT Institutional Market Structure, Liquidity Pools/Sweeps,
@@ -416,7 +705,7 @@ def analyze_ict_structure(
         H[-1] = max(float(H[-1]), lp, _sf(live_quote.get("high"), lp))
         L[-1] = min(float(L[-1]), lp, _sf(live_quote.get("low"), lp))
         q_pc = _sf(live_quote.get("prev_close"), 0.0)
-        if q_pc > 0 and timeframe in ("1D", "15m", "1H", "4H"):
+        if q_pc > 0 and timeframe in ("1D", "5m", "15m", "1H", "4H"):
             prev_close = q_pc
         if live_quote.get("volume") and _sf(live_quote.get("volume"), 0.0) > V[-1] and timeframe == "1D":
             V[-1] = _sf(live_quote.get("volume"))
@@ -1120,18 +1409,47 @@ def analyze_ict_structure(
     bars_since_bull_mss = (n - 1) - max(last_bull_mss_i, last_bull_bos_i)
     bars_since_bear_mss = (n - 1) - max(last_bear_mss_i, last_bear_bos_i)
 
-    # Active tapping/nearby PD arrays
+    # Active tapping/nearby PD arrays (strictly actionable engagement windows)
     tap_bull_fvgs = [f for f in active_fvgs if f["side"] == "BULL" and (f["status"] == "TAPPING" or (low_p <= f["high"] + 0.35 * atr14 and close_p >= f["low"] - 0.35 * atr14))]
     tap_bear_fvgs = [f for f in active_fvgs if f["side"] == "BEAR" and (f["status"] == "TAPPING" or (high_p >= f["low"] - 0.35 * atr14 and close_p <= f["high"] + 0.35 * atr14))]
     tap_bull_obs = [o for o in active_obs if o["side"] == "BULL" and (o["status"] == "TAPPING" or (low_p <= o["high"] + 0.30 * atr14 and close_p >= o["low"] - 0.30 * atr14))]
     tap_bear_obs = [o for o in active_obs if o["side"] == "BEAR" and (o["status"] == "TAPPING" or (high_p >= o["low"] - 0.30 * atr14 and close_p <= o["high"] + 0.30 * atr14))]
-    bull_unicorns = [b for b in active_breakers if b["side"] == "BULL" and b["is_unicorn"] and close_p >= b["low"] - 0.8 * atr14]
-    bear_unicorns = [b for b in active_breakers if b["side"] == "BEAR" and b["is_unicorn"] and close_p <= b["high"] + 0.8 * atr14]
-    fresh_bull_ifvgs = [f for f in active_ifvgs if f["side"] == "BULL" and f["flip_i"] >= n - 5]
-    fresh_bear_ifvgs = [f for f in active_ifvgs if f["side"] == "BEAR" and f["flip_i"] >= n - 5]
+    bull_unicorns = [
+        b for b in active_breakers
+        if b["side"] == "BULL" and b["is_unicorn"] and (
+            b["flip_i"] >= n - 5
+            or (b.get("unicorn_low", b["low"]) - 1.25 * atr14 <= close_p <= b.get("unicorn_high", b["high"]) + 1.25 * atr14)
+        )
+    ]
+    bear_unicorns = [
+        b for b in active_breakers
+        if b["side"] == "BEAR" and b["is_unicorn"] and (
+            b["flip_i"] >= n - 5
+            or (b.get("unicorn_low", b["low"]) - 1.25 * atr14 <= close_p <= b.get("unicorn_high", b["high"]) + 1.25 * atr14)
+        )
+    ]
+    fresh_bull_ifvgs = [
+        f for f in active_ifvgs
+        if f["side"] == "BULL" and (
+            f["flip_i"] >= n - 4
+            or (f["status"] in ("FRESH_FLIP", "RETESTING") and f["low"] - 0.85 * atr14 <= close_p <= f["high"] + 0.85 * atr14)
+        )
+    ]
+    fresh_bear_ifvgs = [
+        f for f in active_ifvgs
+        if f["side"] == "BEAR" and (
+            f["flip_i"] >= n - 4
+            or (f["status"] in ("FRESH_FLIP", "RETESTING") and f["low"] - 0.85 * atr14 <= close_p <= f["high"] + 0.85 * atr14)
+        )
+    ]
 
     sb_bull_fvgs = [f for f in tap_bull_fvgs if f.get("silver_bullet") or (f.get("has_displacement") and f.get("rvol", 1.0) >= 1.2)]
     sb_bear_fvgs = [f for f in tap_bear_fvgs if f.get("silver_bullet") or (f.get("has_displacement") and f.get("rvol", 1.0) >= 1.2)]
+
+    # NWOG/NDOG Opening Gaps & SMT Divergence vs SPY/QQQ
+    ref_daily_for_macro = daily_df if (daily_df is not None and len(daily_df) >= 20) else work
+    opening_gaps = _compute_opening_gaps(ref_daily_for_macro, close_p)
+    smt_divergence = _compute_smt_divergence(ref_daily_for_macro, bench_dfs, ticker)
 
     has_2022_bull = bool(
         latest_bull_sweep is not None
@@ -1194,6 +1512,8 @@ def analyze_ict_structure(
             all_playbooks.append("ICT_OTE_DISCOUNT")
         if sb_bull_fvgs:
             all_playbooks.append("ICT_SILVER_BULLET")
+        if smt_divergence.get("type") == "BULL_SMT":
+            all_playbooks.append("ICT_SMT_DIVERGENCE")
     else:
         if has_2022_bear:
             all_playbooks.append("ICT_2022_MODEL")
@@ -1207,16 +1527,22 @@ def analyze_ict_structure(
             all_playbooks.append("ICT_OTE_DISCOUNT")
         if sb_bear_fvgs:
             all_playbooks.append("ICT_SILVER_BULLET")
+        if smt_divergence.get("type") == "BEAR_SMT":
+            all_playbooks.append("ICT_SMT_DIVERGENCE")
 
     if not all_playbooks:
         all_playbooks.append("ICT_MSS_WATCH")
 
     # Primary playbook selection (prioritizing highest backtest edge)
     primary_key = all_playbooks[0]
-    for pref in ("ICT_2022_MODEL", "ICT_UNICORN", "ICT_IFVG_FLIP", "ICT_TURTLE_SOUP", "ICT_SILVER_BULLET", "ICT_OTE_DISCOUNT", "ICT_MSS_WATCH"):
+    for pref in ("ICT_2022_MODEL", "ICT_UNICORN", "ICT_IFVG_FLIP", "ICT_TURTLE_SOUP", "ICT_SILVER_BULLET", "ICT_SMT_DIVERGENCE", "ICT_OTE_DISCOUNT", "ICT_MSS_WATCH"):
         if pref in all_playbooks:
             primary_key = pref
             break
+
+    has_smt_aligned = bool("ICT_SMT_DIVERGENCE" in all_playbooks)
+    has_unicorn_aligned = bool("ICT_UNICORN" in all_playbooks)
+    has_ifvg_aligned = bool("ICT_IFVG_FLIP" in all_playbooks)
 
     pb_info = PLAYBOOK_META.get(primary_key, PLAYBOOK_META["ICT_MSS_WATCH"])
 
@@ -1370,7 +1696,7 @@ def analyze_ict_structure(
         pd_pts += 8
     pd_pts = min(26, pd_pts)
 
-    # Pillar D: DOL Distance & R:R Quality (0-22)
+    # Pillar D: DOL Distance & R:R Quality (0-22) + SMT Confluence Bonus (+5)
     dol_pts = 10
     if rr >= 2.5:
         dol_pts = 22
@@ -1378,6 +1704,7 @@ def analyze_ict_structure(
         dol_pts = 18
     elif rr >= 1.5:
         dol_pts = 14
+    smt_bonus = 5 if has_smt_aligned else 0
 
     vetoes: List[str] = []
     penalty = 0
@@ -1390,23 +1717,28 @@ def analyze_ict_structure(
     if tapping_any and not has_react:
         vetoes.append("NO_REACTION_CLOSE")
         penalty -= 12
-    # Veto #3: Extended without Discount/Premium pullback
-    if (direction == "LONG" and pos_pct >= 88.0 and not fresh_bull_ifvgs) or (direction == "SHORT" and pos_pct <= 12.0 and not fresh_bear_ifvgs):
+    # Veto #3: Wrong Dealing Zone (Buy Discount / Sell Premium Discipline)
+    if (direction == "LONG" and pos_pct >= 72.0) or (direction == "SHORT" and pos_pct <= 28.0):
+        vetoes.append("WRONG_PD_ZONE")
+        penalty -= 14
+    # Veto #4: Extended without Discount/Premium pullback
+    if (direction == "LONG" and pos_pct >= 85.0) or (direction == "SHORT" and pos_pct <= 15.0):
         vetoes.append("EXTENDED_NO_PULLBACK")
         penalty -= 8
-    # Veto #4: Poor DOL R:R
+    # Veto #5: Poor DOL R:R
     if rr < 1.5:
         vetoes.append("POOR_DOL_RR")
         penalty -= 14
 
-    ict_score = max(15, min(98, liq_pts + struct_pts + pd_pts + dol_pts + penalty))
-    if ict_score >= 88 and not vetoes:
+    ict_score = max(15, min(98, liq_pts + struct_pts + pd_pts + dol_pts + smt_bonus + penalty))
+    pd_aligned_aplusplus = (direction == "LONG" and pos_pct <= 56.0) or (direction == "SHORT" and pos_pct >= 44.0)
+    if ict_score >= 86 and not vetoes and pd_aligned_aplusplus:
         grade = "A++"
-    elif ict_score >= 80:
+    elif ict_score >= 78 and "WRONG_PD_ZONE" not in vetoes and "COUNTER_HTF_SHORT_VETO" not in vetoes:
         grade = "A+"
-    elif ict_score >= 70:
+    elif ict_score >= 68:
         grade = "A"
-    elif ict_score >= 58:
+    elif ict_score >= 56:
         grade = "B"
     else:
         grade = "C"
@@ -1456,7 +1788,9 @@ def analyze_ict_structure(
 
     if "COUNTER_HTF_SHORT_VETO" in vetoes:
         reason_parts.append("⚠ VETO: Counter-HTF short against bullish >50SMA trend")
-    setup_reason = " → ".join(reason_parts[:3]) + (f". ({reason_parts[3]})" if len(reason_parts) > 3 else ".")
+    if "WRONG_PD_ZONE" in vetoes:
+        reason_parts.append(f"⚠ VETO: {'Chasing Premium' if direction == 'LONG' else 'Shorting Discount'} ({pos_pct:.0f}%)")
+    setup_reason = " → ".join(reason_parts[:3]) + (f". ({' | '.join(reason_parts[3:])})" if len(reason_parts) > 3 else ".")
 
     # ── 10. 6-Point Institutional ICT Checklist & Active PD Inventory ─────────
     ict_checklist = [
@@ -1526,6 +1860,18 @@ def analyze_ict_structure(
             "dist_pct": round(((lp["price"] - close_p) / max(0.01, close_p)) * 100.0, 2),
             "role": "Buy-Side Target / Sweep" if lp["side"] == "BSL" else "Sell-Side Target / Sweep",
         })
+    for gk in ("nwog", "ndog"):
+        gap = opening_gaps.get(gk)
+        if gap and gap.get("status") in ("UNFILLED", "PARTIAL"):
+            pd_inventory.append({
+                "kind": gap["label"],
+                "side": gap["side"],
+                "zone": f"${gap['low']:.2f}–${gap['high']:.2f}",
+                "price": gap["ce_50"],
+                "status": gap["status"],
+                "dist_pct": gap["dist_pct"],
+                "role": "Opening Gap Magnet (50% CE)",
+            })
     pd_inventory.sort(key=lambda x: abs(x["dist_pct"]))
 
     # Visible candle list for detail modal (candles[vis_start:])
@@ -1573,6 +1919,26 @@ def analyze_ict_structure(
         "dol_label": primary_dol.get("label", "External DOL"),
     }
 
+    # Align card structure badge with setup direction when a matching BOS/MSS occurred in last 25 bars
+    want_struct_dir = "BULL" if direction == "LONG" else "BEAR"
+    dir_struct = next((ev for ev in reversed(structure_events) if ev.get("direction") == want_struct_dir), None)
+    last_bar_vis = max(0, _to_vis_idx(n - 1))
+    raw_latest_structure = (
+        f"{latest_struct['type']} @ ${latest_struct['price']:.2f}"
+        if latest_struct
+        else ("BULLISH" if trend_dir == "BULL" else "BEARISH")
+    )
+    if dir_struct and (last_bar_vis - int(dir_struct.get("idx", 0))) <= 25:
+        aligned_latest_structure = f"{dir_struct['type']} @ ${dir_struct['price']:.2f}"
+    else:
+        aligned_latest_structure = raw_latest_structure
+
+    mtf_matrix = [
+        {"tf": "Weekly", "bias": htf_alignment["weekly_bias"], "structure": f"Wk Open ${htf_alignment['weekly_open']:.2f}", "zone": f"PWH ${htf_alignment['prev_week_high']:.2f}"},
+        {"tf": "Daily", "bias": htf_alignment["daily_bias"], "structure": f"SMA50 ${htf_alignment['sma50']:.2f}", "zone": f"SMA20 ${htf_alignment['sma20']:.2f}"},
+        {"tf": timeframe, "bias": "BULLISH" if direction == "LONG" else "BEARISH", "structure": aligned_latest_structure, "zone": f"{pd_zone} ({pos_pct:.0f}%)"},
+    ]
+
     summary = {
         "ticker": ticker,
         "timeframe": timeframe,
@@ -1598,10 +1964,15 @@ def analyze_ict_structure(
         "htf_bias": htf_alignment["daily_bias"],
         "weekly_bias": htf_alignment["weekly_bias"],
         "htf_aligned": bool(htf_alignment["aligned_with_setup"]),
-        "latest_structure": f"{latest_struct['type']} @ ${latest_struct['price']}" if latest_struct else ("BULLISH" if trend_dir == "BULL" else "BEARISH"),
+        "latest_structure": aligned_latest_structure,
+        "raw_latest_structure": raw_latest_structure,
         "has_sweep": bool(has_dir_sweep),
-        "has_unicorn": bool(bull_unicorns or bear_unicorns),
-        "has_ifvg": bool(fresh_bull_ifvgs or fresh_bear_ifvgs),
+        "has_unicorn": has_unicorn_aligned,
+        "has_ifvg": has_ifvg_aligned,
+        "has_smt": has_smt_aligned,
+        "smt_type": smt_divergence.get("type", "NONE"),
+        "smt_divergence": smt_divergence,
+        "opening_gaps": opening_gaps,
         "is_silver_bullet": bool("ICT_SILVER_BULLET" in all_playbooks),
         "amd_phase": amd_phase,
         "amd_label": amd_label,
@@ -1617,6 +1988,7 @@ def analyze_ict_structure(
             "structure_pts": struct_pts,
             "pd_array_pts": pd_pts,
             "dol_rr_pts": dol_pts,
+            "smt_bonus": smt_bonus,
             "veto_penalty": penalty,
         },
         "counts": {
@@ -1643,12 +2015,15 @@ def analyze_ict_structure(
         "structure_events": structure_events[-14:],
         "dealing_range": dealing_range,
         "htf_alignment": htf_alignment,
+        "mtf_matrix": mtf_matrix,
         "amd_power_of_3": amd_power_of_3,
         "killzone": killzone,
+        "opening_gaps": opening_gaps,
+        "smt_divergence": smt_divergence,
         "draw_on_liquidity": draw_on_liquidity,
         "trade_plan": trade_plan,
         "ict_checklist": ict_checklist,
-        "pd_inventory": pd_inventory[:14],
+        "pd_inventory": pd_inventory[:16],
     }
 
 
@@ -1697,18 +2072,18 @@ def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
 
 
 def _fetch_intraday_bars(ticker: str, timeframe: str) -> pd.DataFrame:
-    """Fetches 15m / 1H / 4H RTH+extended bars from Tradier -> Alpaca -> yfinance fallback."""
+    """Fetches 5m / 15m / 1H / 4H RTH+extended bars from Tradier -> Alpaca -> yfinance fallback."""
     sym = ticker.upper().strip()
     df_bars = pd.DataFrame()
 
     # 1. Tradier timesales (fast real-time RTH)
     if tradier_client is not None and tradier_client.is_configured():
         try:
-            interval = "15min"
-            days_b = 14 if timeframe == "15m" else (28 if timeframe == "1H" else 42)
+            interval = "5min" if timeframe == "5m" else "15min"
+            days_b = 7 if timeframe == "5m" else (14 if timeframe == "15m" else (28 if timeframe == "1H" else 42))
             raw = tradier_client.get_timesales_bars(sym, interval=interval, days_back=days_b, session_filter="open", priority="interactive")
             if raw is not None and len(raw) >= 40:
-                if timeframe == "15m":
+                if timeframe in ("5m", "15m"):
                     df_bars = raw.copy()
                 elif timeframe == "1H":
                     df_bars = _resample_ohlcv(raw, "60min")
@@ -1730,8 +2105,15 @@ def _fetch_intraday_bars(ticker: str, timeframe: str) -> pd.DataFrame:
         try:
             client = StockHistoricalDataClient(api_key, secret_key)
             now_et = dt.datetime.now(ET_TZ)
-            tf_obj = TimeFrame(15, TimeFrameUnit.Minute) if timeframe == "15m" else TimeFrame(1, TimeFrameUnit.Hour)
-            days_b = 15 if timeframe == "15m" else 50
+            if timeframe == "5m":
+                tf_obj = TimeFrame(5, TimeFrameUnit.Minute)
+                days_b = 8
+            elif timeframe == "15m":
+                tf_obj = TimeFrame(15, TimeFrameUnit.Minute)
+                days_b = 15
+            else:
+                tf_obj = TimeFrame(1, TimeFrameUnit.Hour)
+                days_b = 50
             req = StockBarsRequest(
                 symbol_or_symbols=[sym.replace("-", ".")],
                 timeframe=tf_obj,
@@ -1762,8 +2144,12 @@ def _fetch_intraday_bars(ticker: str, timeframe: str) -> pd.DataFrame:
     # 3. yfinance fallback
     try:
         import yfinance as yf
-        intv = "15m" if timeframe == "15m" else "1h"
-        per = "1mo" if timeframe == "15m" else "3mo"
+        if timeframe == "5m":
+            intv, per = "5m", "5d"
+        elif timeframe == "15m":
+            intv, per = "15m", "1mo"
+        else:
+            intv, per = "1h", "3mo"
         yf_df = yf.download(sym, period=per, interval=intv, progress=False, auto_adjust=False)
         if yf_df is not None and not yf_df.empty:
             if isinstance(yf_df.columns, pd.MultiIndex):
@@ -1835,6 +2221,16 @@ def run_ict_screener(force_refresh: bool = False) -> Dict[str, Any]:
         except Exception:
             quotes_map = {}
 
+    bench_dfs: Dict[str, pd.DataFrame] = {}
+    for b_sym in ("SPY", "QQQ"):
+        b_sub = df_all[df_all["Ticker"] == b_sym]
+        if not b_sub.empty:
+            bench_dfs[b_sym] = b_sub.reset_index(drop=True)
+    if len(bench_dfs) < 2:
+        loaded_b = _load_bench_dfs(lookback_days=80)
+        for k, v in loaded_b.items():
+            bench_dfs.setdefault(k, v)
+
     stocks_out: List[Dict[str, Any]] = []
     for sym, grp in df_all.groupby("Ticker", sort=False):
         if len(grp) < 40:
@@ -1846,6 +2242,7 @@ def run_ict_screener(force_refresh: bool = False) -> Dict[str, Any]:
             timeframe="1D",
             live_quote=lq,
             candle_limit=120,
+            bench_dfs=bench_dfs,
         )
         if res and res.get("summary"):
             stocks_out.append(res["summary"])
@@ -1857,6 +2254,7 @@ def run_ict_screener(force_refresh: bool = False) -> Dict[str, Any]:
     long_cnt = sum(1 for s in stocks_out if s["direction"] == "LONG")
     short_cnt = sum(1 for s in stocks_out if s["direction"] == "SHORT")
     disc_cnt = sum(1 for s in stocks_out if s["pd_zone"] == "DISCOUNT")
+    eq_cnt = sum(1 for s in stocks_out if s["pd_zone"] == "EQUILIBRIUM")
     prem_cnt = sum(1 for s in stocks_out if s["pd_zone"] == "PREMIUM")
     htf_bull_cnt = sum(1 for s in stocks_out if s["htf_bias"] == "BULLISH")
 
@@ -1890,12 +2288,15 @@ def run_ict_screener(force_refresh: bool = False) -> Dict[str, Any]:
             "long_count": long_cnt,
             "short_count": short_cnt,
             "discount_count": disc_cnt,
+            "equilibrium_count": eq_cnt,
             "premium_count": prem_cnt,
             "pct_discount": pct_discount,
             "pct_htf_bullish": pct_bull_htf,
             "a_plus_count": sum(1 for s in stocks_out if s["grade"] in ("A++", "A+")),
-            "unicorn_count": sum(1 for s in stocks_out if s["has_unicorn"]),
-            "ifvg_count": sum(1 for s in stocks_out if s["has_ifvg"]),
+            "clean_a_plus_count": sum(1 for s in stocks_out if s["grade"] in ("A++", "A+") and not (s.get("vetoes") or [])),
+            "unicorn_count": playbook_counts.get("ICT_UNICORN", 0),
+            "ifvg_count": playbook_counts.get("ICT_IFVG_FLIP", 0),
+            "smt_count": playbook_counts.get("ICT_SMT_DIVERGENCE", 0),
             "sweep_count": sum(1 for s in stocks_out if s["has_sweep"]),
             "playbook_counts": playbook_counts,
         },
@@ -1917,9 +2318,9 @@ def get_detailed_stock_ict(
     """Returns full multi-timeframe ICT structural analysis & overlays for charting."""
     sym = str(ticker or "").upper().strip()
     tf = str(timeframe or "1D").upper().strip()
-    if tf not in ("1W", "1D", "4H", "1H", "15M"):
+    if tf not in ("1W", "1D", "4H", "1H", "15M", "5M"):
         tf = "1D"
-    tf_norm = "15m" if tf == "15M" else tf
+    tf_norm = "5m" if tf == "5M" else ("15m" if tf == "15M" else tf)
 
     now_ts = time.time()
     ckey = (sym, tf_norm)
@@ -1964,6 +2365,7 @@ def get_detailed_stock_ict(
         intraday_df = _fetch_intraday_bars(sym, tf_norm)
         target_df = intraday_df if (intraday_df is not None and len(intraday_df) >= 35) else daily_df
 
+    bench_dfs = _load_bench_dfs(lookback_days=80)
     analysis = analyze_ict_structure(
         target_df,
         sym,
@@ -1972,6 +2374,7 @@ def get_detailed_stock_ict(
         daily_df=daily_df,
         live_quote=live_q,
         candle_limit=180,
+        bench_dfs=bench_dfs,
     )
     if not analysis:
         return {"error": f"Could not analyze ICT structure for {sym} ({tf_norm})"}

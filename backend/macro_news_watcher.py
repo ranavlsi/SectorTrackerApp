@@ -1,8 +1,13 @@
 import os
 import re
+import html
 import json
 import time
 import hashlib
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
+from typing import List, Optional
 import requests
 import yfinance as yf
 from dotenv import load_dotenv
@@ -78,6 +83,109 @@ NOISE_FILTER_PHRASES = (
     "BEST DIVIDEND",
     "WALL STREET ANALYSTS THINK",
     "PREDICTION FOR",
+    "STOCK QUOTE PRICE AND FORECAST",
+    "WEISS RATINGS",
+    "PREDICTION:",
+    "INSURANCENEWSNET",
+    "DIASORIN",
+    "THERALASE",
+    "QUESTCORP",
+    "DIALIGHT",
+    "DIAGNOSTYKA",
+)
+
+_TRUSTED_NEWS_PUBLISHERS = (
+    "REUTERS",
+    "BLOOMBERG",
+    "WALL STREET JOURNAL",
+    "WSJ",
+    "CNBC",
+    "FINANCIAL TIMES",
+    "BARRON",
+    "MARKETWATCH",
+    "INVESTOR'S BUSINESS DAILY",
+    "NASDAQ",
+    "YAHOO FINANCE",
+    "SEEKING ALPHA",
+    "BENZINGA",
+    "AP NEWS",
+    "ASSOCIATED PRESS",
+    "INVESTING.COM",
+    "TIPRANKS",
+    "THESTREET",
+    "FORBES",
+    "FORTUNE",
+    "BUSINESS INSIDER",
+    "FXSTREET",
+    "TRADINGVIEW",
+    "GLOBENEWSWIRE",
+    "PR NEWSWIRE",
+    "BUSINESS WIRE",
+    "THE NEW YORK TIMES",
+    "AXIOS",
+    "MORNINGSTAR",
+    "BARCHART",
+    "24/7 WALL ST",
+    "FISCAL.AI",
+)
+
+_COLLIDING_ETF_SYMBOLS = {"SPY", "QQQ", "TLT", "GLD", "USO", "DIA"}
+
+_ALPACA_BELLWETHERS = (
+    "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "AMD",
+    "JPM", "GS", "XOM", "LLY", "WMT", "NFLX", "BA", "UNH", "CRM", "ORCL", "PLTR",
+)
+
+_SYMBOL_KW_MAP = (
+    ("S&P 500", "SPY"),
+    ("S&P500", "SPY"),
+    ("SPY", "SPY"),
+    ("NASDAQ", "QQQ"),
+    ("QQQ", "QQQ"),
+    ("TREASURY", "TLT"),
+    ("BOND", "TLT"),
+    ("10-YEAR", "TLT"),
+    ("GOLD", "GLD"),
+    ("CRUDE", "USO"),
+    ("OIL", "USO"),
+    ("WTI", "USO"),
+    ("BRENT", "USO"),
+    ("DOLLAR", "DXY"),
+    ("DXY", "DXY"),
+    ("BITCOIN", "BTC"),
+    ("BTC", "BTC"),
+    ("FOMC", "FED"),
+    ("FEDERAL RESERVE", "FED"),
+    ("POWELL", "FED"),
+    ("FED ", "FED"),
+    ("NVIDIA", "NVDA"),
+    ("NVDA", "NVDA"),
+    ("APPLE", "AAPL"),
+    ("AAPL", "AAPL"),
+    ("MICROSOFT", "MSFT"),
+    ("MSFT", "MSFT"),
+    ("AMAZON", "AMZN"),
+    ("AMZN", "AMZN"),
+    ("META", "META"),
+    ("ALPHABET", "GOOGL"),
+    ("GOOGLE", "GOOGL"),
+    ("GOOGL", "GOOGL"),
+    ("TESLA", "TSLA"),
+    ("TSLA", "TSLA"),
+    ("AMD", "AMD"),
+    ("BROADCOM", "AVGO"),
+    ("AVGO", "AVGO"),
+    ("JPMORGAN", "JPM"),
+    ("JPM", "JPM"),
+    ("GOLDMAN", "GS"),
+    ("EXXON", "XOM"),
+    ("WALMART", "WMT"),
+    ("NETFLIX", "NFLX"),
+    ("BOEING", "BA"),
+    ("PALANTIR", "PLTR"),
+    ("ORACLE", "ORCL"),
+    ("SALESFORCE", "CRM"),
+    ("ELI LILLY", "LLY"),
 )
 
 
@@ -140,17 +248,164 @@ def _save_cache(cache_map):
         print(f"[MacroNewsWatcher] cache save warning: {e}")
 
 
-def fetch_latest_macro_and_finance_news(limit=25):
-    """Fetch recent market & macro headlines from Alpaca News API with yfinance fallback."""
-    articles = []
+def _parse_news_timestamp_utc(raw_ts: str) -> Optional[datetime]:
+    """Parse ISO-8601 or RFC-2822 timestamp string into timezone-aware UTC datetime."""
+    if not raw_ts:
+        return None
+    s = str(raw_ts).strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        pass
+    try:
+        dt = parsedate_to_datetime(s)
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _is_trusted_publisher(source_name: str) -> bool:
+    su = str(source_name or "").upper().strip()
+    if not su:
+        return False
+    return any(p in su for p in _TRUSTED_NEWS_PUBLISHERS)
+
+
+def _infer_news_symbols(title: str, default_sym: str = "MACRO") -> List[str]:
+    tu = f" {str(title or '').upper()} "
+    syms: List[str] = []
+    for kw, sym in _SYMBOL_KW_MAP:
+        if kw.strip().isalpha() and len(kw.strip()) <= 4 and not kw.endswith(" "):
+            if re.search(r'\b' + re.escape(kw.strip()) + r'\b', tu):
+                if sym not in syms:
+                    syms.append(sym)
+        elif kw in tu:
+            if sym not in syms:
+                syms.append(sym)
+        if len(syms) >= 4:
+            break
+    return syms or [default_sym]
+
+
+def _strip_publisher_suffix(title: str, publisher: str) -> str:
+    t = html.unescape(str(title or "")).strip()
+    pub = html.unescape(str(publisher or "")).strip()
+    if pub:
+        suffix = f" - {pub}"
+        if t.lower().endswith(suffix.lower()):
+            t = t[: -len(suffix)].strip()
+            return t
+    m = re.match(r"^(.*)\s+-\s+([^-\n]{2,45})$", t)
+    if m and pub and pub.lower().startswith(m.group(2).strip().lower()[:6]):
+        return m.group(1).strip()
+    return t
+
+
+def fetch_live_macro_rss_news(max_age_hours: int = 48, extra_fallback_hours: int = 96) -> List[dict]:
+    """Fetch fresh US macro, rates/commodities, and corporate catalyst news from Google News RSS."""
+    feeds = (
+        (
+            "macro_policy",
+            "https://news.google.com/rss/search?q=(%22S%26P+500%22+OR+%22Nasdaq%22+OR+%22Fed%22+OR+%22FOMC%22+OR+%22Wall+Street%22+OR+%22stock+futures%22)+when:2d&hl=en-US&gl=US&ceid=US:en",
+        ),
+        (
+            "rates_commodities",
+            "https://news.google.com/rss/search?q=(%22Treasury+yield%22+OR+%22crude+oil%22+OR+%22gold+prices%22+OR+%22U.S.+dollar%22+OR+%22inflation%22)+when:2d&hl=en-US&gl=US&ceid=US:en",
+        ),
+        (
+            "corporate_catalysts",
+            "https://news.google.com/rss/search?q=(%22premarket%22+OR+%22earnings%22+OR+%22price+target%22+OR+%22upgrade%22+OR+%22downgrade%22)+(%22stock%22+OR+%22shares%22)+when:2d&hl=en-US&gl=US&ceid=US:en",
+        ),
+    )
+    hdrs = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+    now_utc = datetime.now(timezone.utc)
+    primary: List[dict] = []
+    secondary: List[dict] = []
+
+    for cat_hint, url in feeds:
+        try:
+            resp = requests.get(url, headers=hdrs, timeout=6)
+            if resp.status_code != 200 or not resp.content:
+                print(f"[MacroNewsWatcher] RSS {cat_hint} status={resp.status_code}")
+                continue
+            root = ET.fromstring(resp.content)
+            for item in root.findall(".//item"):
+                raw_title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                pub_date = (item.findtext("pubDate") or "").strip()
+                src_el = item.find("source")
+                source = html.unescape(src_el.text).strip() if (src_el is not None and src_el.text) else ""
+                if not raw_title or not source:
+                    continue
+                if not _is_trusted_publisher(source):
+                    continue
+                hl = _strip_publisher_suffix(raw_title, source)
+                if not hl:
+                    continue
+                comb_u = f"{hl} {source}".upper()
+                if any(np_p in comb_u for np_p in NOISE_FILTER_PHRASES):
+                    continue
+                dt_utc = _parse_news_timestamp_utc(pub_date)
+                if dt_utc is None:
+                    continue
+                age_hours = (now_utc - dt_utc).total_seconds() / 3600.0
+                if age_hours < -2.0 or age_hours > float(extra_fallback_hours):
+                    continue
+                art = {
+                    "headline": hl,
+                    "summary": "",
+                    "source": source,
+                    "url": link,
+                    "symbols": _infer_news_symbols(hl, default_sym="MACRO" if cat_hint != "corporate_catalysts" else "US"),
+                    "created_at": dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "category_hint": cat_hint,
+                    "_ts": dt_utc.timestamp(),
+                }
+                if age_hours <= float(max_age_hours):
+                    primary.append(art)
+                else:
+                    secondary.append(art)
+        except Exception as e:
+            print(f"[MacroNewsWatcher] RSS {cat_hint} warning: {e}")
+
+    return primary + secondary
+
+
+def fetch_latest_macro_and_finance_news(limit=25, max_age_hours=48, extra_symbols=None):
+    """Fetch fresh market & macro headlines from Alpaca bellwethers + live Google News RSS."""
+    now_utc = datetime.now(timezone.utc)
+    primary_articles: List[dict] = []
+    secondary_articles: List[dict] = []
+    extra_fallback_hours = max(96, int(max_age_hours))
+
+    # 1. Alpaca News across US mega-cap & sector bellwethers + top movers (NO colliding ETF symbols)
     api_key = os.getenv("APCA_API_KEY_ID")
     secret_key = os.getenv("APCA_API_SECRET_KEY")
-
     if api_key and secret_key:
+        syms_list = list(_ALPACA_BELLWETHERS)
+        for s in (extra_symbols or []):
+            su = str(s or "").upper().strip()
+            if su and su.isalpha() and 1 <= len(su) <= 5 and su not in _COLLIDING_ETF_SYMBOLS and su not in syms_list:
+                syms_list.append(su)
+        cutoff_iso = (now_utc - timedelta(hours=extra_fallback_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             resp = requests.get(
                 "https://data.alpaca.markets/v1beta1/news",
-                params={"symbols": "SPY,QQQ,TLT,GLD,USO,DIA", "limit": int(limit)},
+                params={
+                    "symbols": ",".join(syms_list[:28]),
+                    "limit": 25,
+                    "start": cutoff_iso,
+                    "sort": "desc",
+                },
                 headers={
                     "APCA-API-KEY-ID": api_key,
                     "APCA-API-SECRET-KEY": secret_key,
@@ -159,20 +414,68 @@ def fetch_latest_macro_and_finance_news(limit=25):
             )
             if resp.status_code == 200:
                 for art in (resp.json() or {}).get("news", []):
-                    hl = str(art.get("headline") or "").strip()
+                    hl = html.unescape(str(art.get("headline") or "").strip())
                     if not hl:
                         continue
-                    articles.append({
+                    src = str(art.get("source") or "Alpaca News").strip()
+                    comb_u = f"{hl} {src}".upper()
+                    if any(np_p in comb_u for np_p in NOISE_FILTER_PHRASES):
+                        continue
+                    dt_utc = _parse_news_timestamp_utc(str(art.get("created_at") or ""))
+                    if dt_utc is None:
+                        continue
+                    age_hours = (now_utc - dt_utc).total_seconds() / 3600.0
+                    if age_hours < -2.0 or age_hours > float(extra_fallback_hours):
+                        continue
+                    clean_syms = [
+                        str(x).upper() for x in (art.get("symbols") or [])
+                        if str(x).upper() not in _COLLIDING_ETF_SYMBOLS
+                    ][:5]
+                    item = {
                         "headline": hl,
-                        "summary": str(art.get("summary") or "").strip(),
-                        "source": str(art.get("source") or "Alpaca News").strip(),
-                        "symbols": list(art.get("symbols") or ["MACRO"]),
-                        "created_at": str(art.get("created_at") or ""),
-                    })
+                        "summary": html.unescape(str(art.get("summary") or "").strip()),
+                        "source": src,
+                        "url": str(art.get("url") or "").strip(),
+                        "symbols": clean_syms or _infer_news_symbols(hl, default_sym="US"),
+                        "created_at": dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "category_hint": "corporate_catalysts",
+                        "_ts": dt_utc.timestamp(),
+                    }
+                    if age_hours <= float(max_age_hours):
+                        primary_articles.append(item)
+                    else:
+                        secondary_articles.append(item)
         except Exception as e:
             print(f"[MacroNewsWatcher] Alpaca news fetch warning: {e}")
 
-    if not articles:
+    # 2. Live Google News US Markets RSS (Macro/Fed, Rates/Commodities, Corporate/Earnings)
+    rss_items = fetch_live_macro_rss_news(max_age_hours=max_age_hours, extra_fallback_hours=extra_fallback_hours)
+    for item in rss_items:
+        age_hours = (now_utc.timestamp() - float(item.get("_ts", 0.0))) / 3600.0
+        if age_hours <= float(max_age_hours):
+            primary_articles.append(item)
+        else:
+            secondary_articles.append(item)
+
+    # Deduplicate helper & prefer primary (<= max_age_hours) before backfilling 48h-96h
+    def _dedup_and_sort(items: List[dict]) -> List[dict]:
+        seen = set()
+        out = []
+        for a in sorted(items, key=lambda x: float(x.get("_ts") or 0.0), reverse=True):
+            key = re.sub(r"[^A-Z0-9]+", " ", str(a.get("headline") or "").upper()).strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            cleaned = {k: v for k, v in a.items() if k != "_ts"}
+            out.append(cleaned)
+        return out
+
+    merged = _dedup_and_sort(primary_articles)
+    if len(merged) < 10 and secondary_articles:
+        merged = _dedup_and_sort(primary_articles + secondary_articles)
+
+    # 3. Last-resort yfinance fallback only if both Alpaca & RSS returned zero articles
+    if not merged:
         try:
             raw_news = yf.Ticker("SPY").news or []
             for item in raw_news[:15]:
@@ -181,17 +484,18 @@ def fetch_latest_macro_and_finance_news(limit=25):
                 if not hl:
                     continue
                 prov = (content.get("provider") or {}).get("displayName", "Yahoo Finance") if isinstance(content.get("provider"), dict) else "Yahoo Finance"
-                articles.append({
+                merged.append({
                     "headline": hl,
                     "summary": str(content.get("summary") or "").strip(),
                     "source": str(prov),
+                    "url": ((content.get("canonicalUrl") or {}).get("url")) or item.get("link") or "",
                     "symbols": ["SPY"],
-                    "created_at": "",
+                    "created_at": str(content.get("pubDate") or ""),
                 })
         except Exception as e:
             print(f"[MacroNewsWatcher] Yahoo news fallback warning: {e}")
 
-    return articles
+    return merged[: int(limit)]
 
 
 _TIER1_MACRO_KWS = {

@@ -2544,30 +2544,189 @@ def _build_session_tpo_profile(
                 "row_count": len(in_run),
             })
 
-    # Open Type Classification
+    # Open Type Classification (Full Dalton / Steidlmayer Opening Types)
     a_rec = period_records[0] if period_records else None
     b_rec = period_records[1] if len(period_records) > 1 else None
     prev_val = _sf((prev_summary or {}).get("tpo_val"), 0.0)
     prev_vah = _sf((prev_summary or {}).get("tpo_vah"), 0.0)
+    prev_high = _sf((prev_summary or {}).get("high"), 0.0)
+    prev_low = _sf((prev_summary or {}).get("low"), 0.0)
+    prev_poc = _sf((prev_summary or {}).get("tpo_poc"), 0.0)
     in_prev_va = bool(prev_val > 0 and prev_val <= s_open <= prev_vah)
 
+    if prev_high > 0 and s_open > prev_high:
+        open_location = "ABOVE_PREV_RANGE"
+        loc_desc = f"above prior range high (${prev_high:.2f})"
+    elif prev_low > 0 and s_open < prev_low:
+        open_location = "BELOW_PREV_RANGE"
+        loc_desc = f"below prior range low (${prev_low:.2f})"
+    elif prev_vah > 0 and s_open > prev_vah:
+        open_location = "ABOVE_PREV_VA"
+        loc_desc = f"above prior VAH (${prev_vah:.2f})"
+    elif prev_val > 0 and s_open < prev_val:
+        open_location = "BELOW_PREV_VA"
+        loc_desc = f"below prior VAL (${prev_val:.2f})"
+    elif in_prev_va:
+        open_location = "INSIDE_PREV_VA"
+        loc_desc = f"inside prior Value Area (${prev_val:.2f}–${prev_vah:.2f})"
+    else:
+        open_location = "NEUTRAL"
+        loc_desc = "with no prior VA baseline"
+
     open_type = "OPEN_AUCTION_IN_VA" if in_prev_va else "OPEN_AUCTION_OUT_VA"
+    open_dir = "NEUTRAL"
+    open_conv = "LOW" if in_prev_va else "EVENT"
+    open_label = "Open-Auction In-VA" if in_prev_va else "Open-Auction Out-of-VA"
+    open_short = "OA-In" if in_prev_va else "OA-Out"
+    open_a_lo = round(a_rec[3], 2) if a_rec else round(s_open, 2)
+    open_a_hi = round(a_rec[2], 2) if a_rec else round(s_open, 2)
+    open_reason = f"Opened ${s_open:.2f} {loc_desc}; early A/B periods auctioned two-sided without decisive rejection or drive."
+    open_playbook = (
+        "Expect rotational balance inside prior VA — fade extremes toward POC until a clean range break develops."
+        if in_prev_va
+        else "Two-sided probe outside prior value — watch for acceptance (trend away) vs 80% rule re-entry back inside prior VA."
+    )
+
+    if not in_prev_va and prev_vah > 0 and prev_val > 0:
+        if s_open > prev_vah and s_close >= s_open:
+            open_dir = "BULLISH"
+        elif s_open < prev_val and s_close <= s_open:
+            open_dir = "BEARISH"
+
     if a_rec:
         _, a_op, a_hi, a_lo, a_cl, _ = a_rec
         a_sp = max(1e-6, a_hi - a_lo)
         a_clv = (a_cl - a_lo) / a_sp
-        # Open Drive: opens near extreme & drives strongly through A
-        if (a_cl > a_op and (a_op - a_lo) / a_sp <= 0.18 and a_clv >= 0.72) or (
-            a_cl < a_op and (a_hi - a_op) / a_sp <= 0.18 and a_clv <= 0.28
-        ):
-            open_type = "OPEN_DRIVE"
-        elif b_rec:
+        a_lower_tail = (a_op - a_lo) / a_sp
+        a_upper_tail = (a_hi - a_op) / a_sp
+        b_op = b_hi = b_lo = b_cl = None
+        if b_rec:
             _, b_op, b_hi, b_lo, b_cl, _ = b_rec
-            # Open-Rejection-Reverse: A pushes one way, B reverses across A open
-            if (a_cl > a_op and b_cl < a_op) or (a_cl < a_op and b_cl > a_op):
-                open_type = "OPEN_REJECTION_REVERSE"
-            elif (a_hi > s_open and b_cl > a_hi) or (a_lo < s_open and b_cl < a_lo):
-                open_type = "OPEN_TEST_DRIVE"
+
+        bull_od = (
+            a_cl > a_op
+            and a_lower_tail <= 0.18
+            and a_clv >= 0.72
+            and (b_rec is None or b_lo >= a_op - 0.15 * a_sp)
+        )
+        bear_od = (
+            a_cl < a_op
+            and a_upper_tail <= 0.18
+            and a_clv <= 0.28
+            and (b_rec is None or b_hi <= a_op + 0.15 * a_sp)
+        )
+        bear_orr = bool(
+            b_rec is not None
+            and (
+                (a_cl > a_op and b_cl < a_op)
+                or ((a_hi - a_op) > 0.35 * a_sp and b_cl < a_lo)
+            )
+        )
+        bull_orr = bool(
+            b_rec is not None
+            and (
+                (a_cl < a_op and b_cl > a_op)
+                or ((a_op - a_lo) > 0.35 * a_sp and b_cl > a_hi)
+            )
+        )
+        bull_otd = bool(
+            (
+                a_lower_tail >= 0.18
+                and a_clv >= 0.65
+                and (b_rec is None or (b_cl >= a_op and b_lo >= a_lo - 0.05 * a_sp))
+            )
+            or (b_rec is not None and a_hi > s_open and b_cl > a_hi and b_lo >= a_lo)
+        )
+        bear_otd = bool(
+            (
+                a_upper_tail >= 0.18
+                and a_clv <= 0.35
+                and (b_rec is None or (b_cl <= a_op and b_hi <= a_hi + 0.05 * a_sp))
+            )
+            or (b_rec is not None and a_lo < s_open and b_cl < a_lo and b_hi <= a_hi)
+        )
+
+        if bull_od:
+            open_type = "OPEN_DRIVE"
+            open_dir = "BULLISH"
+            open_conv = "HIGHEST"
+            open_label = "Open-Drive ↑"
+            open_short = "OD ↑"
+            open_reason = (
+                f"Opened ${s_open:.2f} {loc_desc} and drove immediately higher off the A-period low "
+                f"(${a_lo:.2f}→${a_cl:.2f}, CLV {a_clv * 100:.0f}%)."
+            )
+            open_playbook = "Highest bullish conviction — aggressive buyers in control from the bell. Look to buy shallow pullbacks above A-period midpoint/VWAP; avoid fading early."
+        elif bear_od:
+            open_type = "OPEN_DRIVE"
+            open_dir = "BEARISH"
+            open_conv = "HIGHEST"
+            open_label = "Open-Drive ↓"
+            open_short = "OD ↓"
+            open_reason = (
+                f"Opened ${s_open:.2f} {loc_desc} and drove immediately lower off the A-period high "
+                f"(${a_hi:.2f}→${a_cl:.2f}, CLV {a_clv * 100:.0f}%)."
+            )
+            open_playbook = "Highest bearish conviction — aggressive sellers dominating from the open. Respect downside momentum; sell weak retests under A-period midpoint/VWAP."
+        elif bear_orr:
+            open_type = "OPEN_REJECTION_REVERSE"
+            open_dir = "BEARISH"
+            open_conv = "MODERATE"
+            open_label = "Open-Rejection-Reverse ↓"
+            open_short = "ORR ↓"
+            open_reason = (
+                f"Opened ${s_open:.2f} {loc_desc}, pushed up to ${a_hi:.2f} in A-period, then B-period "
+                f"rejected and reversed below the open (${b_cl:.2f} < ${a_op:.2f})."
+            )
+            open_playbook = "Failed upside probe at the bell — sellers absorbed buyers. Favor shorts/trims below opening price with stop above A-period high."
+        elif bull_orr:
+            open_type = "OPEN_REJECTION_REVERSE"
+            open_dir = "BULLISH"
+            open_conv = "MODERATE"
+            open_label = "Open-Rejection-Reverse ↑"
+            open_short = "ORR ↑"
+            open_reason = (
+                f"Opened ${s_open:.2f} {loc_desc}, probed down to ${a_lo:.2f} in A-period, then B-period "
+                f"rejected lows and reversed above the open (${b_cl:.2f} > ${a_op:.2f})."
+            )
+            open_playbook = "Failed downside probe (sweep & reclaim) — buyers stepped in forcefully. Favor longs above opening price targeting POC/VAH with stop under A-period low."
+        elif bull_otd:
+            open_type = "OPEN_TEST_DRIVE"
+            open_dir = "BULLISH"
+            open_conv = "HIGH"
+            open_label = "Open-Test-Drive ↑"
+            open_short = "OTD ↑"
+            open_reason = (
+                f"Opened ${s_open:.2f} {loc_desc}, tested lower to ${a_lo:.2f} (wick {a_lower_tail * 100:.0f}%), "
+                f"found strong demand, and drove upward (CLV {a_clv * 100:.0f}%)."
+            )
+            open_playbook = "Second-highest bullish conviction — tested support held cleanly before driving higher. Buy pullbacks above the open/A-low toward IB extensions."
+        elif bear_otd:
+            open_type = "OPEN_TEST_DRIVE"
+            open_dir = "BEARISH"
+            open_conv = "HIGH"
+            open_label = "Open-Test-Drive ↓"
+            open_short = "OTD ↓"
+            open_reason = (
+                f"Opened ${s_open:.2f} {loc_desc}, tested higher to ${a_hi:.2f} (wick {a_upper_tail * 100:.0f}%), "
+                f"hit responsive supply, and drove lower (CLV {a_clv * 100:.0f}%)."
+            )
+            open_playbook = "Second-highest bearish conviction — tested resistance rejected before driving down. Sell retests below the open/A-high toward lower IB extensions."
+
+    open_type_detail = {
+        "code": open_type,
+        "label": open_label,
+        "short": open_short,
+        "direction": open_dir,
+        "conviction": open_conv,
+        "open_location": open_location,
+        "open_price": round(s_open, 2),
+        "a_low": open_a_lo,
+        "a_high": open_a_hi,
+        "prev_poc": round(prev_poc, 2) if prev_poc > 0 else None,
+        "reason": open_reason,
+        "playbook": open_playbook,
+    }
 
     # Day Type Classification
     total_range = s_high - s_low
@@ -3238,6 +3397,7 @@ def _build_session_tpo_profile(
         "ib_ext_dn_20": round(ib_low - ib_width * 1.0, 2),
         "range_ext_dir": range_ext_dir,
         "open_type": open_type,
+        "open_type_detail": open_type_detail,
         "day_type": day_type,
         "single_prints": single_prints,
         "buying_tail": bool(buying_tail),
@@ -3505,6 +3665,7 @@ def compute_tpo_market_profile(
             "ib_high": s["ib_high"],
             "day_type": s["day_type"],
             "open_type": s["open_type"],
+            "open_type_detail": s.get("open_type_detail"),
             "poor_high": s["poor_high"],
             "poor_low": s["poor_low"],
             "weak_high": s["weak_high"],
@@ -3621,6 +3782,8 @@ def compute_tpo_market_profile(
                     "date": s_meta["date"],
                     "va_vs_prev": s_meta["va_vs_prev"],
                     "day_type": s_meta["day_type"],
+                    "open_type": s_meta["open_type"],
+                    "open_type_detail": s_meta.get("open_type_detail"),
                     "tpo_val": s_meta["tpo_val"],
                     "tpo_poc": s_meta["tpo_poc"],
                     "tpo_vah": s_meta["tpo_vah"],
@@ -4541,6 +4704,7 @@ def classify_amt_setup(
             "date": tpo_data.get("date"),
             "day_type": tpo_data.get("day_type"),
             "open_type": tpo_data.get("open_type"),
+            "open_type_detail": tpo_data.get("open_type_detail"),
             "tpo_poc": tpo_data.get("tpo_poc"),
             "tpo_vah": tpo_data.get("tpo_vah"),
             "tpo_val": tpo_data.get("tpo_val"),

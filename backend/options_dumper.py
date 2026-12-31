@@ -12,6 +12,7 @@ from requests.adapters import HTTPAdapter
 from collections import deque
 from datetime import datetime, date, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Optional
 import pandas as pd
 import numpy as np
 
@@ -753,8 +754,10 @@ class _RateLimiter:
         self._lock = threading.Lock()
         self._timestamps = deque()
 
-    def acquire(self):
+    def acquire(self, deadline_ts: Optional[float] = None) -> bool:
         while True:
+            if deadline_ts is not None and time.time() >= deadline_ts:
+                return False
             wait_sec = 0.0
             with self._lock:
                 now = time.monotonic()
@@ -762,9 +765,15 @@ class _RateLimiter:
                     self._timestamps.popleft()
                 if len(self._timestamps) < self.max_per_min:
                     self._timestamps.append(now)
-                    return
+                    return True
                 wait_sec = max(0.05, 60.0 - (now - self._timestamps[0]) + 0.02)
-            time.sleep(wait_sec)
+            if deadline_ts is not None:
+                rem = deadline_ts - time.time()
+                if rem <= 0.0:
+                    return False
+                time.sleep(min(wait_sec, max(0.02, rem)))
+            else:
+                time.sleep(wait_sec)
 
 
 def _alpaca_call_with_retry(fn, limiter=None, retries: int = 3):
@@ -975,36 +984,62 @@ def _fetch_snapshot_chunk_with_fallback(
     session: requests.Session,
     headers: dict,
     data_limiter: _RateLimiter,
+    timeout: int = 18,
+    max_depth: int = 3,
+    _depth: int = 0,
+    deadline_ts: Optional[float] = None,
 ) -> dict:
     """Fetches up to 100 option snapshots in a single HTTP request, falling back cleanly on bad symbols."""
     if not syms:
         return {}
-    data_limiter.acquire()
+    if deadline_ts is not None and time.time() >= deadline_ts:
+        return {}
+    if not data_limiter.acquire(deadline_ts=deadline_ts):
+        return {}
+    if deadline_ts is not None and time.time() >= deadline_ts:
+        return {}
     try:
         resp = session.get(
             'https://data.alpaca.markets/v1beta1/options/snapshots',
             params={'symbols': ','.join(syms)},
             headers=headers,
-            timeout=25,
+            timeout=timeout,
         )
         if resp.status_code == 200:
             return (resp.json() or {}).get('snapshots', {}) or {}
         if resp.status_code == 429:
-            time.sleep(2.0)
+            sleep_s = 1.5
+            if deadline_ts is not None:
+                rem = deadline_ts - time.time()
+                if rem <= 0.25:
+                    return {}
+                sleep_s = min(1.5, max(0.2, rem))
+            time.sleep(sleep_s)
+            if deadline_ts is not None and time.time() >= deadline_ts:
+                return {}
             resp2 = _alpaca_http_get(
                 session,
                 'https://data.alpaca.markets/v1beta1/options/snapshots',
                 params={'symbols': ','.join(syms)},
                 headers=headers,
                 limiter=data_limiter,
-                timeout=25,
+                timeout=timeout,
+                retries=2,
             )
             return (resp2 or {}).get('snapshots', {}) or {}
-        if resp.status_code == 400 and len(syms) > 1:
+        if resp.status_code == 400 and len(syms) > 1 and _depth < max_depth:
+            if deadline_ts is not None and time.time() >= deadline_ts:
+                return {}
             mid = len(syms) // 2
             out = {}
-            out.update(_fetch_snapshot_chunk_with_fallback(syms[:mid], session, headers, data_limiter))
-            out.update(_fetch_snapshot_chunk_with_fallback(syms[mid:], session, headers, data_limiter))
+            out.update(_fetch_snapshot_chunk_with_fallback(
+                syms[:mid], session, headers, data_limiter,
+                timeout=timeout, max_depth=max_depth, _depth=_depth + 1, deadline_ts=deadline_ts,
+            ))
+            out.update(_fetch_snapshot_chunk_with_fallback(
+                syms[mid:], session, headers, data_limiter,
+                timeout=timeout, max_depth=max_depth, _depth=_depth + 1, deadline_ts=deadline_ts,
+            ))
             return out
     except Exception:
         pass

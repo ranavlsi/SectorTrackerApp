@@ -892,14 +892,22 @@ def run_rs_scanner():
                 
     # Filter out ETFs
     candidates = [c for c in candidates if not c.get('is_etf', False)]
-                
+
+    # Attach canonical GICS sector, industry & institutional themes
+    _attach_sector_theme(candidates, fetch_missing_liquid=True)
+
     # Sort by Pattern Score first, then RS Rating
     candidates.sort(key=lambda x: (x['pattern_score'], x['rs_rating']), reverse=True)
-    
+
+    # Build Bird's-Eye Sector / Theme / Benchmark ETF RS view (all 42 ETFs, unfiltered)
+    sector_theme_etfs = build_sector_theme_etf_rows(ibd_perf_universe=ibd_perfs)
+    _attach_etf_drivers_and_confluence(sector_theme_etfs, candidates)
+
     final_output = {
         "last_updated": datetime.datetime.now().isoformat(),
         "total_scanned": len(grouped),
-        "results": candidates
+        "results": candidates,
+        "sector_theme_etfs": sector_theme_etfs,
     }
     
     class NumpyEncoder(json.JSONEncoder):
@@ -917,8 +925,1009 @@ def run_rs_scanner():
         
     print(f"RS Line Scanner Complete! Saved {len(candidates)} candidates to {OUTPUT_PATH}.")
 
+def _build_sector_theme_lookup():
+    """Builds canonical GICS sector, industry & institutional theme lookups from local caches."""
+    import os
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    if base_dir not in sys.path:
+        sys.path.insert(0, base_dir)
+
+    mcap_path = os.path.join(base_dir, 'data', 'market_cap_cache.json')
+    holdings_path = os.path.join(base_dir, 'cache', 'sector_holdings_cache.json')
+
+    mcap_cache = {}
+    if os.path.exists(mcap_path):
+        try:
+            with open(mcap_path, 'r') as f:
+                raw_mc = json.load(f)
+            if isinstance(raw_mc, dict):
+                mcap_cache = raw_mc
+        except Exception:
+            mcap_cache = {}
+
+    try:
+        from brg.membership import YAHOO_TO_GICS, GICS_SECTORS, CUSTOM_THEMES, assign_constituent_groups
+    except Exception:
+        from backend.brg.membership import YAHOO_TO_GICS, GICS_SECTORS, CUSTOM_THEMES, assign_constituent_groups
+
+    custom_sec_alias = {
+        'Semis & AI': 'Information Technology',
+        'Big Tech & Cloud': 'Information Technology',
+        'Cyber & SaaS': 'Information Technology',
+        'Mobile App Monetization Engine': 'Information Technology',
+        'Programmatic AdTech': 'Communication Services',
+        'Mobility & Delivery Platforms': 'Consumer Discretionary',
+        'Healthcare & MedTech': 'Healthcare',
+        'Financials & Crypto': 'Financials',
+        'Consumer & Retail': 'Consumer Discretionary',
+        'Industrials & Power': 'Industrials',
+    }
+    etf_to_gics = {
+        'XLK': 'Information Technology',
+        'XLF': 'Financials',
+        'XLE': 'Energy',
+        'XLV': 'Healthcare',
+        'XLI': 'Industrials',
+        'XLY': 'Consumer Discretionary',
+        'XLP': 'Consumer Staples',
+        'XLU': 'Utilities',
+        'XLB': 'Materials',
+        'XLRE': 'Real Estate',
+        'XLC': 'Communication Services',
+    }
+
+    def _norm_gics(val):
+        s = str(val or '').strip()
+        if not s or s in ('Other', 'Unknown', 'N/A', 'None', 'Index / ETF'):
+            return ''
+        if s in YAHOO_TO_GICS:
+            return YAHOO_TO_GICS[s]
+        if s in custom_sec_alias:
+            return custom_sec_alias[s]
+        if s in etf_to_gics:
+            return etf_to_gics[s]
+        if s in GICS_SECTORS:
+            return s
+        return ''
+
+    groups = assign_constituent_groups(mcap_cache, exclude_adr=False)
+    ticker_meta = groups.get('ticker_meta', {})
+
+    sector_lookup = {}
+    industry_lookup = {}
+    themes_lookup = {}
+
+    for sym, meta in ticker_meta.items():
+        su = str(sym or '').upper().strip()
+        sec = _norm_gics(meta.get('sector'))
+        if sec:
+            sector_lookup[su] = sec
+        ind = str(meta.get('industry') or '').strip()
+        if ind and ind not in ('Unknown', 'N/A', 'None'):
+            industry_lookup[su] = ind
+        t_list = [str(t) for t in (meta.get('themes') or []) if t]
+        if t_list:
+            themes_lookup[su] = sorted(set(t_list))
+
+    # Overlay raw market_cap_cache entries (including ADRs or symbols skipped by strict ticker regex)
+    for sym, raw in mcap_cache.items():
+        if not isinstance(raw, dict):
+            continue
+        su = str(sym or '').upper().strip()
+        sec = _norm_gics(raw.get('sector'))
+        ind = str(raw.get('industry') or '').strip()
+        if sec and su not in sector_lookup:
+            sector_lookup[su] = sec
+        if ind and ind not in ('Unknown', 'N/A', 'None') and su not in industry_lookup:
+            industry_lookup[su] = ind
+
+    # Overlay sector_holdings_cache.json
+    if os.path.exists(holdings_path):
+        try:
+            with open(holdings_path, 'r') as f:
+                sh = json.load(f)
+            if isinstance(sh, dict):
+                for etf_k, syms in sh.items():
+                    gics = etf_to_gics.get(str(etf_k).upper().strip(), '')
+                    if not gics or not isinstance(syms, list):
+                        continue
+                    for s_item in syms:
+                        su = str(s_item or '').upper().strip()
+                        if su and su not in sector_lookup:
+                            sector_lookup[su] = gics
+        except Exception:
+            pass
+
+    # Overlay options_upgrade_engine maps normalized via YAHOO_TO_GICS
+    opt_theme_fallback = {}
+    try:
+        from options_upgrade_engine import load_sector_map, load_theme_map
+        for sym, sec_raw in (load_sector_map() or {}).items():
+            su = str(sym or '').upper().strip()
+            gics = _norm_gics(sec_raw)
+            if gics and su not in sector_lookup:
+                sector_lookup[su] = gics
+        for sym, th_raw in (load_theme_map() or {}).items():
+            su = str(sym or '').upper().strip()
+            th_s = str(th_raw or '').strip()
+            if su and th_s and th_s not in ('Other', 'Unknown', 'Rates, Bonds & Macro ETFs'):
+                opt_theme_fallback[su] = th_s
+    except Exception:
+        pass
+
+    return {
+        'mcap_path': mcap_path,
+        'mcap_cache': mcap_cache,
+        'CUSTOM_THEMES': CUSTOM_THEMES,
+        'norm_gics': _norm_gics,
+        'sector_lookup': sector_lookup,
+        'industry_lookup': industry_lookup,
+        'themes_lookup': themes_lookup,
+        'opt_theme_fallback': opt_theme_fallback,
+    }
+
+
+def _match_themes_for_ticker(sym, industry, custom_themes, opt_theme_fallback=None):
+    su = str(sym or '').upper().strip()
+    ind_low = str(industry or '').lower()
+    matched = []
+    for t_name, spec in custom_themes.items():
+        if su in spec.get('tickers', ()) or (ind_low and any(kw in ind_low for kw in spec.get('keywords', ()))):
+            matched.append(t_name)
+    if matched:
+        return sorted(set(matched))
+    if opt_theme_fallback and su in opt_theme_fallback:
+        return [opt_theme_fallback[su]]
+    return []
+
+
+def _attach_sector_theme(candidates, fetch_missing_liquid=False):
+    """Attaches canonical sector, industry, themes (list) and primary theme onto RS scanner rows."""
+    import os
+    ctx = _build_sector_theme_lookup()
+    custom_themes = ctx['CUSTOM_THEMES']
+    norm_gics = ctx['norm_gics']
+    sector_lookup = ctx['sector_lookup']
+    industry_lookup = ctx['industry_lookup']
+    themes_lookup = ctx['themes_lookup']
+    opt_theme_fallback = ctx['opt_theme_fallback']
+    mcap_cache = ctx['mcap_cache']
+    mcap_path = ctx['mcap_path']
+
+    for row in candidates:
+        sym = str(row.get('ticker') or '').upper().strip()
+        sec = sector_lookup.get(sym) or 'Other'
+        ind = industry_lookup.get(sym) or ''
+        t_list = list(themes_lookup.get(sym) or [])
+        if not t_list:
+            t_list = _match_themes_for_ticker(sym, ind, custom_themes, opt_theme_fallback)
+        row['sector'] = sec
+        row['industry'] = ind
+        row['themes'] = t_list
+        row['theme'] = t_list[0] if t_list else ''
+
+    if fetch_missing_liquid:
+        missing = [
+            row['ticker'] for row in candidates
+            if (row.get('sector') in ('', 'Other'))
+            and float(row.get('avg_daily_vol_50d') or 0) >= 400000
+            and float(row.get('rs_rating') or 0) >= 75
+        ]
+        # Deduplicate while preserving rank order and cap to 350 per run
+        missing = list(dict.fromkeys(missing))[:350]
+        if missing:
+            print(f"[RS Sector/Theme] Backfilling asset_profile for {len(missing)} unmapped liquid tickers...")
+            fetched_map = {}
+            chunk_size = 80
+            for idx in range(0, len(missing), chunk_size):
+                chunk = missing[idx:idx + chunk_size]
+                try:
+                    yq = YQTicker(chunk, asynchronous=False)
+                    prof = yq.asset_profile
+                    if isinstance(prof, dict):
+                        for tk, pdata in prof.items():
+                            if isinstance(pdata, dict):
+                                raw_sec = str(pdata.get('sector') or '').strip()
+                                raw_ind = str(pdata.get('industry') or '').strip()
+                                gics = norm_gics(raw_sec)
+                                if gics or raw_ind:
+                                    fetched_map[str(tk).upper().strip()] = (gics, raw_sec, raw_ind)
+                except Exception as e:
+                    print(f"[RS Sector/Theme] Chunk {idx // chunk_size + 1} skipped due to error: {e}")
+                time.sleep(0.35)
+
+            if fetched_map:
+                updated_cache = False
+                for row in candidates:
+                    sym = str(row.get('ticker') or '').upper().strip()
+                    if sym in fetched_map:
+                        gics, raw_sec, raw_ind = fetched_map[sym]
+                        if gics:
+                            row['sector'] = gics
+                        if raw_ind:
+                            row['industry'] = raw_ind
+                        t_list = _match_themes_for_ticker(sym, row.get('industry', ''), custom_themes, opt_theme_fallback)
+                        row['themes'] = t_list
+                        row['theme'] = t_list[0] if t_list else ''
+                        entry = mcap_cache.get(sym) if isinstance(mcap_cache.get(sym), dict) else {}
+                        entry = dict(entry)
+                        if raw_sec:
+                            entry['sector'] = raw_sec
+                        if raw_ind:
+                            entry['industry'] = raw_ind
+                        entry['ts'] = time.time()
+                        mcap_cache[sym] = entry
+                        updated_cache = True
+                if updated_cache and mcap_path:
+                    try:
+                        os.makedirs(os.path.dirname(mcap_path), exist_ok=True)
+                        tmp_p = f"{mcap_path}.tmp"
+                        with open(tmp_p, 'w') as f:
+                            json.dump(mcap_cache, f)
+                        os.replace(tmp_p, mcap_path)
+                        print(f"[RS Sector/Theme] Persisted {len(fetched_map)} newly mapped tickers into market_cap_cache.json")
+                    except Exception as e:
+                        print(f"[RS Sector/Theme] Failed saving market_cap_cache.json: {e}")
+
+    sec_ok = sum(1 for r in candidates if r.get('sector') not in ('', 'Other'))
+    liq_tot = sum(1 for r in candidates if float(r.get('avg_daily_vol_50d') or 0) >= 400000 and float(r.get('rs_rating') or 0) >= 80)
+    liq_ok = sum(1 for r in candidates if float(r.get('avg_daily_vol_50d') or 0) >= 400000 and float(r.get('rs_rating') or 0) >= 80 and r.get('sector') not in ('', 'Other'))
+    print(f"[RS Sector/Theme] Coverage: {sec_ok}/{len(candidates)} total | {liq_ok}/{liq_tot} liquid (400K+, RS>=80)")
+
+
+SECTOR_THEME_ETF_UNIVERSE = [
+    # 11 GICS Sector ETFs
+    ("XLK", "SECTOR", "Information Technology", "Information Technology", ""),
+    ("XLF", "SECTOR", "Financials", "Financials", ""),
+    ("XLE", "SECTOR", "Energy", "Energy", ""),
+    ("XLV", "SECTOR", "Healthcare", "Healthcare", ""),
+    ("XLI", "SECTOR", "Industrials", "Industrials", ""),
+    ("XLY", "SECTOR", "Consumer Discretionary", "Consumer Discretionary", ""),
+    ("XLP", "SECTOR", "Consumer Staples", "Consumer Staples", ""),
+    ("XLU", "SECTOR", "Utilities", "Utilities", ""),
+    ("XLB", "SECTOR", "Materials", "Materials", ""),
+    ("XLRE", "SECTOR", "Real Estate", "Real Estate", ""),
+    ("XLC", "SECTOR", "Communication Services", "Communication Services", ""),
+    # 26 Institutional Theme ETFs
+    ("SMH", "THEME", "Semiconductors", "Information Technology", "SMH · Semiconductors"),
+    ("SOXX", "THEME", "Semis Broad", "Information Technology", "SMH · Semiconductors"),
+    ("IGV", "THEME", "Software", "Information Technology", "IGV · Software"),
+    ("HACK", "THEME", "Cybersecurity", "Information Technology", "HACK · Cybersecurity"),
+    ("BOTZ", "THEME", "Robotics & AI", "Information Technology", "BOTZ · Robotics & AI"),
+    ("QTUM", "THEME", "Quantum", "Information Technology", "QTUM · Quantum"),
+    ("ARKK", "THEME", "Innovation", "Information Technology", "ARKK · Innovation"),
+    ("IBB", "THEME", "Biotechnology", "Healthcare", "IBB · Biotechnology"),
+    ("XBI", "THEME", "Equal-Wt Biotech", "Healthcare", "IBB · Biotechnology"),
+    ("KRE", "THEME", "Regional Banks", "Financials", "KRE · Regional Banks"),
+    ("WGMI", "THEME", "Crypto Miners", "Financials", "WGMI · Crypto Miners"),
+    ("ITB", "THEME", "Homebuilders", "Consumer Discretionary", "ITB · Homebuilders"),
+    ("XHB", "THEME", "Homebuilders EW", "Consumer Discretionary", "ITB · Homebuilders"),
+    ("XRT", "THEME", "Retail", "Consumer Discretionary", "XRT · Retail"),
+    ("IYT", "THEME", "Transportation", "Industrials", "IYT · Transportation"),
+    ("JETS", "THEME", "Airlines", "Industrials", "JETS · Airlines"),
+    ("ITA", "THEME", "Defense & Aero", "Industrials", "ITA · Defense & Aero"),
+    ("PAVE", "THEME", "US Infrastructure", "Industrials", "Industrials & Infrastructure"),
+    ("XOP", "THEME", "Oil & Gas E&P", "Energy", "Oil, Gas & Energy"),
+    ("ICLN", "THEME", "Clean Energy", "Utilities", "ICLN · Clean Energy"),
+    ("TAN", "THEME", "Solar", "Utilities", "TAN · Solar"),
+    ("URNM", "THEME", "Uranium", "Energy", "URNM · Uranium"),
+    ("NLR", "THEME", "Nuclear & Power", "Utilities", "NLR · Nuclear & Power"),
+    ("GDX", "THEME", "Gold Miners", "Materials", "GDX · Gold Miners"),
+    ("XME", "THEME", "Metals & Mining", "Materials", "XME · Metals & Mining"),
+    ("COPX", "THEME", "Copper Miners", "Materials", "XME · Metals & Mining"),
+    # 5 Benchmark / Macro ETFs
+    ("SPY", "INDEX", "S&P 500", "Broad Market", ""),
+    ("QQQ", "INDEX", "Nasdaq-100", "Broad Market", ""),
+    ("IWM", "INDEX", "Russell 2000", "Broad Market", ""),
+    ("DIA", "INDEX", "Dow 30", "Broad Market", ""),
+    ("RSP", "INDEX", "S&P 500 Equal Weight", "Broad Market", ""),
+]
+
+
+def build_sector_theme_etf_rows(ibd_perf_universe=None):
+    """Computes complete RS Line Scanner metrics for all 42 Sector, Theme & Benchmark ETFs (no drop filters)."""
+    import os
+    if not os.path.exists(LAKEHOUSE_PATH):
+        print(f"[RS ETF View] Lakehouse missing at {LAKEHOUSE_PATH}")
+        return []
+
+    syms = [row[0] for row in SECTOR_THEME_ETF_UNIVERSE]
+    placeholders = ",".join(["?"] * len(syms))
+    con = duckdb.connect()
+    try:
+        df_etf = con.execute(
+            f"""
+            SELECT Ticker AS ticker, Date AS date, Open AS open, High AS high, Low AS low, Close AS close, Volume AS volume
+            FROM '{LAKEHOUSE_PATH}'
+            WHERE Ticker IN ({placeholders})
+              AND Date >= (SELECT MAX(Date) - INTERVAL 420 DAY FROM '{LAKEHOUSE_PATH}')
+            ORDER BY Ticker, Date ASC
+            """,
+            syms,
+        ).df()
+    finally:
+        con.close()
+
+    if df_etf is None or df_etf.empty:
+        return []
+
+    df_etf['date'] = pd.to_datetime(df_etf['date'])
+    grp_map = {tk: g.sort_values('date').reset_index(drop=True) for tk, g in df_etf.groupby('ticker')}
+
+    if 'SPY' not in grp_map or 'QQQ' not in grp_map:
+        print("[RS ETF View] Missing SPY or QQQ benchmark in lakehouse.")
+        return []
+
+    def _to_weekly(ddf):
+        w = ddf.set_index('date').resample('W-FRI').agg({
+            'open': 'first',
+            'high': 'max',
+            'low': 'min',
+            'close': 'last',
+            'volume': 'sum',
+        }).dropna(subset=['close'])
+        return w
+
+    spy_weekly = _to_weekly(grp_map['SPY'])
+    qqq_weekly = _to_weekly(grp_map['QQQ'])
+
+    raw_rows = []
+    for sym, etf_group, etf_label, sec_name, theme_name in SECTOR_THEME_ETF_UNIVERSE:
+        ddf = grp_map.get(sym)
+        if ddf is None or len(ddf) < 40:
+            continue
+        wdf = _to_weekly(ddf)
+        if len(wdf) < 20:
+            continue
+        weekly_52 = wdf.iloc[-52:].copy()
+        spy_aligned = spy_weekly.reindex(weekly_52.index).ffill().bfill()
+        qqq_aligned = qqq_weekly.reindex(weekly_52.index).ffill().bfill()
+        if spy_aligned['close'].isna().any() or float(spy_aligned['close'].iloc[0]) <= 0:
+            continue
+
+        rs_ratio = weekly_52['close'] / spy_aligned['close']
+        rs_ratio_normalized = rs_ratio / max(1e-9, float(rs_ratio.iloc[0]))
+
+        current_rs = float(rs_ratio_normalized.iloc[-1])
+        high_52_rs = float(rs_ratio_normalized.max())
+        rs_vs_high = (current_rs / max(1e-9, high_52_rs)) * 100.0
+
+        current_price = float(weekly_52['close'].iloc[-1])
+        high_52_price = float(weekly_52['high'].max())
+        low_52_price = float(weekly_52['low'].min())
+        price_vs_high = (current_price / max(1e-9, high_52_price)) * 100.0
+        pct_off_52w_high = round(((current_price / max(1e-9, high_52_price)) - 1.0) * 100.0, 2)
+
+        closes_len = len(weekly_52['close'])
+        c = weekly_52['close']
+        q1 = (float(c.iloc[-1]) / float(c.iloc[-13]) - 1.0) if closes_len >= 13 else (float(c.iloc[-1]) / float(c.iloc[0]) - 1.0)
+        q2 = (float(c.iloc[-13]) / float(c.iloc[-26]) - 1.0) if closes_len >= 26 else 0.0
+        q3 = (float(c.iloc[-26]) / float(c.iloc[-39]) - 1.0) if closes_len >= 39 else 0.0
+        q4 = (float(c.iloc[-39]) / float(c.iloc[0]) - 1.0) if closes_len >= 52 else 0.0
+        ibd_perf = float(0.40 * q1 + 0.20 * q2 + 0.20 * q3 + 0.20 * q4)
+
+        sma_4w = weekly_52['close'].rolling(4, min_periods=2).mean().iloc[-1]
+        sma_10 = weekly_52['close'].rolling(10, min_periods=4).mean().iloc[-1]
+        sma_30w = weekly_52['close'].rolling(30, min_periods=10).mean().iloc[-1]
+        sma_40 = weekly_52['close'].rolling(40, min_periods=12).mean().iloc[-1]
+        sma_10_prev = weekly_52['close'].rolling(10, min_periods=4).mean().iloc[-5] if closes_len >= 15 else sma_10
+        sma_40_prev = weekly_52['close'].rolling(40, min_periods=12).mean().iloc[-5] if closes_len >= 45 else sma_40
+
+        recent_20 = weekly_52.iloc[-20:]
+        adr_pct = calculate_adr(recent_20['high'], recent_20['low'])
+        pers = classify_personality(adr_pct, adr_pct)
+
+        rs_peak_12m = float(rs_ratio_normalized.max())
+        rs_peak_6m = float(rs_ratio_normalized.iloc[-26:].max()) if len(rs_ratio_normalized) >= 26 else rs_peak_12m
+        rs_peak_3m = float(rs_ratio_normalized.iloc[-13:].max()) if len(rs_ratio_normalized) >= 13 else rs_peak_12m
+        rs_peak_1m = float(rs_ratio_normalized.iloc[-4:].max()) if len(rs_ratio_normalized) >= 4 else rs_peak_12m
+        if (current_rs / max(1e-9, rs_peak_12m)) * 100.0 >= 98.5:
+            rs_badge = "12M RS High"
+        elif (current_rs / max(1e-9, rs_peak_6m)) * 100.0 >= 98.5:
+            rs_badge = "6M RS High"
+        elif (current_rs / max(1e-9, rs_peak_3m)) * 100.0 >= 98.5:
+            rs_badge = "3M RS High"
+        elif (current_rs / max(1e-9, rs_peak_1m)) * 100.0 >= 98.5:
+            rs_badge = "1M RS High"
+        else:
+            rs_badge = "None"
+
+        # Blue Dot check over trailing 3 daily sessions vs 52w RS high prior to break
+        is_blue_dot_today = False
+        is_blue_dot = False
+        blue_dot_days_ago = None
+        blue_dot_lead_pct = 0.0
+        try:
+            s_daily = ddf.set_index('date')
+            b_daily = grp_map['SPY'].set_index('date').reindex(s_daily.index).ffill()
+            rs_d = (s_daily['close'] / b_daily['close']).dropna()
+            if len(rs_d) >= 60:
+                rs_hi_252 = rs_d.rolling(252, min_periods=40).max().shift(1)
+                px_hi_252 = s_daily['high'].rolling(252, min_periods=40).max().shift(1)
+                for back in range(0, 3):
+                    idx = len(rs_d) - 1 - back
+                    if idx < 1:
+                        continue
+                    r_val = float(rs_d.iloc[idx])
+                    r_prev_hi = float(rs_hi_252.iloc[idx]) if pd.notna(rs_hi_252.iloc[idx]) else 0.0
+                    p_val = float(s_daily['close'].reindex(rs_d.index).iloc[idx])
+                    p_prev_hi = float(px_hi_252.reindex(rs_d.index).iloc[idx]) if pd.notna(px_hi_252.iloc[idx]) else 0.0
+                    if r_prev_hi > 0 and p_prev_hi > 0 and r_val >= r_prev_hi and p_val < p_prev_hi * 0.995:
+                        is_blue_dot = True
+                        blue_dot_days_ago = back
+                        blue_dot_lead_pct = round(((p_prev_hi / max(1e-9, p_val)) - 1.0) * 100.0, 2)
+                        if back == 0:
+                            is_blue_dot_today = True
+                        break
+        except Exception:
+            pass
+
+        ch_analysis = detect_rs_cup_and_handle(weekly_52, daily_sub=ddf)
+
+        mansfield_series = compute_mansfield_rs(weekly_52['close'], spy_aligned['close'])
+        curr_mansfield = float(mansfield_series.iloc[-1]) if not pd.isna(mansfield_series.iloc[-1]) else 0.0
+        mansfield_5w_ago = float(mansfield_series.iloc[-6]) if (len(mansfield_series) >= 6 and not pd.isna(mansfield_series.iloc[-6])) else curr_mansfield
+        mansfield_slope = round(curr_mansfield - mansfield_5w_ago, 2)
+
+        rs_trend_metrics = compute_rs_line_trend(rs_ratio_normalized)
+
+        rs_qqq_ratio = weekly_52['close'] / qqq_aligned['close']
+        rs_qqq_normalized = rs_qqq_ratio / max(1e-9, float(rs_qqq_ratio.iloc[0]))
+        rs_qqq_vs_high = round((float(rs_qqq_normalized.iloc[-1]) / max(1e-9, float(rs_qqq_normalized.max()))) * 100.0, 1)
+
+        vol_20w_avg = float(weekly_52['volume'].iloc[-20:].mean())
+        curr_vol = float(weekly_52['volume'].iloc[-1])
+        vol_ratio = round(curr_vol / vol_20w_avg, 2) if vol_20w_avg > 0 else 1.0
+
+        d_vols = ddf['volume'].astype(float)
+        avg_daily_vol_50d = int(round(float(d_vols.iloc[-50:].mean()))) if len(d_vols) >= 10 else int(round(vol_20w_avg / 5.0))
+        avg_daily_vol_20d = int(round(float(d_vols.iloc[-20:].mean()))) if len(d_vols) >= 5 else avg_daily_vol_50d
+        daily_volume = int(round(float(d_vols.iloc[-1])))
+        daily_rvol = round(float(daily_volume) / max(1.0, float(avg_daily_vol_50d)), 2)
+        dollar_vol_m = round((avg_daily_vol_50d * current_price) / 1e6, 2)
+
+        trigger_px = ch_analysis.get('details', {}).get('breakout_trigger') if ch_analysis.get('status') == 'c_and_h' else None
+        buy_point = round(float(trigger_px if (trigger_px and trigger_px > 0) else high_52_price), 2)
+        buy_zone_high = round(buy_point * 1.05, 2)
+        stop_loss = round(buy_point * 0.925, 2)
+        dist_to_pivot_pct = round(((current_price / max(1e-9, buy_point)) - 1.0) * 100.0, 2)
+
+        above_21d = bool(not pd.isna(sma_4w) and current_price >= float(sma_4w))
+        above_10w = bool(not pd.isna(sma_10) and current_price >= float(sma_10))
+        above_30w = bool(not pd.isna(sma_30w) and current_price >= float(sma_30w))
+        above_40w = bool(not pd.isna(sma_40) and current_price >= float(sma_40))
+        ma_stack_bullish = bool(
+            (pd.isna(sma_4w) or pd.isna(sma_10) or float(sma_4w) >= float(sma_10))
+            and (pd.isna(sma_10) or pd.isna(sma_40) or float(sma_10) >= float(sma_40))
+        )
+        s50_rising = bool(pd.isna(sma_10_prev) or float(sma_10) >= float(sma_10_prev))
+        s200_rising = bool(pd.isna(sma_40_prev) or float(sma_40) >= float(sma_40_prev))
+        dist_50sma_pct = round(((current_price / max(1e-9, float(sma_10))) - 1.0) * 100.0, 1) if (not pd.isna(sma_10) and float(sma_10) > 0) else 0.0
+
+        if above_10w and above_40w and (pd.isna(sma_40) or float(sma_10) >= float(sma_40)):
+            stage_tag = "Stage 2 Markup" if dist_to_pivot_pct < -5.0 else "Stage 2A Pivot"
+        elif above_40w:
+            stage_tag = "Stage 2 Pullback"
+        else:
+            stage_tag = "Stage 1 Basing"
+
+        raw_rows.append({
+            "ticker": sym,
+            "etf_group": etf_group,
+            "etf_label": etf_label,
+            "is_etf": True,
+            "sector": sec_name,
+            "industry": etf_label,
+            "theme": theme_name,
+            "themes": [theme_name] if theme_name else [],
+            "ibd_perf": ibd_perf,
+            "rs_raw_return": round((current_rs - 1.0) * 100.0, 2),
+            "rs_vs_high": round(rs_vs_high, 1),
+            "rs_qqq_vs_high": rs_qqq_vs_high,
+            "rs_badge": rs_badge,
+            "is_blue_dot": is_blue_dot,
+            "is_blue_dot_today": is_blue_dot_today,
+            "blue_dot_days_ago": blue_dot_days_ago,
+            "blue_dot_badge": "🔵 RS BLUE DOT PIVOT" if is_blue_dot else "NORMAL",
+            "blue_dot_lead_pct": blue_dot_lead_pct,
+            "mansfield_rs": round(curr_mansfield, 2),
+            "mansfield_slope": mansfield_slope,
+            "pattern_status": ch_analysis['status'],
+            "pattern_score": ch_analysis['score'],
+            "pattern_details": ch_analysis['details'],
+            "buy_point": buy_point,
+            "buy_zone_high": buy_zone_high,
+            "stop_loss": stop_loss,
+            "dist_to_pivot_pct": dist_to_pivot_pct,
+            "high_52w": round(high_52_price, 2),
+            "low_52w": round(low_52_price, 2),
+            "price_vs_high": round(price_vs_high, 1),
+            "pct_off_52w_high": pct_off_52w_high,
+            "stage_tag": stage_tag,
+            "above_10w": above_10w,
+            "above_40w": above_40w,
+            "above_21d": above_21d,
+            "above_50d": above_10w,
+            "above_150d": above_30w,
+            "above_200d": above_40w,
+            "ma_stack_bullish": ma_stack_bullish,
+            "s50_rising": s50_rising,
+            "s200_rising": s200_rising,
+            "dist_50sma_pct": dist_50sma_pct,
+            "adr_pct": round(float(adr_pct), 2),
+            "personality_tier": pers['tier'],
+            "personality_label": pers['tier_label'],
+            "personality_color": pers['tier_color'],
+            "personality_sizing": pers['sizing_recommendation'],
+            "sparkline": rs_ratio_normalized.round(3).tolist(),
+            "price": round(current_price, 2),
+            "volume_20w_avg": vol_20w_avg,
+            "current_volume": curr_vol,
+            "vol_ratio": vol_ratio,
+            "daily_volume": daily_volume,
+            "avg_daily_vol_50d": avg_daily_vol_50d,
+            "avg_daily_vol_20d": avg_daily_vol_20d,
+            "daily_rvol": daily_rvol,
+            "dollar_vol_m": dollar_vol_m,
+            "market_cap": 0,
+            "earnings_days": 999,
+            "zacks_rank": 3,
+            **rs_trend_metrics,
+        })
+
+    from scipy import stats
+    ref_perfs = list(ibd_perf_universe) if (ibd_perf_universe and len(ibd_perf_universe) >= 50) else [r['ibd_perf'] for r in raw_rows]
+    for r in raw_rows:
+        pct_score = stats.percentileofscore(ref_perfs, r['ibd_perf'])
+        r['rs_rating'] = max(1, min(99, int(round(pct_score))))
+
+        alpha = (
+            (r['rs_rating'] * 0.38)
+            + (min(100.0, r['rs_vs_high']) * 0.25)
+            + (14.0 if r['is_blue_dot'] else (8.0 if r['rs_badge'] == '12M RS High' else 4.0 if r['rs_badge'] == '6M RS High' else 0.0))
+            + (min(12.0, max(0.0, (r['mansfield_rs'] + 10.0) * 0.35 + (r['mansfield_slope'] * 1.2))))
+            + (r['pattern_score'] * 0.11)
+        )
+        r['rs_alpha_score'] = int(min(99, max(1, round(alpha))))
+
+        t_score = 0.0
+        if r.get('above_21d'): t_score += 7.0
+        if r.get('above_50d'): t_score += 8.0
+        if r.get('above_150d'): t_score += 6.0
+        if r.get('above_200d'): t_score += 6.0
+        if r.get('ma_stack_bullish'): t_score += 8.0
+        if r.get('s50_rising'): t_score += 10.0
+        if r.get('s200_rising'): t_score += 8.0
+        if r.get('above_50d') and r.get('above_150d') and r.get('above_200d'): t_score += 7.0
+        if r.get('low_52w', 0) > 0 and (r['price'] / r['low_52w']) >= 1.25: t_score += 8.0
+        pvh = float(r.get('price_vs_high', 85.0))
+        if pvh >= 90.0: t_score += 12.0
+        elif pvh >= 80.0: t_score += 8.0
+        elif pvh >= 70.0: t_score += 4.0
+        if r.get('mansfield_rs', 0) > 0: t_score += 8.0
+        if r.get('mansfield_slope', 0) > 0: t_score += 6.0
+        if r['rs_rating'] >= 85: t_score += 6.0
+        elif r['rs_rating'] >= 70: t_score += 3.0
+
+        t_int = int(min(99, max(5, round(t_score))))
+        if t_int >= 85:
+            t_label, t_bars, t_color = "POWER UPTREND", 5, "#00E676"
+        elif t_int >= 70:
+            t_label, t_bars, t_color = "STRONG UPTREND", 4, "#10b981"
+        elif t_int >= 55:
+            t_label, t_bars, t_color = "DEVELOPING", 3, "#38bdf8"
+        elif t_int >= 40:
+            t_label, t_bars, t_color = "CONSOLIDATING", 2, "#f59e0b"
+        else:
+            t_label, t_bars, t_color = "WEAK / LAGGING", 1, "#ef4444"
+
+        r['trend_strength_score'] = t_int
+        r['trend_meter_label'] = t_label
+        r['trend_meter_bars'] = t_bars
+        r['trend_meter_color'] = t_color
+
+    _attach_rrg_sma_breadth_to_etfs(raw_rows)
+    raw_rows.sort(key=lambda x: (x['rs_alpha_score'], x['rs_rating']), reverse=True)
+    grp_cnt = {}
+    for r in raw_rows:
+        grp_cnt[r['etf_group']] = grp_cnt.get(r['etf_group'], 0) + 1
+    print(f"[RS ETF View] Built {len(raw_rows)} Sector/Theme/Benchmark ETFs: {grp_cnt}")
+    return raw_rows
+
+
+def _attach_rrg_sma_breadth_to_etfs(etf_rows):
+    """Additively attaches RRG_SMA constituent SMA breadth RS metrics onto Sector/Theme/Index ETF rows."""
+    import os
+    from scipy import stats
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    project_dir = os.path.dirname(base_dir)
+    rrg_path = os.path.join(project_dir, 'public', 'rrg_sma_data.json')
+    if not os.path.exists(rrg_path):
+        print(f"[RS ETF Breadth] Missing {rrg_path}; skipping breadth attachment.")
+        return etf_rows
+
+    try:
+        with open(rrg_path, 'r') as f:
+            rrg = json.load(f)
+    except Exception as e:
+        print(f"[RS ETF Breadth] Failed reading {rrg_path}: {e}")
+        return etf_rows
+
+    variants = rrg.get('variants') or {}
+    sec_var = variants.get('daily__sectors__relative__ew') or {}
+    th_var = variants.get('daily__themes__relative__ew') or {}
+    bench_sum = sec_var.get('benchmark_summary') or th_var.get('benchmark_summary') or {}
+
+    by_etf = {}
+    for var in (sec_var, th_var):
+        groups = var.get('groups') or {}
+        if isinstance(groups, dict):
+            for _, g in groups.items():
+                etf_sym = str(g.get('etf') or '').upper().strip()
+                if etf_sym and etf_sym not in by_etf:
+                    by_etf[etf_sym] = g
+
+    proxy_map = {
+        'SOXX': 'SMH',
+        'XBI': 'IBB',
+        'XHB': 'ITB',
+        'XOP': 'XLE',
+        'PAVE': 'XLI',
+        'COPX': 'XME',
+    }
+
+    # Build average weekly market breadth series across 11 sectors for benchmark ETFs
+    sector_series_list = []
+    for g in (sec_var.get('groups') or {}).values():
+        dd = g.get('drilldown') or {}
+        p20 = dd.get('pct_20') or []
+        p50 = dd.get('pct_50') or []
+        p200 = dd.get('pct_200') or []
+        m = min(len(p20), len(p50), len(p200))
+        if m >= 30:
+            sector_series_list.append([
+                round(0.25 * float(p20[i]) + 0.45 * float(p50[i]) + 0.30 * float(p200[i]), 2)
+                for i in range(m)
+            ])
+    mkt_daily_comp = []
+    if sector_series_list:
+        min_len = min(len(s) for s in sector_series_list)
+        mkt_daily_comp = [
+            round(float(np.mean([s[i - min_len] for s in sector_series_list])), 2)
+            for i in range(min_len)
+        ]
+
+    def _to_weekly_spark(daily_comp):
+        if not daily_comp:
+            return []
+        sampled = daily_comp[::5]
+        if sampled[-1] != daily_comp[-1]:
+            sampled.append(daily_comp[-1])
+        # Shift by +10.0 floor so 0% breadth washouts never trigger divide-by-zero in compute_rs_line_trend
+        return [round(float(v) + 10.0, 2) for v in sampled[-52:]]
+
+    rank_raw = []
+    for r in etf_rows:
+        sym = str(r.get('ticker') or '').upper().strip()
+        etf_group = str(r.get('etf_group') or '')
+        proxy_of = None
+
+        if etf_group == 'INDEX':
+            p20 = float(bench_sum.get('pct_20', 42.0))
+            p50 = float(bench_sum.get('pct_50', 42.0))
+            p200 = float(bench_sum.get('pct_200', 45.0))
+            n_stk = int(bench_sum.get('n_eligible', 0))
+            bx, by = 100.0, 100.0
+            quad = 'Benchmark'
+            div_lbl = ''
+            crossing_eta = None
+            crossing_target = ''
+            rrg_velocity = 0.0
+            b_spread = round(p20 - p200, 1)
+            daily_comp = mkt_daily_comp
+        else:
+            src_sym = sym
+            if sym not in by_etf and sym in proxy_map and proxy_map[sym] in by_etf:
+                src_sym = proxy_map[sym]
+                proxy_of = src_sym
+            g = by_etf.get(src_sym)
+            if g:
+                p20 = float(g.get('pct_20', 0.0))
+                p50 = float(g.get('pct_50', 0.0))
+                p200 = float(g.get('pct_200', 0.0))
+                n_stk = int(g.get('n_eligible', 0))
+                bx = float(g.get('x', 100.0))
+                by = float(g.get('y', 100.0))
+                quad = str(g.get('quadrant') or 'Neutral')
+                div_lbl = str(g.get('div_label') or '')
+                crossing_eta = g.get('crossing_eta_days')
+                crossing_target = str(g.get('crossing_target') or '')
+                rrg_velocity = float(g.get('velocity') or 0.0)
+                b_spread = round(p20 - p200, 1)
+                dd = g.get('drilldown') or {}
+                dp20 = dd.get('pct_20') or []
+                dp50 = dd.get('pct_50') or []
+                dp200 = dd.get('pct_200') or []
+                m = min(len(dp20), len(dp50), len(dp200))
+                daily_comp = [
+                    round(0.25 * float(dp20[i]) + 0.45 * float(dp50[i]) + 0.30 * float(dp200[i]), 2)
+                    for i in range(m)
+                ]
+                bd20_5d = round(float(dp20[-1]) - float(dp20[-6]), 1) if len(dp20) >= 6 else 0.0
+                bd50_5d = round(float(dp50[-1]) - float(dp50[-6]), 1) if len(dp50) >= 6 else 0.0
+            else:
+                p20 = p50 = p200 = 0.0
+                n_stk = 0
+                bx, by = 100.0, 100.0
+                quad = 'Unknown'
+                div_lbl = ''
+                crossing_eta = None
+                crossing_target = ''
+                rrg_velocity = 0.0
+                b_spread = 0.0
+                bd20_5d = 0.0
+                bd50_5d = 0.0
+                daily_comp = []
+
+        if etf_group == 'INDEX':
+            bd20_5d = 0.0
+            bd50_5d = 0.0
+
+        b_vel_5d = round(float(daily_comp[-1]) - float(daily_comp[-6]), 1) if len(daily_comp) >= 6 else 0.0
+        sp_px = r.get('sparkline') or []
+        px_rs_1w = round(((float(sp_px[-1]) / max(1e-9, float(sp_px[-2]))) - 1.0) * 100.0, 2) if len(sp_px) >= 2 else 0.0
+
+        comp = round(0.25 * p20 + 0.45 * p50 + 0.30 * p200, 1)
+        b_alpha = int(min(99, max(1, round(
+            comp * 0.50
+            + max(0.0, min(28.0, (bx - 95.0) * 3.5))
+            + max(0.0, min(22.0, (by - 96.5) * 3.5))
+        ))))
+        b_spark = _to_weekly_spark(daily_comp)
+        b_trend = compute_rs_line_trend(b_spark) if len(b_spark) >= 10 else {}
+
+        r['breadth_pct_20'] = round(p20, 1)
+        r['breadth_pct_50'] = round(p50, 1)
+        r['breadth_pct_200'] = round(p200, 1)
+        r['breadth_n_stocks'] = n_stk
+        r['breadth_composite'] = comp
+        r['breadth_x'] = round(bx, 2)
+        r['breadth_y'] = round(by, 2)
+        r['breadth_quadrant'] = quad
+        r['breadth_div_label'] = div_lbl
+        r['breadth_proxy_of'] = proxy_of
+        r['breadth_alpha_score'] = b_alpha
+        r['breadth_sparkline'] = b_spark
+        r['breadth_ma10_sparkline'] = b_trend.get('rs_ma10_sparkline', [])
+        r['breadth_trend_state'] = b_trend.get('rs_trend_state', r.get('rs_trend_state', 'RS_BASE_CHOP'))
+        r['breadth_trend_label'] = b_trend.get('rs_trend_label', r.get('rs_trend_label', 'Base / Chop'))
+        r['breadth_trend_color'] = b_trend.get('rs_trend_color', r.get('rs_trend_color', '#94a3b8'))
+        r['breadth_trend_score'] = b_trend.get('rs_trend_score', int(round(comp)))
+        r['breadth_dtl_breakout'] = bool(b_trend.get('rs_dtl_breakout', False))
+        r['breadth_dtl_line'] = b_trend.get('rs_dtl_line')
+        r['breadth_roc_4w'] = b_trend.get('rs_roc_4w', 0.0)
+        r['breadth_roc_13w'] = b_trend.get('rs_roc_13w', 0.0)
+        r['breadth_roc_26w'] = b_trend.get('rs_roc_26w', 0.0)
+        r['breadth_delta_20_5d'] = bd20_5d
+        r['breadth_delta_50_5d'] = bd50_5d
+        r['breadth_velocity_5d'] = b_vel_5d
+        r['price_rs_delta_1w'] = px_rs_1w
+        r['crossing_eta_days'] = int(crossing_eta) if crossing_eta is not None else None
+        r['crossing_target'] = crossing_target
+        r['rrg_velocity'] = round(rrg_velocity, 2)
+        r['breadth_spread'] = b_spread
+
+        # Compute Next-Rally-Leader Ignition Score (1..99)
+        p_alpha = float(r.get('rs_alpha_score') or 0)
+        roc4 = float(r.get('rs_roc_4w') or 0.0)
+        roc13 = float(r.get('rs_roc_13w') or 0.0)
+        acc_st = str(r.get('rs_accel_state') or '')
+        p_state = str(r.get('rs_trend_state') or '')
+        tr_score = float(r.get('trend_strength_score') or 0)
+        eta_val = int(crossing_eta) if crossing_eta is not None else None
+
+        nl_pts = (
+            max(0.0, min(32.0, (by - 98.5) * 7.5))
+            + max(0.0, min(18.0, (p20 - p200) * 0.45))
+            + min(12.0, p20 * 0.16)
+            + (14.0 if acc_st == 'ACCELERATING' else (7.0 if acc_st == 'STEADY' else 0.0))
+            + max(-6.0, min(10.0, roc4 * 1.8))
+            + max(0.0, min(16.0, (b_alpha - p_alpha) * 0.35))
+            + (8.0 if (eta_val is not None and eta_val <= 5) else (4.0 if (eta_val is not None and eta_val <= 10) else 0.0))
+        )
+        next_leader_score = int(max(1, min(99, round(nl_pts))))
+        r['next_leader_score'] = next_leader_score
+
+        # 5 Mutually Exclusive Lifecycle Stages for Sector / Theme ETFs
+        spread_bp = int(round(b_alpha - p_alpha))
+        if etf_group == 'INDEX':
+            lc_stage, lc_label, lc_color = 'BENCHMARK', '📊 Benchmark', '#94a3b8'
+            lc_reason = f"Market avg breadth {int(round(p20))}/{int(round(p50))}/{int(round(p200))}% (20/50/200 SMA)"
+        elif (
+            (p_alpha >= 55 or (b_alpha >= 64 and p_alpha >= 50))
+            and (acc_st == 'ACCELERATING' or roc4 >= 1.5 or (quad == 'Leading' and p_alpha >= 55 and roc4 >= -2.0))
+        ):
+            lc_stage, lc_label, lc_color = 'ACCELERATING_LEADER', '🚀 Accelerating Leader', '#10b981'
+            lc_reason = f"Strong RS ({int(p_alpha)}P/{int(b_alpha)}B) · {quad} ({int(round(p20))}/{int(round(p50))}/{int(round(p200))}%) · 4W {roc4:+.1f}%"
+        elif (
+            quad in ('Leading', 'Improving')
+            and by >= 100.5
+            and (acc_st == 'ACCELERATING' or roc4 >= -0.5 or (spread_bp >= 25 and p20 >= 45 and quad == 'Leading'))
+        ):
+            lc_stage, lc_label, lc_color = 'EARLY_EMERGING', '🌱 Early Emerging', '#38bdf8'
+            lc_reason = f"Breadth {quad} (Y={by:.1f}, {int(round(p20))}/{int(round(p50))}/{int(round(p200))}%) + Price {acc_st.title() or 'Turning'} ({roc4:+.1f}% 4W){f' • Stealth +{spread_bp}' if spread_bp >= 18 else ''}"
+        elif quad in ('Leading', 'Improving') and by >= 101.0 and p20 >= 28.0:
+            lc_stage, lc_label, lc_color = 'NEXT_RALLY_WATCH', '🎯 Next Rally Leader', '#c084fc'
+            eta_txt = f" • ETA {eta_val}d→{crossing_target}" if (eta_val is not None and crossing_target) else ""
+            lc_reason = f"Strong breadth thrust (Y={by:.1f}, 20d={int(round(p20))}%) while price bases{eta_txt}"
+        elif (
+            (p_alpha >= 45 or roc13 >= 5.0 or tr_score >= 55)
+            and roc4 <= -1.2
+            and (quad in ('Weakening', 'Lagging') or p_state == 'RS_ROLLING_OVER' or by < 99.5)
+        ):
+            lc_stage, lc_label, lc_color = 'TIRING_LEADER', '😮‍💨 Tiring / Exhausting', '#f59e0b'
+            lc_reason = f"Prior strength (13W {roc13:+.1f}%, P-Alpha {int(p_alpha)}) fading ({roc4:+.1f}% 4W) • Breadth {quad}"
+        else:
+            lc_stage, lc_label, lc_color = 'LAGGING_WEAK', '🧊 Lagging / Avoid', '#f43f5e'
+            lc_reason = f"Weak RS ({int(p_alpha)}P/{int(b_alpha)}B) · {quad} ({int(round(p20))}/{int(round(p50))}/{int(round(p200))}%) · 4W {roc4:+.1f}%"
+
+        r['lifecycle_stage'] = lc_stage
+        r['lifecycle_label'] = lc_label
+        r['lifecycle_color'] = lc_color
+        r['lifecycle_reason'] = lc_reason
+
+        rank_raw.append(comp * 0.6 + (bx - 90.0) * 4.0)
+
+    if rank_raw:
+        for i, r in enumerate(etf_rows):
+            r['breadth_rs_rating'] = max(1, min(99, int(round(stats.percentileofscore(rank_raw, rank_raw[i])))))
+
+    mapped_cnt = sum(1 for r in etf_rows if r.get('breadth_quadrant') not in ('Unknown', '', None))
+    print(f"[RS ETF Breadth] Attached RRG_SMA breadth onto {mapped_cnt}/{len(etf_rows)} ETFs")
+    return etf_rows
+
+
+def _attach_etf_drivers_and_confluence(etf_rows, stock_results):
+    """Attaches Top 3 liquid RS stock drivers and cross-engine confluence counts (Options Flow, ICT A+/A++, Squeeze) onto ETF rows."""
+    import os
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    project_dir = os.path.dirname(base_dir)
+
+    opt_set = set()
+    ict_set = set()
+    sqz_set = set()
+
+    # 1. Options Live Flow
+    opt_path = os.path.join(base_dir, 'data', 'options_screener_summary_cache.json')
+    if os.path.exists(opt_path):
+        try:
+            with open(opt_path, 'r') as f:
+                op = json.load(f)
+            for lk in ('live_unusual_bullish', 'live_super_confluence', 'live_gamma_squeeze', 'live_stealth_accumulation', 'live_velocity_surge'):
+                arr = op.get(lk)
+                if isinstance(arr, list):
+                    for item in arr:
+                        if isinstance(item, dict):
+                            tk = str(item.get('ticker') or item.get('symbol') or '').upper().strip()
+                            if tk:
+                                opt_set.add(tk)
+        except Exception:
+            pass
+
+    # 2. ICT Smart Money A++/A+
+    ict_path = os.path.join(project_dir, 'public', 'ict_screener.json')
+    if os.path.exists(ict_path):
+        try:
+            with open(ict_path, 'r') as f:
+                ic = json.load(f)
+            for item in (ic.get('stocks') or []):
+                if isinstance(item, dict) and item.get('grade') in ('A++', 'A+'):
+                    tk = str(item.get('ticker') or '').upper().strip()
+                    if tk:
+                        ict_set.add(tk)
+        except Exception:
+            pass
+
+    # 3. Squeeze Radar
+    sqz_path = os.path.join(project_dir, 'public', 'squeeze_results.json')
+    if os.path.exists(sqz_path):
+        try:
+            with open(sqz_path, 'r') as f:
+                sq = json.load(f)
+            for item in (sq.get('all_squeezes') or []):
+                if isinstance(item, dict):
+                    tk = str(item.get('ticker') or '').upper().strip()
+                    if tk:
+                        sqz_set.add(tk)
+        except Exception:
+            pass
+
+    liquid_stocks = [
+        s for s in (stock_results or [])
+        if not s.get('is_etf') and float(s.get('avg_daily_vol_50d') or 0) >= 400000
+    ]
+
+    for r in etf_rows:
+        etf_group = str(r.get('etf_group') or '')
+        if etf_group == 'INDEX':
+            r['top_drivers'] = []
+            r['confluence_summary'] = {
+                'opt_flow_count': 0,
+                'ict_aplus_count': 0,
+                'squeeze_count': 0,
+                'total_confluence': 0,
+                'confluence_tickers': [],
+            }
+            r['etf_confluence_count'] = 0
+            continue
+
+        if etf_group == 'THEME' and r.get('theme'):
+            th = r['theme']
+            matched = [
+                s for s in liquid_stocks
+                if (isinstance(s.get('themes'), list) and th in s['themes']) or s.get('theme') == th
+            ]
+        else:
+            sec = r.get('sector')
+            matched = [s for s in liquid_stocks if sec and s.get('sector') == sec]
+
+        matched.sort(key=lambda s: (int(s.get('rs_alpha_score') or 0), int(s.get('rs_rating') or 0)), reverse=True)
+
+        top_drivers = []
+        for s in matched[:3]:
+            tk = str(s.get('ticker') or '').upper().strip()
+            top_drivers.append({
+                'ticker': tk,
+                'price': round(float(s.get('price') or 0.0), 2),
+                'rs_rating': int(s.get('rs_rating') or 0),
+                'rs_alpha_score': int(s.get('rs_alpha_score') or 0),
+                'dist_to_pivot_pct': round(float(s.get('dist_to_pivot_pct') or 0.0), 2),
+                'opt_flow': tk in opt_set,
+                'ict_aplus': tk in ict_set,
+                'squeeze': tk in sqz_set,
+            })
+
+        opt_hits = []
+        ict_hits = []
+        sqz_hits = []
+        uniq_hits = {}
+        for s in matched:
+            tk = str(s.get('ticker') or '').upper().strip()
+            tags = []
+            if tk in opt_set:
+                opt_hits.append(tk)
+                tags.append('OPT')
+            if tk in ict_set:
+                ict_hits.append(tk)
+                tags.append('ICT')
+            if tk in sqz_set:
+                sqz_hits.append(tk)
+                tags.append('SQZ')
+            if tags:
+                uniq_hits[tk] = tags
+
+        conf_tickers = [
+            {'ticker': tk, 'tags': tags}
+            for tk, tags in list(uniq_hits.items())[:5]
+        ]
+
+        r['top_drivers'] = top_drivers
+        r['confluence_summary'] = {
+            'opt_flow_count': len(opt_hits),
+            'ict_aplus_count': len(ict_hits),
+            'squeeze_count': len(sqz_hits),
+            'total_confluence': len(uniq_hits),
+            'confluence_tickers': conf_tickers,
+        }
+        r['etf_confluence_count'] = len(uniq_hits)
+
+    print(f"[RS ETF Drivers/Confluence] Pools: Opt={len(opt_set)}, ICT_A+={len(ict_set)}, Sqz={len(sqz_set)} | Attached onto {len(etf_rows)} ETFs")
+    return etf_rows
+
+
 def enrich_existing_rs_results():
-    """Additively computes RS Line Trend metrics onto existing rs_scanner_results.json rows without losing any existing fields."""
+    """Additively computes RS Line Trend + Sector/Theme metadata + 42 ETF Bird's-Eye rows onto rs_scanner_results.json."""
     with open(OUTPUT_PATH, 'r') as f:
         data = json.load(f)
     results = data.get('results', [])
@@ -930,6 +1939,12 @@ def enrich_existing_rs_results():
         st = metrics.get('rs_trend_state', 'RS_BASE_CHOP')
         counts[st] = counts.get(st, 0) + 1
 
+    _attach_sector_theme(results, fetch_missing_liquid=True)
+    ibd_ref = [float(r['ibd_perf']) for r in results if r.get('ibd_perf') is not None]
+    etf_rows = build_sector_theme_etf_rows(ibd_perf_universe=ibd_ref)
+    _attach_etf_drivers_and_confluence(etf_rows, results)
+    data['sector_theme_etfs'] = etf_rows
+
     class NumpyEncoder(json.JSONEncoder):
         def default(self, obj):
             if isinstance(obj, (np.integer, int)): return int(obj)
@@ -938,9 +1953,12 @@ def enrich_existing_rs_results():
             if isinstance(obj, np.ndarray): return obj.tolist()
             return super(NumpyEncoder, self).default(obj)
 
-    with open(OUTPUT_PATH, 'w') as f:
+    tmp_out = f"{OUTPUT_PATH}.tmp"
+    with open(tmp_out, 'w') as f:
         json.dump(data, f, cls=NumpyEncoder)
-    print(f"Enriched {len(results)} existing RS rows with RS Line Trend metrics: {counts}")
+    import os
+    os.replace(tmp_out, OUTPUT_PATH)
+    print(f"Enriched {len(results)} existing RS rows + {len(data['sector_theme_etfs'])} ETFs: {counts}")
     return counts
 
 

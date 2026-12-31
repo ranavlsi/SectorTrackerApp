@@ -48,6 +48,70 @@ const SHAPE_FILTERS = [
   { id: 'b_SHAPE', label: 'b-Shape' },
 ];
 
+const OPEN_TYPE_FILTERS = [
+  { id: 'ALL', label: 'All Opens' },
+  { id: 'OPEN_DRIVE', label: '🚀 Open-Drive' },
+  { id: 'OPEN_TEST_DRIVE', label: '⚡ Open-Test-Drive' },
+  { id: 'OPEN_REJECTION_REVERSE', label: '🔄 Open-Rej-Rev' },
+  { id: 'OPEN_AUCTION_OUT_VA', label: '🌐 OA-Out' },
+  { id: 'OPEN_AUCTION_IN_VA', label: '⚖️ OA-In' },
+];
+
+const getOpenTypeStyle = (openType, detail = null) => {
+  const code = String(detail?.code || openType || '').toUpperCase();
+  const dir = String(detail?.direction || 'NEUTRAL').toUpperCase();
+  const isBull = dir === 'BULLISH';
+  const isBear = dir === 'BEARISH';
+  if (code === 'OPEN_DRIVE') {
+    return {
+      icon: '🚀',
+      label: detail?.label || (isBear ? 'Open-Drive ↓' : 'Open-Drive ↑'),
+      short: detail?.short || (isBear ? 'OD ↓' : 'OD ↑'),
+      color: isBear ? '#fda4af' : '#34d399',
+      bg: isBear ? 'rgba(244,63,94,0.18)' : 'rgba(16,185,129,0.18)',
+      border: isBear ? 'rgba(251,113,133,0.52)' : 'rgba(52,211,153,0.52)',
+    };
+  }
+  if (code === 'OPEN_TEST_DRIVE') {
+    return {
+      icon: '⚡',
+      label: detail?.label || (isBear ? 'Open-Test-Drive ↓' : 'Open-Test-Drive ↑'),
+      short: detail?.short || (isBear ? 'OTD ↓' : 'OTD ↑'),
+      color: isBear ? '#fb7185' : '#6ee7b7',
+      bg: isBear ? 'rgba(244,63,94,0.14)' : 'rgba(16,185,129,0.14)',
+      border: isBear ? 'rgba(251,113,133,0.42)' : 'rgba(16,185,129,0.42)',
+    };
+  }
+  if (code === 'OPEN_REJECTION_REVERSE') {
+    return {
+      icon: '🔄',
+      label: detail?.label || (isBear ? 'Open-Rej-Rev ↓' : 'Open-Rej-Rev ↑'),
+      short: detail?.short || (isBear ? 'ORR ↓' : 'ORR ↑'),
+      color: isBear ? '#fdba74' : '#67e8f9',
+      bg: isBear ? 'rgba(249,115,22,0.16)' : 'rgba(6,182,212,0.16)',
+      border: isBear ? 'rgba(251,146,60,0.46)' : 'rgba(34,211,238,0.46)',
+    };
+  }
+  if (code === 'OPEN_AUCTION_OUT_VA') {
+    return {
+      icon: '🌐',
+      label: detail?.label || 'Open-Auction Out-of-VA',
+      short: detail?.short || 'OA-Out',
+      color: '#c4b5fd',
+      bg: 'rgba(139,92,246,0.16)',
+      border: 'rgba(167,139,250,0.44)',
+    };
+  }
+  return {
+    icon: '⚖️',
+    label: detail?.label || 'Open-Auction In-VA',
+    short: detail?.short || 'OA-In',
+    color: '#cbd5e1',
+    bg: 'rgba(148,163,184,0.12)',
+    border: 'rgba(148,163,184,0.36)',
+  };
+};
+
 const TPO_LETTER_COLORS = {
   A: '#38bdf8',
   B: '#38bdf8',
@@ -2158,6 +2222,7 @@ export default function MarketProfileScreener({
 
   const [playbookFilter, setPlaybookFilter] = useState('ALL');
   const [shapeFilter, setShapeFilter] = useState('ALL');
+  const [openTypeFilter, setOpenTypeFilter] = useState('ALL');
   const [minDailyVol, setMinDailyVol] = useState(2000000);
   const [sortBy, setSortBy] = useState('amt_score');
   const [searchQuery, setSearchQuery] = useState('');
@@ -2353,6 +2418,7 @@ export default function MarketProfileScreener({
       if (q && !s.ticker.toUpperCase().includes(q)) return false;
       if (minDailyVol > 0 && (s.avg_daily_vol_50d || 0) < minDailyVol) return false;
       if (shapeFilter !== 'ALL' && s.shape_21d !== shapeFilter) return false;
+      if (openTypeFilter !== 'ALL' && s.tpo_summary?.open_type !== openTypeFilter) return false;
       if (playbookFilter === 'TPO_SIGNALS') return Boolean(s.has_tpo);
       if (playbookFilter === 'OTF_CONTROL') {
         return Boolean(s.has_tpo && ['OTF_BUYERS', 'OTF_SELLERS'].includes(s.tpo_summary?.control_state));
@@ -2422,7 +2488,19 @@ export default function MarketProfileScreener({
       }
       return (b.amt_score || 0) - (a.amt_score || 0);
     });
-  }, [stocks, searchQuery, minDailyVol, shapeFilter, playbookFilter, sortBy]);
+  }, [stocks, searchQuery, minDailyVol, shapeFilter, openTypeFilter, playbookFilter, sortBy]);
+
+  const openTypeCounts = useMemo(() => {
+    const c = { ALL: 0, OPEN_DRIVE: 0, OPEN_TEST_DRIVE: 0, OPEN_REJECTION_REVERSE: 0, OPEN_AUCTION_OUT_VA: 0, OPEN_AUCTION_IN_VA: 0 };
+    for (const s of stocks) {
+      if (minDailyVol > 0 && (s.avg_daily_vol_50d || 0) < minDailyVol) continue;
+      if (!s.has_tpo || !s.tpo_summary?.open_type) continue;
+      c.ALL += 1;
+      const ot = s.tpo_summary.open_type;
+      if (c[ot] != null) c[ot] += 1;
+    }
+    return c;
+  }, [stocks, minDailyVol]);
 
   const activeVpForModal = useMemo(() => {
     const horizons = detailData?.multi_horizon_vp?.horizons || {};
@@ -2436,6 +2514,29 @@ export default function MarketProfileScreener({
 
   const handleAuctionInspect = (kind, sessObjOrAnom = null) => {
     if (!tpo) return;
+    if (kind === 'OPEN_TYPE') {
+      const target = sessObjOrAnom || tpo;
+      const otCode = target?.open_type || tpo.open_type;
+      if (!otCode) return;
+      const det = target?.open_type_detail || (target === tpo ? tpo.open_type_detail : null);
+      const st = getOpenTypeStyle(otCode, det);
+      const dt = target?.date || tpo.date;
+      setAuctionCallout((prev) => {
+        if (prev && prev.kind === 'OPEN_TYPE' && prev.date === dt) return null;
+        return {
+          kind: 'OPEN_TYPE',
+          date: dt,
+          status: 'INFO',
+          title: `${st.icon} ${st.label}${det?.conviction ? ` (${det.conviction} Conviction)` : ''}`,
+          price: det?.open_price ?? target?.open ?? tpo.open,
+          evidenceTag: det?.open_location ? String(det.open_location).replace(/_/g, ' ') : otCode.replace(/_/g, ' '),
+          whyAnomaly: det?.reason || `Classified as ${st.label} based on A/B period auction response vs prior Value Area.`,
+          auctionImplication: det?.playbook || 'Follow the initiative opening direction on pullbacks above/below the opening print.',
+          isLatest: dt === tpo.date,
+        };
+      });
+      return;
+    }
     if (kind === 'LIVE_PRICE') {
       const lp = Number(tpo.live_price ?? tpo.close ?? 0);
       const chg = tpo.live_change_pct;
@@ -2914,6 +3015,24 @@ export default function MarketProfileScreener({
             ))}
           </div>
 
+          <div className="mp-filter-row" data-testid="mp-open-type-filters">
+            {OPEN_TYPE_FILTERS.map((of) => {
+              const cnt = openTypeCounts[of.id] || 0;
+              return (
+                <button
+                  key={of.id}
+                  type="button"
+                  data-testid={`mp-open-filter-${of.id}`}
+                  className={`mp-pill ${openTypeFilter === of.id ? 'active' : ''}`}
+                  onClick={() => setOpenTypeFilter(of.id)}
+                  style={{ fontSize: '0.67rem', padding: '0.2rem 0.55rem' }}
+                >
+                  {of.label}{cnt > 0 || of.id === 'ALL' ? ` (${cnt})` : ''}
+                </button>
+              );
+            })}
+          </div>
+
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
             <input
               type="text"
@@ -3041,6 +3160,20 @@ export default function MarketProfileScreener({
                       TPO {s.tpo_summary.day_type?.replace('_', ' ')}
                     </span>
                   )}
+                  {s.has_tpo && s.tpo_summary?.open_type && (() => {
+                    const otSt = getOpenTypeStyle(s.tpo_summary.open_type, s.tpo_summary.open_type_detail);
+                    const otDet = s.tpo_summary.open_type_detail;
+                    return (
+                      <span
+                        className="mp-tag"
+                        data-testid="card-open-type-pill"
+                        title={otDet ? `${otDet.conviction} Conviction · ${otDet.reason} · Playbook: ${otDet.playbook}` : otSt.label}
+                        style={{ color: otSt.color, borderColor: otSt.border, background: otSt.bg, fontWeight: 800 }}
+                      >
+                        {otSt.icon} {otSt.label}
+                      </span>
+                    );
+                  })()}
                   {s.has_tpo && (s.tpo_summary?.anomaly_count || 0) > 0 && (
                     <span
                       className="mp-tag"
@@ -3546,7 +3679,29 @@ export default function MarketProfileScreener({
                             </span>
                           )}
                           <span className="mp-tag" style={{ color: '#fde68a' }}>{tpo.day_type?.replace(/_/g, ' ')}</span>
-                          <span className="mp-tag" style={{ color: '#c4b5fd' }}>{tpo.open_type?.replace(/_/g, ' ')}</span>
+                          {tpo.open_type && (() => {
+                            const otSt = getOpenTypeStyle(tpo.open_type, tpo.open_type_detail);
+                            const otDet = tpo.open_type_detail;
+                            const showConv = ['OPEN_DRIVE', 'OPEN_TEST_DRIVE', 'OPEN_REJECTION_REVERSE'].includes(tpo.open_type) && otDet?.conviction;
+                            return (
+                              <button
+                                type="button"
+                                data-testid="tpo-header-open-type-badge"
+                                className="mp-tag"
+                                onClick={() => handleAuctionInspect('OPEN_TYPE', tpo)}
+                                title={otDet ? `${otDet.reason} — Click for Dalton playbook` : 'Click to inspect Opening Type'}
+                                style={{
+                                  color: otSt.color,
+                                  borderColor: otSt.border,
+                                  background: otSt.bg,
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {otSt.icon} {otSt.label}{showConv ? ` (${otDet.conviction})` : ''}
+                              </button>
+                            );
+                          })()}
                           {tpo.participant_control?.control_state && (
                             <span
                               className="mp-tag"
@@ -3897,7 +4052,30 @@ export default function MarketProfileScreener({
                                     {sess.poor_low && <span style={{ color: '#fda4af' }}>• PL</span>}
                                     {sess.weak_low && <span style={{ color: '#fdba74' }}>• WL</span>}
                                   </div>
-                                  <div style={{ fontSize: '0.57rem', display: 'flex', gap: '4px', color: '#94a3b8', flexWrap: 'wrap' }}>
+                                  <div style={{ fontSize: '0.57rem', display: 'flex', gap: '4px', color: '#94a3b8', flexWrap: 'wrap', alignItems: 'center' }}>
+                                    {sess.open_type && (() => {
+                                      const otSt = getOpenTypeStyle(sess.open_type, sess.open_type_detail);
+                                      return (
+                                        <button
+                                          type="button"
+                                          data-testid={`tpo-multi-open-type-${sIdx}`}
+                                          onClick={() => handleAuctionInspect('OPEN_TYPE', sess)}
+                                          title={sess.open_type_detail ? `${otSt.label} (${sess.open_type_detail.conviction}) · ${sess.open_type_detail.reason}` : otSt.label}
+                                          style={{
+                                            fontSize: '0.55rem',
+                                            fontWeight: 800,
+                                            padding: '0 4px',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                            color: otSt.color,
+                                            background: otSt.bg,
+                                            border: `1px solid ${otSt.border}`,
+                                          }}
+                                        >
+                                          {otSt.icon} {otSt.short}
+                                        </button>
+                                      );
+                                    })()}
                                     <button
                                       type="button"
                                       onClick={() => handleAuctionInspect('HIGH', sess)}

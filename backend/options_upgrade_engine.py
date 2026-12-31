@@ -36,6 +36,7 @@ LAKEHOUSE_PATH = os.path.join(DATA_DIR, "daily_ohlcv.parquet")
 RTH_OVERLAY_PATH = os.path.join(DATA_DIR, "options_rth_live_overlay.json")
 RTH_FLOW_TAPE_PATH = os.path.join(DATA_DIR, "options_rth_flow_tape.json")
 RTH_GAMMA_TAPE_PATH = os.path.join(DATA_DIR, "options_rth_gamma_tape.json")
+RTH_VELOCITY_TAPE_PATH = os.path.join(DATA_DIR, "options_rth_velocity_tape.json")
 UNIFIED_CAL_PATH = os.path.join(DATA_DIR, "options_unified_calibration.json")
 SETUP_FEEDBACK_PATH = os.path.join(DATA_DIR, "options_setup_feedback.json")
 
@@ -72,17 +73,55 @@ _ETF_NAME_KEYWORDS = (
 
 _SECTOR_ETF_TO_GICS = {
     "XLK": "Technology",
+    "IGV": "Technology",
+    "SMH": "Technology",
+    "SOXX": "Technology",
+    "HACK": "Technology",
+    "CIBR": "Technology",
+    "SKYY": "Technology",
+    "CLOU": "Technology",
     "XLF": "Financial Services",
+    "KRE": "Financial Services",
+    "KBE": "Financial Services",
     "XLE": "Energy",
+    "XOP": "Energy",
+    "OIH": "Energy",
     "XLV": "Healthcare",
+    "XBI": "Healthcare",
+    "IBB": "Healthcare",
     "XLI": "Industrials",
+    "ITA": "Industrials",
     "XLY": "Consumer Cyclical",
+    "XHB": "Consumer Cyclical",
+    "XRT": "Consumer Cyclical",
     "XLP": "Consumer Defensive",
     "XLU": "Utilities",
+    "TAN": "Utilities",
+    "URA": "Utilities",
     "XLB": "Basic Materials",
+    "GDX": "Basic Materials",
+    "XME": "Basic Materials",
     "XLRE": "Real Estate",
     "XLC": "Communication Services",
 }
+
+
+def _norm_sec_label(val: Any) -> str:
+    """Normalize tuple/list/string sector values into clean GICS sector names (never raw tuples)."""
+    if isinstance(val, (tuple, list)) and len(val) > 0:
+        code = str(val[0] or "").upper().strip()
+        if code in _SECTOR_ETF_TO_GICS:
+            return _SECTOR_ETF_TO_GICS[code]
+        return str(val[1] if len(val) > 1 and val[1] else val[0]).strip()
+    s = str(val or "").strip()
+    if s.startswith("(") and s.endswith(")"):
+        parts = re.findall(r"""['"]([^'"]+)['"]""", s)
+        if parts:
+            code = parts[0].upper().strip()
+            if code in _SECTOR_ETF_TO_GICS:
+                return _SECTOR_ETF_TO_GICS[code]
+            return (parts[1] if len(parts) > 1 else parts[0]).strip()
+    return _SECTOR_ETF_TO_GICS.get(s.upper(), s)
 
 _THEME_TO_SECTOR_FALLBACK = {
     "AI & Semiconductors": "Technology",
@@ -167,8 +206,7 @@ def load_sector_map() -> Dict[str, str]:
         sym = str(tk).upper().strip()
         if sym in sector_map or sym in KNOWN_INDEX_ETFS:
             continue
-        v_s = str(val or "").strip()
-        mapped = _SECTOR_ETF_TO_GICS.get(v_s.upper(), v_s)
+        mapped = _norm_sec_label(val)
         if mapped and mapped != "Other":
             sector_map[sym] = mapped
 
@@ -183,8 +221,7 @@ def load_sector_map() -> Dict[str, str]:
         sym = str(tk).upper().strip()
         if sym in sector_map or sym in KNOWN_INDEX_ETFS:
             continue
-        v_s = str(val or "").strip()
-        mapped = _SECTOR_ETF_TO_GICS.get(v_s.upper(), v_s)
+        mapped = _norm_sec_label(val)
         if mapped and mapped != "Other":
             sector_map[sym] = mapped
 
@@ -1279,7 +1316,23 @@ def load_rth_live_overlay() -> Dict[str, Any]:
                 return data
         except Exception:
             pass
-    return {"updated_at": None, "tickers_refreshed": 0, "live_rth_active": False, "live_unusual_bullish": None, "live_gamma_squeeze": None, "by_ticker": {}}
+    return {
+        "updated_at": None,
+        "tickers_refreshed": 0,
+        "live_rth_active": False,
+        "live_unusual_bullish": None,
+        "live_gamma_squeeze": None,
+        "live_unusual_bearish": None,
+        "live_put_sellers": None,
+        "live_stealth_accumulation": None,
+        "live_iv_surge": None,
+        "live_gamma_flip_pins": None,
+        "live_call_writers": None,
+        "live_sector_rotation": None,
+        "live_super_confluence": None,
+        "live_velocity_surge": None,
+        "by_ticker": {},
+    }
 
 
 def _fetch_yfinance_chain(sym: str, spot_hint: float = 0.0):
@@ -1342,9 +1395,44 @@ def _fetch_yfinance_chain(sym: str, spot_hint: float = 0.0):
     return pd.concat(frames, ignore_index=True), spot
 
 
+_RTH_CONTRACTS_CACHE: Dict[str, Any] = {
+    "date": None,
+    "ts": 0.0,
+    "by_ticker": {},
+}
+_RTH_CONTRACTS_TTL_SEC = 45 * 60
+_RTH_PREV_SKEW_CACHE: Dict[str, Any] = {"date": None, "ts": 0.0, "data": {}}
+_RTH_SECTOR_MAP_CACHE: Dict[str, Any] = {"ts": 0.0, "data": {}}
+_RTH_BASELINE_CACHE: Dict[str, Any] = {"date": None, "ts": 0.0, "data": {}}
+
+
 def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
+    """Refreshes Top-N active optionable stocks with a 55s faulthandler watchdog."""
+    import faulthandler
+    import sys
+    import threading
+
+    def _watchdog_fire():
+        print("[RTH Options Refresh] WATCHDOG >55s — dumping stack traces", flush=True)
+        try:
+            faulthandler.dump_traceback(file=sys.stdout, all_threads=True)
+            sys.stdout.flush()
+        except Exception as _we:
+            print(f"[RTH Options Refresh] Watchdog dump error: {_we}", flush=True)
+
+    wd = threading.Timer(55.0, _watchdog_fire)
+    wd.daemon = True
+    wd.start()
+    try:
+        return _run_rth_top_live_refresh_inner(top_n=top_n)
+    finally:
+        wd.cancel()
+
+
+def _run_rth_top_live_refresh_inner(top_n: int = 250) -> Dict[str, Any]:
     """Refreshes Top-N active optionable stocks with live NBBO quotes, Dealer Walls, Gamma Flip, IV90 Term Slope, and Best Spreads."""
     t0 = time.time()
+    print(f"[RTH Phase] start top_n={top_n}", flush=True)
     if not os.path.exists(DB_PATH):
         return {"error": "Options DB missing", "tickers_refreshed": 0}
 
@@ -1362,8 +1450,7 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
         sys.path.insert(0, backend_dir)
     import options_dumper as od
 
-    od.init_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     cur = conn.cursor()
     cur.execute("SELECT MAX(date) FROM options_daily_summary")
     r_dt = cur.fetchone()
@@ -1387,13 +1474,85 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
     if not targets:
         return {"error": "No tickers on latest_date", "tickers_refreshed": 0}
 
-    prev_skew_map = od._load_prev_skew_map()
-    sector_map = load_sector_map()
+    now_cache_ts = time.time()
+    if (
+        _RTH_PREV_SKEW_CACHE.get("date") == latest_date
+        and _RTH_PREV_SKEW_CACHE.get("data")
+        and (now_cache_ts - float(_RTH_PREV_SKEW_CACHE.get("ts") or 0.0)) < 1800.0
+    ):
+        prev_skew_map = _RTH_PREV_SKEW_CACHE["data"]
+    else:
+        prev_skew_map = od._load_prev_skew_map()
+        _RTH_PREV_SKEW_CACHE["date"] = latest_date
+        _RTH_PREV_SKEW_CACHE["ts"] = now_cache_ts
+        _RTH_PREV_SKEW_CACHE["data"] = prev_skew_map
+
+    if (
+        _RTH_SECTOR_MAP_CACHE.get("data")
+        and (now_cache_ts - float(_RTH_SECTOR_MAP_CACHE.get("ts") or 0.0)) < 1800.0
+    ):
+        sector_map = _RTH_SECTOR_MAP_CACHE["data"]
+    else:
+        sector_map = load_sector_map()
+        _RTH_SECTOR_MAP_CACHE["ts"] = now_cache_ts
+        _RTH_SECTOR_MAP_CACHE["data"] = sector_map
+
+    if (
+        _RTH_BASELINE_CACHE.get("date") == latest_date
+        and _RTH_BASELINE_CACHE.get("data")
+        and (now_cache_ts - float(_RTH_BASELINE_CACHE.get("ts") or 0.0)) < 1800.0
+    ):
+        baseline_map = _RTH_BASELINE_CACHE["data"]
+    else:
+        baseline_map = {}
+        try:
+            conn_b = sqlite3.connect(DB_PATH, timeout=10.0)
+            cur_b = conn_b.cursor()
+            cur_b.execute(
+                """
+                SELECT ticker, atm_iv_30d, gamma_flip, spot_price, put_wall, call_wall
+                FROM options_daily_summary
+                WHERE date = (SELECT MAX(date) FROM options_daily_summary WHERE date < ?)
+                """,
+                (latest_date,),
+            )
+            for row_b in cur_b.fetchall():
+                if row_b and row_b[0]:
+                    baseline_map[str(row_b[0]).upper().strip()] = {
+                        "atm_iv_30d": row_b[1],
+                        "gamma_flip": row_b[2],
+                        "spot_price": row_b[3],
+                        "put_wall": row_b[4],
+                        "call_wall": row_b[5],
+                    }
+            conn_b.close()
+        except Exception as _be:
+            print(f"[RTH Options Refresh] Baseline cache warning: {_be}", flush=True)
+        _RTH_BASELINE_CACHE["date"] = latest_date
+        _RTH_BASELINE_CACHE["ts"] = now_cache_ts
+        _RTH_BASELINE_CACHE["data"] = baseline_map
+
+    t_db = round(time.time() - t0, 2)
+    print(f"[RTH Phase] db={t_db}s (targets={len(targets)}, latest={latest_date})", flush=True)
+    t_spot = 0.0
+    t_contracts = 0.0
+    t_snaps = 0.0
+    t_calc = 0.0
+    t_save = 0.0
     saved_records: List[Dict[str, Any]] = []
     alpaca_success_syms = set()
     day_change_pct_map: Dict[str, float] = {}
     live_unusual_bullish: Optional[Dict[str, Any]] = None
     live_gamma_squeeze: Optional[Dict[str, Any]] = None
+    live_unusual_bearish: Optional[Dict[str, Any]] = None
+    live_put_sellers: Optional[Dict[str, Any]] = None
+    live_stealth_accumulation: Optional[Dict[str, Any]] = None
+    live_iv_surge: Optional[Dict[str, Any]] = None
+    live_gamma_flip_pins: Optional[Dict[str, Any]] = None
+    live_call_writers: Optional[Dict[str, Any]] = None
+    live_sector_rotation: Optional[Dict[str, Any]] = None
+    live_super_confluence: Optional[Dict[str, Any]] = None
+    live_velocity_surge: Optional[Dict[str, Any]] = None
 
     try:
         from zoneinfo import ZoneInfo
@@ -1403,10 +1562,24 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
     now_et = datetime.datetime.now(et_zone)
     today_et_str = now_et.strftime("%Y-%m-%d")
     if now_et.weekday() < 5 and (9 * 60 + 30) <= (now_et.hour * 60 + now_et.minute) < (16 * 60):
-        mins_since_open = max(15.0, min(390.0, float((now_et.hour * 60 + now_et.minute) - (9 * 60 + 30))))
+        actual_mins = max(1.0, float((now_et.hour * 60 + now_et.minute) - (9 * 60 + 30)))
     else:
-        mins_since_open = 390.0
+        actual_mins = 390.0
+    mins_since_open = max(15.0, min(390.0, actual_mins))
     pace_mult = min(6.0, 390.0 / max(15.0, mins_since_open))
+    early_scale = max(0.30, min(1.0, actual_mins / 30.0))
+
+    t1_vol_a = max(50, int(round(150 * early_scale)))
+    t1_prem_a = max(20_000, int(round(50_000 * early_scale)))
+    t1_vol_b = max(100, int(round(300 * early_scale)))
+    t1_prem_b = max(50_000, int(round(150_000 * early_scale)))
+    t2_vol = max(35, int(round(100 * early_scale)))
+    t2_prem = max(12_000, int(round(35_000 * early_scale)))
+    g_min_vol = max(100, int(round(300 * early_scale)))
+    g_min_prem = max(12_000, int(round(35_000 * early_scale)))
+    g_strict_vol = max(200, int(round(600 * early_scale)))
+    g_strict_prem = max(25_000, int(round(75_000 * early_scale)))
+    contracts_cache_status = "SKIPPED"
 
     def _fmt_trade_et(iso_str: str) -> str:
         s = str(iso_str or "")
@@ -1418,14 +1591,17 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
         except Exception:
             return ""
 
-    # Path A: Fast Alpaca HTTP batch snapshots (0..125 DTE so both GEX walls & IV90 populate)
+    # Path A: Tradier-first live spots + per-ticker cached contracts + deadline-bounded Alpaca snapshots
     headers = od._get_alpaca_headers()
     if headers:
         try:
-            session = od._new_alpaca_session(pool_size=20)
-            data_lim = od._RateLimiter(175)
-            trad_lim = od._RateLimiter(175)
-            spot_map = od._fetch_alpaca_spot_map_http(targets, session, headers, data_lim)
+            from concurrent.futures import TimeoutError as FuturesTimeoutError
+            session = od._new_alpaca_session(pool_size=16)
+            data_lim = od._RateLimiter(110)
+            trad_lim = od._RateLimiter(110)
+
+            t_s0 = time.time()
+            spot_map: Dict[str, float] = {}
             if tradier_client is not None and tradier_client.is_configured():
                 try:
                     tq_map = tradier_client.get_quotes(targets, priority="background")
@@ -1436,98 +1612,219 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                                 day_change_pct_map[tk_q] = round(float(qv["change_pct"]), 2)
                 except Exception:
                     pass
+            missing_spot_tks = [tk for tk in targets if tk not in spot_map]
+            if missing_spot_tks:
+                spot_deadline = time.time() + 12.0
+                alp_to_sym = {s.replace("-", "."): s for s in missing_spot_tks}
+                alp_syms_m = sorted(alp_to_sym.keys())
+                for ci in range(0, len(alp_syms_m), 200):
+                    if time.time() >= spot_deadline:
+                        break
+                    chk = alp_syms_m[ci:ci + 200]
+                    data = od._alpaca_http_get(
+                        session,
+                        "https://data.alpaca.markets/v2/stocks/snapshots",
+                        params={"symbols": ",".join(chk)},
+                        headers=headers,
+                        limiter=data_lim,
+                        timeout=8,
+                        retries=2,
+                    )
+                    if isinstance(data, dict):
+                        for a_sym, snap in data.items():
+                            if not isinstance(snap, dict):
+                                continue
+                            orig_sym = alp_to_sym.get(a_sym, a_sym.replace(".", "-"))
+                            lt_s = snap.get("latestTrade") or {}
+                            db_s = snap.get("dailyBar") or {}
+                            pdb_s = snap.get("previousDailyBar") or {}
+                            px_s = lt_s.get("p") or db_s.get("c") or pdb_s.get("c")
+                            if px_s and float(px_s) > 0:
+                                spot_map[orig_sym] = float(px_s)
+            t_spot = round(time.time() - t_s0, 2)
+            print(f"[RTH Phase] spot={t_spot}s (spots={len(spot_map)}/{len(targets)}, missing_alp={len(missing_spot_tks)})", flush=True)
+
             today_d = od._now_cst().date()
             gte_s = today_d.strftime("%Y-%m-%d")
             lte_s = (today_d + datetime.timedelta(days=125)).strftime("%Y-%m-%d")
 
+            t_c0 = time.time()
+            if (
+                _RTH_CONTRACTS_CACHE.get("date") != today_et_str
+                or (time.time() - float(_RTH_CONTRACTS_CACHE.get("ts") or 0.0)) >= _RTH_CONTRACTS_TTL_SEC
+            ):
+                _RTH_CONTRACTS_CACHE["date"] = today_et_str
+                _RTH_CONTRACTS_CACHE["ts"] = time.time()
+                _RTH_CONTRACTS_CACHE["by_ticker"] = {}
+
+            cache_bt = _RTH_CONTRACTS_CACHE["by_ticker"]
+            cached_tks = [tk for tk in targets if tk in spot_map and tk in cache_bt]
+            uncached_tks = [tk for tk in targets if tk in spot_map and tk not in cache_bt]
+
+            if uncached_tks:
+                new_contracts_by_tk: Dict[str, list] = {}
+                new_oi_sum_by_tk: Dict[str, float] = {}
+                uncached_set = set(uncached_tks)
+                contract_deadline = time.time() + 25.0
+
+                def _fetch_chunk_contracts(sym_chunk):
+                    alp_syms = [s.replace("-", ".") for s in sym_chunk]
+                    token = None
+                    for _ in range(25):
+                        if time.time() >= contract_deadline:
+                            break
+                        params = {
+                            "underlying_symbols": ",".join(alp_syms),
+                            "expiration_date_gte": gte_s,
+                            "expiration_date_lte": lte_s,
+                            "status": "active",
+                            "limit": 10000,
+                        }
+                        if token:
+                            params["page_token"] = token
+                        j = od._alpaca_http_get(
+                            session,
+                            "https://paper-api.alpaca.markets/v2/options/contracts",
+                            params=params,
+                            headers=headers,
+                            limiter=trad_lim,
+                            timeout=12,
+                            retries=2,
+                        )
+                        if not isinstance(j, dict):
+                            break
+                        for c in (j.get("option_contracts") or []):
+                            und = str(c.get("underlying_symbol") or "").upper().replace(".", "-")
+                            if und not in uncached_set or und not in spot_map:
+                                continue
+                            try:
+                                strike = float(c.get("strike_price") or 0.0)
+                            except Exception:
+                                strike = 0.0
+                            if strike <= 0:
+                                continue
+                            try:
+                                oi = float(c.get("open_interest") or 0.0)
+                            except Exception:
+                                oi = 0.0
+                            try:
+                                close_px = float(c.get("close_price") or 0.0)
+                            except Exception:
+                                close_px = 0.0
+                            opt_t = "calls" if str(c.get("type", "")).lower() == "call" else "puts"
+                            new_contracts_by_tk.setdefault(und, []).append((c.get("symbol"), opt_t, strike, str(c.get("expiration_date") or ""), oi, close_px))
+                            new_oi_sum_by_tk[und] = new_oi_sum_by_tk.get(und, 0.0) + oi
+                        token = j.get("next_page_token")
+                        if not token:
+                            break
+
+                chunks = [uncached_tks[i:i + 15] for i in range(0, len(uncached_tks), 15)]
+                ex_c = ThreadPoolExecutor(max_workers=6)
+                try:
+                    c_futs = [ex_c.submit(_fetch_chunk_contracts, chk) for chk in chunks]
+                    for fut in as_completed(c_futs, timeout=max(5.0, contract_deadline - time.time() + 5.0)):
+                        try:
+                            fut.result()
+                        except Exception:
+                            pass
+                except (FuturesTimeoutError, TimeoutError):
+                    print("[RTH Options Refresh] Contract paging hit wall-clock timeout; proceeding with fetched contracts.")
+                finally:
+                    ex_c.shutdown(wait=False, cancel_futures=True)
+
+                for tk, c_list in new_contracts_by_tk.items():
+                    sp = spot_map.get(tk) or spot_hints.get(tk, 0.0)
+                    if sp <= 0:
+                        continue
+                    oi_sum = new_oi_sum_by_tk.get(tk, 0.0)
+                    rep_syms = list(od._select_representative_contracts(c_list, sp, today_d, oi_sum))[:24]
+                    far_c = []
+                    for tup in c_list:
+                        try:
+                            dte = (datetime.datetime.strptime(tup[3], "%Y-%m-%d").date() - today_d).days
+                        except Exception:
+                            dte = 0
+                        if 60 <= dte <= 125 and abs(tup[2] - sp) / max(sp, 1.0) <= 0.08:
+                            far_c.append(tup)
+                    tk_needed = list(dict.fromkeys(
+                        rep_syms + [tup[0] for tup in sorted(far_c, key=lambda x: abs(x[2] - sp))[:2]]
+                    ))[:26]
+                    cache_bt[tk] = (c_list, oi_sum, tk_needed)
+                if new_contracts_by_tk and not cached_tks:
+                    _RTH_CONTRACTS_CACHE["ts"] = time.time()
+
             contracts_by_tk: Dict[str, list] = {}
             oi_sum_by_tk: Dict[str, float] = {}
-            target_set = set(targets)
+            needed_set = set()
+            for tk in targets:
+                entry = cache_bt.get(tk)
+                if not entry or tk not in spot_map:
+                    continue
+                c_list, oi_sum, tk_needed = entry
+                contracts_by_tk[tk] = c_list
+                oi_sum_by_tk[tk] = oi_sum
+                for cs in tk_needed:
+                    needed_set.add(cs)
+            needed_list = list(needed_set)
 
-            def _fetch_chunk_contracts(sym_chunk):
-                alp_syms = [s.replace("-", ".") for s in sym_chunk]
-                token = None
-                for _ in range(25):
-                    params = {
-                        "underlying_symbols": ",".join(alp_syms),
-                        "expiration_date_gte": gte_s,
-                        "expiration_date_lte": lte_s,
-                        "status": "active",
-                        "limit": 10000,
-                    }
-                    if token:
-                        params["page_token"] = token
-                    j = od._alpaca_http_get(
-                        session,
-                        "https://paper-api.alpaca.markets/v2/options/contracts",
-                        params=params,
-                        headers=headers,
-                        limiter=trad_lim,
-                        timeout=25,
-                    )
-                    if not isinstance(j, dict):
-                        break
-                    for c in (j.get("option_contracts") or []):
-                        und = str(c.get("underlying_symbol") or "").upper().replace(".", "-")
-                        if und not in target_set or und not in spot_map:
-                            continue
-                        try:
-                            strike = float(c.get("strike_price") or 0.0)
-                        except Exception:
-                            strike = 0.0
-                        if strike <= 0:
-                            continue
-                        try:
-                            oi = float(c.get("open_interest") or 0.0)
-                        except Exception:
-                            oi = 0.0
-                        try:
-                            close_px = float(c.get("close_price") or 0.0)
-                        except Exception:
-                            close_px = 0.0
-                        opt_t = "calls" if str(c.get("type", "")).lower() == "call" else "puts"
-                        contracts_by_tk.setdefault(und, []).append((c.get("symbol"), opt_t, strike, str(c.get("expiration_date") or ""), oi, close_px))
-                        oi_sum_by_tk[und] = oi_sum_by_tk.get(und, 0.0) + oi
-                    token = j.get("next_page_token")
-                    if not token:
-                        break
+            if not uncached_tks:
+                contracts_cache_status = f"CACHED({len(cached_tks)}/{len(targets)})"
+            else:
+                contracts_cache_status = f"FETCHED({len(uncached_tks)}/{len(targets)})"
+            t_contracts = round(time.time() - t_c0, 2)
+            print(f"[RTH Phase] ctr={t_contracts}s ({contracts_cache_status}, needed={len(needed_list)})", flush=True)
 
-            chunks = [targets[i:i + 15] for i in range(0, len(targets), 15)]
-            with ThreadPoolExecutor(max_workers=8) as ex:
-                list(ex.map(_fetch_chunk_contracts, chunks))
-
-            # Select 0-50 DTE representative contracts + up to 4 near-ATM 60-125 DTE contracts for IV90
-            needed = set()
-            for tk, c_list in contracts_by_tk.items():
-                sp = spot_map[tk]
-                for cs in od._select_representative_contracts(c_list, sp, today_d, oi_sum_by_tk.get(tk, 0.0)):
-                    needed.add(cs)
-                far_c = []
-                for tup in c_list:
-                    try:
-                        dte = (datetime.datetime.strptime(tup[3], "%Y-%m-%d").date() - today_d).days
-                    except Exception:
-                        dte = 0
-                    if 60 <= dte <= 125 and abs(tup[2] - sp) / max(sp, 1.0) <= 0.08:
-                        far_c.append(tup)
-                for tup in sorted(far_c, key=lambda x: abs(x[2] - sp))[:4]:
-                    needed.add(tup[0])
-
-            needed_list = list(needed)
+            t_sn0 = time.time()
             snap_chunks = [needed_list[i:i + 100] for i in range(0, len(needed_list), 100)]
             snaps: Dict[str, dict] = {}
-            with ThreadPoolExecutor(max_workers=8) as ex:
-                futs = [ex.submit(od._fetch_snapshot_chunk_with_fallback, chk, session, headers, data_lim) for chk in snap_chunks]
-                for fut in as_completed(futs):
+            snap_deadline = time.time() + 42.0
+            ex_s = ThreadPoolExecutor(max_workers=6)
+            try:
+                futs = [
+                    ex_s.submit(
+                        od._fetch_snapshot_chunk_with_fallback,
+                        chk,
+                        session,
+                        headers,
+                        data_lim,
+                        12,
+                        2,
+                        0,
+                        snap_deadline,
+                    )
+                    for chk in snap_chunks
+                ]
+                for fut in as_completed(futs, timeout=max(5.0, snap_deadline - time.time() + 5.0)):
                     try:
                         res = fut.result()
                         if res:
                             snaps.update(res)
                     except Exception:
                         pass
+            except (FuturesTimeoutError, TimeoutError):
+                print(f"[RTH Options Refresh] Snapshot fetch hit 42s deadline; proceeding with {len(snaps)} snapshots.")
+            finally:
+                ex_s.shutdown(wait=False, cancel_futures=True)
+            t_snaps = round(time.time() - t_sn0, 2)
+            print(f"[RTH Phase] snap={t_snaps}s (snaps={len(snaps)}/{len(needed_list)})", flush=True)
+
+            t_ca0 = time.time()
 
             ticker_leads: List[Dict[str, Any]] = []
             gamma_leads: List[Dict[str, Any]] = []
+            bearish_put_leads: List[Dict[str, Any]] = []
+            put_seller_leads: List[Dict[str, Any]] = []
+            stealth_leads: List[Dict[str, Any]] = []
+            iv_surge_leads: List[Dict[str, Any]] = []
+            flip_pin_leads: List[Dict[str, Any]] = []
+            call_writer_leads: List[Dict[str, Any]] = []
+            sector_agg: Dict[str, Dict[str, Any]] = {}
+            divergence_leads: List[Dict[str, Any]] = []
+            cur_vel_by_tk: Dict[str, Dict[str, Any]] = {}
+            write_min_vol = max(30, int(round(75 * early_scale)))
+            write_min_prem = max(10_000, int(round(25_000 * early_scale)))
+            iv_min_vol = max(150, int(round(400 * early_scale)))
+
             for tk, c_list in contracts_by_tk.items():
                 sp = spot_map.get(tk) or spot_hints.get(tk, 0.0)
                 if sp <= 0:
@@ -1535,12 +1832,24 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                 rows = []
                 today_call_vol = 0
                 today_put_vol = 0
+                today_call_prem = 0.0
+                today_put_prem = 0.0
+                today_snap_cnt = 0
+                top_any_contract: Optional[Dict[str, Any]] = None
                 short_dte_call_vol = 0
                 short_dte_call_prem = 0.0
                 short_dte_ask_vol = 0
                 short_dte_top_call: Optional[Dict[str, Any]] = None
                 tk_cands: List[Dict[str, Any]] = []
+                tk_put_cands: List[Dict[str, Any]] = []
+                tk_put_sell_cands: List[Dict[str, Any]] = []
+                tk_call_write_cands: List[Dict[str, Any]] = []
+                tk_stealth_cands: List[Dict[str, Any]] = []
                 skip_flow = tk in _NON_DIRECTIONAL_FLOW_ETFS
+                d_chg_tk_raw = day_change_pct_map.get(tk)
+                d_chg_tk_f = float(d_chg_tk_raw) if d_chg_tk_raw is not None else 0.0
+                sec_tk = sector_map.get(tk, "") or "Other"
+
                 for (c_sym, opt_type, strike, exp_str, oi, close_px) in c_list:
                     sn = snaps.get(c_sym) or {}
                     db = sn.get("dailyBar") or {}
@@ -1563,21 +1872,18 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                         "impliedVolatility": iv_v,
                     })
 
-                    # Strictly today-since-market-open unusual bullish call sweep scan
-                    if skip_flow or str(db.get("t") or "")[:10] != today_et_str:
+                    # Strictly today-since-market-open scan for BOTH calls and puts
+                    if str(db.get("t") or "")[:10] != today_et_str:
                         continue
                     today_vol = int(float(db.get("v") or 0.0))
                     if today_vol <= 0:
                         continue
+                    today_snap_cnt += 1
                     if opt_type == "calls":
                         today_call_vol += today_vol
                     else:
                         today_put_vol += today_vol
-                        continue
 
-                    max_strike_mult = 1.50 if sp < 10.0 else 1.35
-                    if strike < sp * 0.95 or strike > sp * max_strike_mult:
-                        continue
                     try:
                         dte_c = (datetime.datetime.strptime(exp_str, "%Y-%m-%d").date() - now_et.date()).days
                     except Exception:
@@ -1589,11 +1895,19 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                         continue
                     lt_px = float(lt.get("p") or vwap_v)
                     prem = round(today_vol * vwap_v * 100.0, 0)
+                    if opt_type == "calls":
+                        today_call_prem += float(prem)
+                    else:
+                        today_put_prem += float(prem)
                     oi_int = int(oi)
                     vol_oi = round(today_vol / max(1.0, oi), 2)
                     proj_vol_oi = round(vol_oi * pace_mult, 2)
 
+                    opt_mark_c = (0.5 * (bid_v + ask_v)) if (bid_v > 0 and ask_v > bid_v) else lt_px
+                    opt_pnl_c = round(max(-95.0, min(500.0, ((opt_mark_c - vwap_v) / max(0.01, vwap_v)) * 100.0)), 1)
+
                     exec_side = "MID"
+                    is_strict_bid = False
                     if bid_v > 0 and ask_v > bid_v:
                         mid_v = 0.5 * (bid_v + ask_v)
                         rng_v = ask_v - bid_v
@@ -1603,68 +1917,264 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                             exec_side = "ABOVE_MID"
                         elif lt_px <= bid_v + 0.15 * rng_v and vwap_v <= bid_v + 0.20 * rng_v:
                             exec_side = "BID_SIDE"
-                    if exec_side == "BID_SIDE":
+                        if lt_px <= bid_v + 0.20 * rng_v and vwap_v <= bid_v + 0.25 * rng_v:
+                            is_strict_bid = True
+
+                    if top_any_contract is None or float(prem) > float(top_any_contract["est_premium"]):
+                        top_any_contract = {
+                            "contract": c_sym,
+                            "opt_code": "C" if opt_type == "calls" else "P",
+                            "strike": round(float(strike), 2),
+                            "expiration": exp_str,
+                            "dte": int(dte_c),
+                            "today_vol": today_vol,
+                            "est_premium": float(prem),
+                            "execution_side": exec_side,
+                        }
+
+                    if skip_flow:
                         continue
 
-                    otm_pct = round(((strike - sp) / max(sp, 1e-4)) * 100.0, 1)
-                    if 0 <= dte_c <= 14 and strike >= sp * 0.96:
-                        short_dte_call_vol += today_vol
-                        short_dte_call_prem += float(prem)
-                        if exec_side in ("ASK_SIDE", "ABOVE_MID"):
-                            short_dte_ask_vol += today_vol
-                        if strike <= sp * (1.40 if sp < 10.0 else 1.25):
-                            if short_dte_top_call is None or float(prem) > float(short_dte_top_call["est_premium"]):
-                                short_dte_top_call = {
+                    iv_pct_c = round(float(iv_v) * 100.0, 1) if (isinstance(iv_v, float) and math.isfinite(iv_v) and iv_v > 0) else None
+                    max_strike_mult = 1.50 if sp < 10.0 else 1.35
+
+                    if opt_type == "calls":
+                        otm_pct = round(((strike - sp) / max(sp, 1e-4)) * 100.0, 1)
+
+                        # #6 Call Writers (BID_SIDE upside cap / selling into strength)
+                        if (
+                            is_strict_bid
+                            and 0 <= dte_c <= 65
+                            and sp * 0.98 <= strike <= sp * 1.30
+                            and today_vol >= write_min_vol
+                            and prem >= write_min_prem
+                        ):
+                            tk_call_write_cands.append({
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_tk_raw,
+                                "contract": c_sym,
+                                "strike": round(float(strike), 2),
+                                "expiration": exp_str,
+                                "dte": int(dte_c),
+                                "otm_pct": otm_pct,
+                                "today_vol": today_vol,
+                                "open_interest": oi_int,
+                                "vol_oi_ratio": vol_oi,
+                                "vwap": round(vwap_v, 2),
+                                "last_price": round(lt_px, 2),
+                                "bid": round(bid_v, 2),
+                                "ask": round(ask_v, 2),
+                                "est_premium": float(prem),
+                                "execution_side": "BID_SIDE",
+                                "last_trade_et": _fmt_trade_et(lt.get("t")),
+                                "iv_pct": iv_pct_c,
+                            })
+
+                        if strike < sp * 0.95 or strike > sp * max_strike_mult:
+                            continue
+                        if exec_side == "BID_SIDE":
+                            continue
+
+                        # #3 Stealth Calls (flat price, aggressive ask-side call buying)
+                        if (
+                            exec_side in ("ASK_SIDE", "ABOVE_MID")
+                            and abs(d_chg_tk_f) <= 1.25
+                            and today_vol >= t2_vol
+                            and prem >= t2_prem
+                            and (vol_oi >= 0.75 or proj_vol_oi >= 1.75)
+                        ):
+                            tk_stealth_cands.append({
+                                "direction": "BULLISH",
+                                "opt_code": "C",
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_tk_raw,
+                                "contract": c_sym,
+                                "strike": round(float(strike), 2),
+                                "expiration": exp_str,
+                                "dte": int(dte_c),
+                                "otm_pct": otm_pct,
+                                "today_vol": today_vol,
+                                "open_interest": oi_int,
+                                "vol_oi_ratio": vol_oi,
+                                "proj_vol_oi": proj_vol_oi,
+                                "vwap": round(vwap_v, 2),
+                                "last_price": round(lt_px, 2),
+                                "option_mark": round(opt_mark_c, 2),
+                                "option_pnl_pct": opt_pnl_c,
+                                "est_premium": float(prem),
+                                "execution_side": exec_side,
+                                "last_trade_et": _fmt_trade_et(lt.get("t")),
+                                "iv_pct": iv_pct_c,
+                            })
+
+                        # Existing Gamma Squeeze short-DTE call tracking (unchanged)
+                        if 0 <= dte_c <= 14 and strike >= sp * 0.96:
+                            short_dte_call_vol += today_vol
+                            short_dte_call_prem += float(prem)
+                            if exec_side in ("ASK_SIDE", "ABOVE_MID"):
+                                short_dte_ask_vol += today_vol
+                            if strike <= sp * (1.40 if sp < 10.0 else 1.25):
+                                if short_dte_top_call is None or float(prem) > float(short_dte_top_call["est_premium"]):
+                                    short_dte_top_call = {
+                                        "contract": c_sym,
+                                        "strike": round(float(strike), 2),
+                                        "expiration": exp_str,
+                                        "dte": int(dte_c),
+                                        "otm_pct": otm_pct,
+                                        "today_vol": today_vol,
+                                        "open_interest": oi_int,
+                                        "vol_oi_ratio": vol_oi,
+                                        "vwap": round(vwap_v, 2),
+                                        "last_price": round(lt_px, 2),
+                                        "bid": round(bid_v, 2),
+                                        "ask": round(ask_v, 2),
+                                        "est_premium": float(prem),
+                                        "execution_side": exec_side,
+                                        "last_trade_et": _fmt_trade_et(lt.get("t")),
+                                    }
+
+                        is_t1 = (today_vol >= t1_vol_a and prem >= t1_prem_a and vol_oi >= 1.25) or (
+                            today_vol >= t1_vol_b and prem >= t1_prem_b and vol_oi >= 0.65
+                        )
+                        is_t2 = (not is_t1) and (
+                            today_vol >= t2_vol and prem >= t2_prem and (vol_oi >= 0.45 or proj_vol_oi >= 1.50)
+                        )
+                        if not (is_t1 or is_t2):
+                            continue
+
+                        tk_cands.append({
+                            "tier": 1 if is_t1 else 2,
+                            "ticker": tk,
+                            "spot_price": round(float(sp), 2),
+                            "day_change_pct": day_change_pct_map.get(tk),
+                            "contract": c_sym,
+                            "strike": round(float(strike), 2),
+                            "expiration": exp_str,
+                            "dte": int(dte_c),
+                            "otm_pct": otm_pct,
+                            "today_vol": today_vol,
+                            "open_interest": oi_int,
+                            "vol_oi_ratio": vol_oi,
+                            "proj_vol_oi": proj_vol_oi,
+                            "vwap": round(vwap_v, 2),
+                            "last_price": round(lt_px, 2),
+                            "bid": round(bid_v, 2),
+                            "ask": round(ask_v, 2),
+                            "est_premium": float(prem),
+                            "trade_count": int(float(db.get("n") or 0)),
+                            "execution_side": exec_side,
+                            "last_trade_et": _fmt_trade_et(lt.get("t")),
+                            "iv_pct": iv_pct_c,
+                        })
+                    else:
+                        # Puts branch (#1 Bearish Sweeps, #2 Bullish Put Sellers, #3 Stealth Puts)
+                        put_otm_pct = round(((sp - strike) / max(sp, 1e-4)) * 100.0, 1)
+
+                        # #2 Bullish Put Sellers (BID_SIDE floor builders)
+                        if (
+                            is_strict_bid
+                            and 0 <= dte_c <= 65
+                            and sp * 0.72 <= strike <= sp * 1.02
+                            and today_vol >= write_min_vol
+                            and prem >= write_min_prem
+                        ):
+                            tk_put_sell_cands.append({
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_tk_raw,
+                                "contract": c_sym,
+                                "strike": round(float(strike), 2),
+                                "expiration": exp_str,
+                                "dte": int(dte_c),
+                                "otm_pct": put_otm_pct,
+                                "breakeven": round(float(strike - vwap_v), 2),
+                                "dist_to_floor_pct": round(((sp - strike) / max(sp, 1e-4)) * 100.0, 1),
+                                "today_vol": today_vol,
+                                "open_interest": oi_int,
+                                "vol_oi_ratio": vol_oi,
+                                "vwap": round(vwap_v, 2),
+                                "last_price": round(lt_px, 2),
+                                "bid": round(bid_v, 2),
+                                "ask": round(ask_v, 2),
+                                "est_premium": float(prem),
+                                "execution_side": "BID_SIDE",
+                                "last_trade_et": _fmt_trade_et(lt.get("t")),
+                                "iv_pct": iv_pct_c,
+                            })
+
+                        if exec_side == "BID_SIDE":
+                            continue
+
+                        # #3 Stealth Puts (flat price, aggressive ask-side put buying)
+                        if (
+                            exec_side in ("ASK_SIDE", "ABOVE_MID")
+                            and abs(d_chg_tk_f) <= 1.25
+                            and sp * 0.72 <= strike <= sp * 1.03
+                            and today_vol >= t2_vol
+                            and prem >= t2_prem
+                            and (vol_oi >= 0.75 or proj_vol_oi >= 1.75)
+                        ):
+                            tk_stealth_cands.append({
+                                "direction": "BEARISH",
+                                "opt_code": "P",
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_tk_raw,
+                                "contract": c_sym,
+                                "strike": round(float(strike), 2),
+                                "expiration": exp_str,
+                                "dte": int(dte_c),
+                                "otm_pct": put_otm_pct,
+                                "today_vol": today_vol,
+                                "open_interest": oi_int,
+                                "vol_oi_ratio": vol_oi,
+                                "proj_vol_oi": proj_vol_oi,
+                                "vwap": round(vwap_v, 2),
+                                "last_price": round(lt_px, 2),
+                                "option_mark": round(opt_mark_c, 2),
+                                "option_pnl_pct": opt_pnl_c,
+                                "est_premium": float(prem),
+                                "execution_side": exec_side,
+                                "last_trade_et": _fmt_trade_et(lt.get("t")),
+                                "iv_pct": iv_pct_c,
+                            })
+
+                        # #1 Bearish Put Sweeps
+                        if sp * 0.65 <= strike <= sp * 1.05:
+                            is_pt1 = (today_vol >= t1_vol_a and prem >= t1_prem_a and vol_oi >= 1.25) or (
+                                today_vol >= t1_vol_b and prem >= t1_prem_b and vol_oi >= 0.65
+                            )
+                            is_pt2 = (not is_pt1) and (
+                                today_vol >= t2_vol and prem >= t2_prem and (vol_oi >= 0.45 or proj_vol_oi >= 1.50)
+                            )
+                            if is_pt1 or is_pt2:
+                                tk_put_cands.append({
+                                    "tier": 1 if is_pt1 else 2,
+                                    "ticker": tk,
+                                    "spot_price": round(float(sp), 2),
+                                    "day_change_pct": d_chg_tk_raw,
                                     "contract": c_sym,
                                     "strike": round(float(strike), 2),
                                     "expiration": exp_str,
                                     "dte": int(dte_c),
-                                    "otm_pct": otm_pct,
+                                    "otm_pct": put_otm_pct,
                                     "today_vol": today_vol,
                                     "open_interest": oi_int,
                                     "vol_oi_ratio": vol_oi,
+                                    "proj_vol_oi": proj_vol_oi,
                                     "vwap": round(vwap_v, 2),
                                     "last_price": round(lt_px, 2),
+                                    "option_mark": round(opt_mark_c, 2),
+                                    "option_pnl_pct": opt_pnl_c,
                                     "bid": round(bid_v, 2),
                                     "ask": round(ask_v, 2),
                                     "est_premium": float(prem),
                                     "execution_side": exec_side,
                                     "last_trade_et": _fmt_trade_et(lt.get("t")),
-                                }
-
-                    is_t1 = (today_vol >= 150 and prem >= 50_000 and vol_oi >= 1.25) or (
-                        today_vol >= 300 and prem >= 150_000 and vol_oi >= 0.65
-                    )
-                    is_t2 = (not is_t1) and (
-                        today_vol >= 100 and prem >= 35_000 and (vol_oi >= 0.45 or proj_vol_oi >= 1.50)
-                    )
-                    if not (is_t1 or is_t2):
-                        continue
-
-                    tk_cands.append({
-                        "tier": 1 if is_t1 else 2,
-                        "ticker": tk,
-                        "spot_price": round(float(sp), 2),
-                        "day_change_pct": day_change_pct_map.get(tk),
-                        "contract": c_sym,
-                        "strike": round(float(strike), 2),
-                        "expiration": exp_str,
-                        "dte": int(dte_c),
-                        "otm_pct": otm_pct,
-                        "today_vol": today_vol,
-                        "open_interest": oi_int,
-                        "vol_oi_ratio": vol_oi,
-                        "proj_vol_oi": proj_vol_oi,
-                        "vwap": round(vwap_v, 2),
-                        "last_price": round(lt_px, 2),
-                        "bid": round(bid_v, 2),
-                        "ask": round(ask_v, 2),
-                        "est_premium": float(prem),
-                        "trade_count": int(float(db.get("n") or 0)),
-                        "execution_side": exec_side,
-                        "last_trade_et": _fmt_trade_et(lt.get("t")),
-                        "iv_pct": round(float(iv_v) * 100.0, 1) if (isinstance(iv_v, float) and math.isfinite(iv_v) and iv_v > 0) else None,
-                    })
+                                    "iv_pct": iv_pct_c,
+                                })
 
                 if tk_cands:
                     tk_today_tot = today_call_vol + today_put_vol
@@ -1691,6 +2201,83 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                         lead["is_etf"] = lead["sector"] == "Index / ETF"
                         ticker_leads.append(lead)
 
+                # Accumulate #7 Sector Rotation Money-Flow (includes ETFs cleanly in Index / ETF bucket)
+                tk_today_tot_all = today_call_vol + today_put_vol
+                if tk_today_tot_all > 0:
+                    cur_vel_by_tk[tk] = {
+                        "call_vol": int(today_call_vol),
+                        "put_vol": int(today_put_vol),
+                        "call_prem": round(float(today_call_prem), 0),
+                        "put_prem": round(float(today_put_prem), 0),
+                        "spot": round(float(sp), 2),
+                        "sn_cnt": int(today_snap_cnt),
+                        "top_contract": top_any_contract,
+                        "sector": sec_tk,
+                        "day_change_pct": d_chg_tk_raw,
+                        "call_wall": None,
+                        "put_wall": None,
+                        "net_gex": 0.0,
+                        "is_etf": bool(skip_flow or sec_tk == "Index / ETF"),
+                    }
+                    tk_cpct_all = round((today_call_vol / max(1, tk_today_tot_all)) * 100.0, 1)
+                    tk_ppct_all = round(100.0 - tk_cpct_all, 1)
+                    net_tk_prem = float(today_call_prem - today_put_prem)
+                    s_rec = sector_agg.setdefault(sec_tk, {
+                        "sector": sec_tk,
+                        "call_prem": 0.0,
+                        "put_prem": 0.0,
+                        "call_vol": 0,
+                        "put_vol": 0,
+                        "bull_tickers": 0,
+                        "bear_tickers": 0,
+                        "tickers_count": 0,
+                        "top_ticker": "",
+                        "top_ticker_abs_net": 0.0,
+                        "top_ticker_net": 0.0,
+                    })
+                    s_rec["call_prem"] += float(today_call_prem)
+                    s_rec["put_prem"] += float(today_put_prem)
+                    s_rec["call_vol"] += int(today_call_vol)
+                    s_rec["put_vol"] += int(today_put_vol)
+                    s_rec["tickers_count"] += 1
+                    if tk_cpct_all >= 55.0:
+                        s_rec["bull_tickers"] += 1
+                    elif tk_ppct_all >= 55.0:
+                        s_rec["bear_tickers"] += 1
+                    if abs(net_tk_prem) > s_rec["top_ticker_abs_net"]:
+                        s_rec["top_ticker_abs_net"] = abs(net_tk_prem)
+                        s_rec["top_ticker"] = tk
+                        s_rec["top_ticker_net"] = net_tk_prem
+
+                    # #7 Price-vs-Flow Divergences
+                    if not skip_flow:
+                        if d_chg_tk_f <= -0.75 and tk_cpct_all >= 68.0 and today_call_prem >= 120_000:
+                            divergence_leads.append({
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_tk_raw,
+                                "div_type": "BULLISH_DIV",
+                                "div_label": "🟢 RED STOCK / WHALE CALLS",
+                                "call_prem": float(round(today_call_prem, 0)),
+                                "put_prem": float(round(today_put_prem, 0)),
+                                "ticker_call_pct": tk_cpct_all,
+                                "sector": sec_tk,
+                                "score": round(min(99.0, 50.0 + abs(d_chg_tk_f) * 5.0 + min(30.0, math.log10(max(10_000.0, today_call_prem)) * 5.0)), 1),
+                            })
+                        elif d_chg_tk_f >= 0.75 and tk_ppct_all >= 60.0 and today_put_prem >= 120_000:
+                            divergence_leads.append({
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_tk_raw,
+                                "div_type": "BEARISH_DIV",
+                                "div_label": "🔴 GREEN STOCK / WHALE PUTS",
+                                "call_prem": float(round(today_call_prem, 0)),
+                                "put_prem": float(round(today_put_prem, 0)),
+                                "ticker_put_pct": tk_ppct_all,
+                                "sector": sec_tk,
+                                "score": round(min(99.0, 50.0 + abs(d_chg_tk_f) * 5.0 + min(30.0, math.log10(max(10_000.0, today_put_prem)) * 5.0)), 1),
+                            })
+
                 if not rows:
                     continue
                 cdf = pd.DataFrame(rows)
@@ -1699,18 +2286,227 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                     saved_records.append(rec)
                     alpaca_success_syms.add(tk)
 
+                    cw_val = float(rec.get("call_wall") or 0.0)
+                    pw_val = float(rec.get("put_wall") or 0.0)
+                    gf_val = float(rec.get("gamma_flip") or 0.0) if rec.get("gamma_flip") else None
+                    mp_val = float(rec.get("max_pain") or 0.0)
+                    ng_val = float(rec.get("net_gex") or 0.0)
+                    opex_gex_v = float(rec.get("opex_gex_pct") or 0.0)
+                    tk_tot_g = today_call_vol + today_put_vol
+                    tk_cpct_g = round((today_call_vol / max(1, tk_tot_g)) * 100.0, 1) if tk_tot_g > 0 else 50.0
+                    tk_ppct_g = round(100.0 - tk_cpct_g, 1)
+                    d_chg_raw = day_change_pct_map.get(tk)
+                    d_chg_g = float(d_chg_raw) if d_chg_raw is not None else 0.0
+                    base_info = baseline_map.get(tk) or {}
+                    if tk in cur_vel_by_tk:
+                        cur_vel_by_tk[tk]["call_wall"] = round(cw_val, 2) if cw_val > 0 else None
+                        cur_vel_by_tk[tk]["put_wall"] = round(pw_val, 2) if pw_val > 0 else None
+                        cur_vel_by_tk[tk]["net_gex"] = round(ng_val, 2)
+
+                    # #1 Bearish Put Sweeps & Downside Breakdowns
+                    if (not skip_flow) and tk_put_cands and tk_ppct_g >= 45.0:
+                        pw_broken = bool(pw_val > 0 and sp <= pw_val)
+                        pw_dist_pct = round(((sp - pw_val) / max(sp, 1e-4)) * 100.0, 2) if pw_val > 0 else None
+                        for pnd in tk_put_cands:
+                            sc_p = 34.0
+                            sc_p += min(24.0, max(0.0, (math.log10(max(10_000.0, pnd["est_premium"])) - 4.0) * 10.5))
+                            sc_p += min(13.0, pnd["vol_oi_ratio"] * 4.2)
+                            sc_p += 12.0 if pnd["execution_side"] == "ASK_SIDE" else (6.0 if pnd["execution_side"] == "ABOVE_MID" else 0.0)
+                            sc_p += min(8.0, max(0.0, (tk_ppct_g - 45.0) * 0.22))
+                            sc_p += 5.0 if d_chg_g <= -0.5 else 0.0
+                            sc_p += 7.0 if pw_broken else 0.0
+                            sc_p += 5.0 if ng_val < 0 else 0.0
+                            sc_p += 5.0 if pnd["tier"] == 1 else 0.0
+                            pnd["score"] = round(max(40.0, min(99.0, sc_p)), 1)
+                        tk_put_cands.sort(key=lambda x: (x["tier"] == 1, x["score"], x["est_premium"]), reverse=True)
+                        p_lead = tk_put_cands[0]
+                        if pw_broken:
+                            bd_lbl = "💥 PUT WALL BREAK"
+                        elif ng_val < 0 and d_chg_g <= -0.75:
+                            bd_lbl = "⚡ NEG-GEX CRASH"
+                        else:
+                            bd_lbl = "🩸 PUT SWEEP"
+                        p_lead["put_wall"] = round(pw_val, 2) if pw_val > 0 else None
+                        p_lead["pw_dist_pct"] = pw_dist_pct
+                        p_lead["net_gex"] = round(ng_val, 2)
+                        p_lead["ticker_put_pct"] = tk_ppct_g
+                        p_lead["ticker_today_vol"] = int(tk_tot_g)
+                        p_lead["breakdown_label"] = bd_lbl
+                        p_lead["sector"] = sec_tk
+                        p_lead["extra_unusual_puts"] = max(0, len(tk_put_cands) - 1)
+                        bearish_put_leads.append(p_lead)
+
+                    # #2 Smart-Money Bullish Put Sellers (Floor Builders)
+                    if (not skip_flow) and tk_put_sell_cands:
+                        for ps in tk_put_sell_cands:
+                            near_pw = bool(pw_val > 0 and abs(ps["strike"] - pw_val) / max(sp, 1e-4) <= 0.03)
+                            sc_ps = 36.0
+                            sc_ps += min(24.0, max(0.0, (math.log10(max(10_000.0, ps["est_premium"])) - 4.0) * 10.5))
+                            sc_ps += min(12.0, ps["vol_oi_ratio"] * 4.0)
+                            sc_ps += 10.0 if d_chg_g <= -0.3 else (4.0 if d_chg_g <= 0.5 else 0.0)
+                            sc_ps += 10.0 if near_pw else 0.0
+                            sc_ps += 5.0 if ng_val > 0 else 0.0
+                            ps["score"] = round(max(42.0, min(99.0, sc_ps)), 1)
+                            ps["_near_pw"] = near_pw
+                        tk_put_sell_cands.sort(key=lambda x: (x["score"], x["est_premium"]), reverse=True)
+                        ps_lead = tk_put_sell_cands[0]
+                        near_pw_flag = bool(ps_lead.pop("_near_pw", False))
+                        if d_chg_g <= -0.5:
+                            fl_lbl = "🛡️ DIP FLOOR BUILDER"
+                        elif near_pw_flag:
+                            fl_lbl = "🧱 DEFENDING PUT WALL"
+                        else:
+                            fl_lbl = "🏦 BULLISH PUT WRITE"
+                        ps_lead["put_wall"] = round(pw_val, 2) if pw_val > 0 else None
+                        ps_lead["floor_label"] = fl_lbl
+                        ps_lead["ticker_call_pct"] = tk_cpct_g
+                        ps_lead["ticker_today_vol"] = int(tk_tot_g)
+                        ps_lead["sector"] = sec_tk
+                        put_seller_leads.append(ps_lead)
+
+                    # #3 Stealth Whale Accumulation (Big Flow, Flat Price)
+                    if (not skip_flow) and tk_stealth_cands:
+                        aligned_st = [
+                            stc for stc in tk_stealth_cands
+                            if (stc["direction"] == "BULLISH" and tk_cpct_g >= 58.0)
+                            or (stc["direction"] == "BEARISH" and tk_ppct_g >= 55.0)
+                        ]
+                        if aligned_st:
+                            for stc in aligned_st:
+                                sc_st = 38.0
+                                sc_st += max(0.0, 14.0 - abs(d_chg_g) * 9.0)
+                                sc_st += min(24.0, max(0.0, (math.log10(max(10_000.0, stc["est_premium"])) - 4.0) * 10.5))
+                                sc_st += min(13.0, stc["vol_oi_ratio"] * 4.5)
+                                sc_st += 10.0 if stc["execution_side"] == "ASK_SIDE" else 4.0
+                                stc["score"] = round(max(42.0, min(99.0, sc_st)), 1)
+                            aligned_st.sort(key=lambda x: (x["score"], x["est_premium"]), reverse=True)
+                            st_lead = aligned_st[0]
+                            st_lead["coil_label"] = "🧲 FLAT COIL" if abs(d_chg_g) <= 0.5 else "🤫 STEALTH LOAD"
+                            st_lead["ticker_call_pct"] = tk_cpct_g
+                            st_lead["ticker_put_pct"] = tk_ppct_g
+                            st_lead["ticker_today_vol"] = int(tk_tot_g)
+                            st_lead["sector"] = sec_tk
+                            stealth_leads.append(st_lead)
+
+                    # #4 Live IV Surge / Rumor & Leak Detector
+                    if (not skip_flow) and base_info.get("atm_iv_30d") and rec.get("atm_iv_30d"):
+                        try:
+                            base_iv = float(base_info["atm_iv_30d"])
+                            now_iv = float(rec["atm_iv_30d"])
+                            if 0.10 <= base_iv <= 2.2 and 0.10 <= now_iv <= 2.5:
+                                iv_chg_pts = round((now_iv - base_iv) * 100.0, 1)
+                                iv_rel_pct = round(((now_iv - base_iv) / max(base_iv, 0.05)) * 100.0, 1)
+                                if iv_chg_pts >= 3.0 and iv_rel_pct >= 8.0 and tk_tot_g >= iv_min_vol:
+                                    iv_90 = float(rec.get("iv_90d") or 0.0)
+                                    backwardation = bool(iv_90 > 0 and now_iv > iv_90 * 1.03)
+                                    if iv_rel_pct >= 20.0 and abs(d_chg_g) <= 3.5:
+                                        iv_lbl = "🚨 RUMOR / EVENT POP"
+                                    elif iv_rel_pct >= 15.0:
+                                        iv_lbl = "🔥 VOL EXPANSION"
+                                    else:
+                                        iv_lbl = "⚡ IV BIDDING UP"
+                                    sc_iv = min(99.0, max(45.0, 42.0 + iv_chg_pts * 2.1 + iv_rel_pct * 0.7 + (8.0 if backwardation else 0.0)))
+                                    iv_surge_leads.append({
+                                        "ticker": tk,
+                                        "spot_price": round(float(sp), 2),
+                                        "day_change_pct": d_chg_raw,
+                                        "iv_now_pct": round(now_iv * 100.0, 1),
+                                        "iv_base_pct": round(base_iv * 100.0, 1),
+                                        "iv_chg_pts": iv_chg_pts,
+                                        "iv_rel_pct": iv_rel_pct,
+                                        "backwardation": backwardation,
+                                        "iv_label": iv_lbl,
+                                        "top_contract": top_any_contract,
+                                        "ticker_today_vol": int(tk_tot_g),
+                                        "ticker_call_pct": tk_cpct_g,
+                                        "sector": sec_tk,
+                                        "score": round(sc_iv, 1),
+                                    })
+                        except Exception:
+                            pass
+
+                    # #5 Live Gamma Flip Crossovers & OpEx Pin Magnets
+                    if not skip_flow:
+                        base_sp = float(base_info.get("spot_price") or 0.0)
+                        if base_sp <= 0 and d_chg_raw is not None and abs(d_chg_g) < 95.0:
+                            base_sp = sp / max(0.05, 1.0 + d_chg_g / 100.0)
+                        fp_ev = None
+                        if gf_val and gf_val > 0 and tk_tot_g >= 400:
+                            gf_dist_abs = abs((sp - gf_val) / max(sp, 1e-4)) * 100.0
+                            if base_sp > gf_val >= sp:
+                                fp_ev = ("FLIP_BEAR", "🔴 FLIPPED NEG-GEX", gf_val, round(((sp - gf_val) / max(sp, 1e-4)) * 100.0, 2), 92.0)
+                            elif base_sp > 0 and base_sp < gf_val <= sp:
+                                fp_ev = ("FLIP_BULL", "🟢 FLIPPED LONG-GEX", gf_val, round(((sp - gf_val) / max(sp, 1e-4)) * 100.0, 2), 90.0)
+                            elif gf_dist_abs <= 0.75:
+                                fp_ev = ("AT_FLIP", "⚡ TESTING GAMMA FLIP", gf_val, round(((sp - gf_val) / max(sp, 1e-4)) * 100.0, 2), 82.0 - gf_dist_abs * 10.0)
+                        if fp_ev is None and ng_val > 0 and (opex_gex_v >= 25.0 or tk_tot_g >= 1500):
+                            pin_cands = []
+                            if cw_val > 0:
+                                pin_cands.append(("PIN_CW", "🧲 CALL WALL PIN", cw_val, abs((sp - cw_val) / max(sp, 1e-4)) * 100.0))
+                            if pw_val > 0:
+                                pin_cands.append(("PIN_PW", "🧲 PUT WALL PIN", pw_val, abs((sp - pw_val) / max(sp, 1e-4)) * 100.0))
+                            if mp_val > 0:
+                                pin_cands.append(("PIN_MP", "🧲 MAX PAIN PIN", mp_val, abs((sp - mp_val) / max(sp, 1e-4)) * 100.0))
+                            pin_cands = [pc for pc in pin_cands if pc[3] <= 0.65]
+                            if pin_cands:
+                                pin_cands.sort(key=lambda x: x[3])
+                                et_p, lb_p, lv_p, ad_p = pin_cands[0]
+                                fp_ev = (et_p, lb_p, lv_p, round(((sp - lv_p) / max(sp, 1e-4)) * 100.0, 2), 78.0 - ad_p * 18.0 + min(12.0, opex_gex_v * 0.16))
+                        if fp_ev is not None:
+                            et_p, lb_p, lv_p, sd_p, sc_fp = fp_ev
+                            sc_fp += min(8.0, math.log10(max(100.0, tk_tot_g)) * 1.4)
+                            flip_pin_leads.append({
+                                "ticker": tk,
+                                "spot_price": round(float(sp), 2),
+                                "day_change_pct": d_chg_raw,
+                                "event_type": et_p,
+                                "event_label": lb_p,
+                                "key_level": round(float(lv_p), 2),
+                                "dist_pct": sd_p,
+                                "gamma_flip": round(gf_val, 2) if gf_val else None,
+                                "call_wall": round(cw_val, 2) if cw_val > 0 else None,
+                                "put_wall": round(pw_val, 2) if pw_val > 0 else None,
+                                "max_pain": round(mp_val, 2) if mp_val > 0 else None,
+                                "net_gex": round(ng_val, 2),
+                                "opex_gex_pct": round(opex_gex_v, 1),
+                                "ticker_today_vol": int(tk_tot_g),
+                                "ticker_call_pct": tk_cpct_g,
+                                "sector": sec_tk,
+                                "score": round(max(45.0, min(99.0, sc_fp)), 1),
+                            })
+
+                    # #6 Upside Cap / Call Writers (BID_SIDE calls into strength)
+                    if (not skip_flow) and tk_call_write_cands:
+                        for cwr in tk_call_write_cands:
+                            near_cw = bool(cw_val > 0 and abs(cwr["strike"] - cw_val) / max(sp, 1e-4) <= 0.03)
+                            sc_cw = 36.0
+                            sc_cw += min(24.0, max(0.0, (math.log10(max(10_000.0, cwr["est_premium"])) - 4.0) * 10.5))
+                            sc_cw += min(12.0, cwr["vol_oi_ratio"] * 4.0)
+                            sc_cw += 10.0 if d_chg_g >= 0.3 else (4.0 if d_chg_g >= -0.3 else 0.0)
+                            sc_cw += 10.0 if near_cw else 0.0
+                            sc_cw += 4.0 if cw_val > 0 and sp >= cw_val * 0.985 else 0.0
+                            cwr["score"] = round(max(42.0, min(99.0, sc_cw)), 1)
+                            cwr["_near_cw"] = near_cw
+                        tk_call_write_cands.sort(key=lambda x: (x["score"], x["est_premium"]), reverse=True)
+                        cw_lead = tk_call_write_cands[0]
+                        near_cw_flag = bool(cw_lead.pop("_near_cw", False))
+                        if near_cw_flag:
+                            cap_lbl = "🧱 CAPPING AT WALL"
+                        elif d_chg_g >= 0.5:
+                            cap_lbl = "⚠️ SELLING INTO RALLY"
+                        else:
+                            cap_lbl = "📉 CALL OVERWRITE"
+                        cw_lead["call_wall"] = round(cw_val, 2) if cw_val > 0 else None
+                        cw_lead["cap_label"] = cap_lbl
+                        cw_lead["ticker_call_pct"] = tk_cpct_g
+                        cw_lead["ticker_today_vol"] = int(tk_tot_g)
+                        cw_lead["sector"] = sec_tk
+                        call_writer_leads.append(cw_lead)
+
                     # Live Gamma Squeeze Detector (strictly since 9:30 AM ET open, zero extra API calls)
                     if (not skip_flow) and short_dte_top_call is not None and rec.get("call_wall"):
-                        cw_val = float(rec.get("call_wall") or 0.0)
-                        gf_val = float(rec.get("gamma_flip") or 0.0) if rec.get("gamma_flip") else None
-                        ng_val = float(rec.get("net_gex") or 0.0)
-                        opex_gex_v = float(rec.get("opex_gex_pct") or 0.0)
                         cw_dist_pct = round(((cw_val - sp) / max(sp, 1e-4)) * 100.0, 2)
                         gf_dist_pct = round(((sp - gf_val) / max(sp, 1e-4)) * 100.0, 2) if (gf_val and gf_val > 0) else None
-                        tk_tot_g = today_call_vol + today_put_vol
-                        tk_cpct_g = round((today_call_vol / max(1, tk_tot_g)) * 100.0, 1)
-                        d_chg_raw = day_change_pct_map.get(tk)
-                        d_chg_g = float(d_chg_raw) if d_chg_raw is not None else 0.0
                         sd_share_pct = round((short_dte_call_vol / max(1, today_call_vol)) * 100.0, 1)
 
                         wall_trig = (-4.5 <= cw_dist_pct <= 3.5)
@@ -1719,13 +2515,13 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
                             cw_val > 0
                             and d_chg_g >= -0.75
                             and tk_cpct_g >= 60.0
-                            and short_dte_call_vol >= 300
-                            and short_dte_call_prem >= 35_000
+                            and short_dte_call_vol >= g_min_vol
+                            and short_dte_call_prem >= g_min_prem
                             and (wall_trig or neg_gex_trig)
                         ):
                             is_g_strict = (
-                                (-3.5 <= cw_dist_pct <= 2.5 and short_dte_call_vol >= 600 and short_dte_call_prem >= 75_000 and tk_cpct_g >= 65.0 and d_chg_g >= 0.0)
-                                or (cw_dist_pct <= 0.0 and short_dte_call_prem >= 100_000 and tk_cpct_g >= 62.0 and d_chg_g >= 0.5)
+                                (-3.5 <= cw_dist_pct <= 2.5 and short_dte_call_vol >= g_strict_vol and short_dte_call_prem >= g_strict_prem and tk_cpct_g >= 65.0 and d_chg_g >= 0.0)
+                                or (cw_dist_pct <= 0.0 and short_dte_call_prem >= max(35_000, int(round(100_000 * early_scale))) and tk_cpct_g >= 62.0 and d_chg_g >= 0.5)
                             )
                             g_sc = 34.0
                             if -3.0 <= cw_dist_pct <= 0.0:
@@ -1923,11 +2719,13 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
 
             ticker_leads.sort(key=lambda x: (x["tier"] == 1, x["score"], x["est_premium"]), reverse=True)
             top_10_bullish = ticker_leads[:10]
+            done_et = datetime.datetime.now(et_zone)
+            done_et_lbl = done_et.strftime("%I:%M %p ET").lstrip("0")
             live_unusual_bullish = {
                 "session_date": today_et_str,
                 "since_label": "Since 9:30 AM ET Open",
-                "updated_at_et": now_et.strftime("%I:%M %p ET").lstrip("0"),
-                "mins_since_open": int(round(mins_since_open)),
+                "updated_at_et": done_et_lbl,
+                "mins_since_open": int(round(actual_mins)),
                 "tickers_scanned": len(contracts_by_tk),
                 "total_qualifying_tickers": len(ticker_leads),
                 "strict_count": sum(1 for x in top_10_bullish if x["tier"] == 1),
@@ -2050,58 +2848,535 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
 
             gamma_leads.sort(key=lambda x: (x["tier"] == 1, x["score"], x["short_dte_call_prem"]), reverse=True)
             top_10_gamma = gamma_leads[:10]
+            done_et_g = datetime.datetime.now(et_zone)
             live_gamma_squeeze = {
                 "session_date": today_et_str,
                 "since_label": "Since 9:30 AM ET Open",
-                "updated_at_et": now_et.strftime("%I:%M %p ET").lstrip("0"),
-                "mins_since_open": int(round(mins_since_open)),
+                "updated_at_et": done_et_g.strftime("%I:%M %p ET").lstrip("0"),
+                "mins_since_open": int(round(actual_mins)),
                 "tickers_scanned": len(contracts_by_tk),
                 "total_qualifying_tickers": len(gamma_leads),
                 "strict_count": sum(1 for x in top_10_gamma if x["tier"] == 1),
                 "top_10": top_10_gamma,
             }
-        except Exception as e:
-            print(f"[RTH Options Refresh] Alpaca wave warning: {e}")
 
-    # Path B: Tradier Production real-time fallback -> YFinance if any top-25 tickers missed Alpaca
-    missing_top = [tk for tk in targets[:25] if tk not in alpaca_success_syms]
-    if missing_top:
-        def _fallback_worker(tk):
-            if tradier_client is not None and tradier_client.is_configured():
+            _upd_lbl_all = done_et_g.strftime("%I:%M %p ET").lstrip("0")
+            _base_meta = {
+                "session_date": today_et_str,
+                "since_label": "Since 9:30 AM ET Open",
+                "updated_at_et": _upd_lbl_all,
+                "mins_since_open": int(round(actual_mins)),
+                "tickers_scanned": len(contracts_by_tk),
+            }
+
+            # #1 Bearish Put Sweeps
+            bearish_put_leads.sort(key=lambda x: (x["tier"] == 1, x["score"], x["est_premium"]), reverse=True)
+            top_10_bearish = bearish_put_leads[:10]
+            live_unusual_bearish = {
+                **_base_meta,
+                "total_qualifying_tickers": len(bearish_put_leads),
+                "strict_count": sum(1 for x in top_10_bearish if x["tier"] == 1),
+                "top_10": top_10_bearish,
+            }
+
+            # #2 Bullish Put Sellers
+            put_seller_leads.sort(key=lambda x: (x["score"], x["est_premium"]), reverse=True)
+            top_10_put_sellers = put_seller_leads[:10]
+            live_put_sellers = {
+                **_base_meta,
+                "total_qualifying_tickers": len(put_seller_leads),
+                "top_10": top_10_put_sellers,
+            }
+
+            # #3 Stealth Whale Accumulation (enrich wave_count from tape_by_tk if seen)
+            for st_it in stealth_leads:
+                t_st = tape_by_tk.get(st_it["ticker"])
+                st_it["wave_count"] = len(t_st.get("waves") or []) if isinstance(t_st, dict) else 0
+            stealth_leads.sort(key=lambda x: (x["score"], x["est_premium"]), reverse=True)
+            top_10_stealth = stealth_leads[:10]
+            live_stealth_accumulation = {
+                **_base_meta,
+                "total_qualifying_tickers": len(stealth_leads),
+                "bullish_count": sum(1 for x in top_10_stealth if x["direction"] == "BULLISH"),
+                "bearish_count": sum(1 for x in top_10_stealth if x["direction"] == "BEARISH"),
+                "top_10": top_10_stealth,
+            }
+
+            # #4 Live IV Surge
+            iv_surge_leads.sort(key=lambda x: (x["score"], x["iv_chg_pts"]), reverse=True)
+            top_10_iv = iv_surge_leads[:10]
+            live_iv_surge = {
+                **_base_meta,
+                "total_qualifying_tickers": len(iv_surge_leads),
+                "top_10": top_10_iv,
+            }
+
+            # #5 Live Gamma Flip Crossovers & OpEx Pin Magnets
+            flip_pin_leads.sort(key=lambda x: (x["event_type"].startswith("FLIP"), x["score"]), reverse=True)
+            top_10_fp = flip_pin_leads[:10]
+            live_gamma_flip_pins = {
+                **_base_meta,
+                "total_qualifying_tickers": len(flip_pin_leads),
+                "flip_count": sum(1 for x in top_10_fp if x["event_type"].startswith("FLIP") or x["event_type"] == "AT_FLIP"),
+                "pin_count": sum(1 for x in top_10_fp if x["event_type"].startswith("PIN_")),
+                "top_10": top_10_fp,
+            }
+
+            # #6 Call Writers (Upside Cap)
+            call_writer_leads.sort(key=lambda x: (x["score"], x["est_premium"]), reverse=True)
+            top_10_cw = call_writer_leads[:10]
+            live_call_writers = {
+                **_base_meta,
+                "total_qualifying_tickers": len(call_writer_leads),
+                "top_10": top_10_cw,
+            }
+
+            # #7 Live Sector Rotation & Price-vs-Flow Divergences
+            tot_mkt_call_prem = sum(v["call_prem"] for v in sector_agg.values())
+            tot_mkt_put_prem = sum(v["put_prem"] for v in sector_agg.values())
+            sectors_out = []
+            for s_rec in sector_agg.values():
+                s_tot = s_rec["call_prem"] + s_rec["put_prem"]
+                if s_tot <= 0:
+                    continue
+                s_net = s_rec["call_prem"] - s_rec["put_prem"]
+                s_cpct = round((s_rec["call_prem"] / max(1.0, s_tot)) * 100.0, 1)
+                sectors_out.append({
+                    "sector": s_rec["sector"],
+                    "call_prem": round(s_rec["call_prem"], 0),
+                    "put_prem": round(s_rec["put_prem"], 0),
+                    "net_prem": round(s_net, 0),
+                    "total_prem": round(s_tot, 0),
+                    "call_pct": s_cpct,
+                    "call_vol": s_rec["call_vol"],
+                    "put_vol": s_rec["put_vol"],
+                    "bull_tickers": s_rec["bull_tickers"],
+                    "bear_tickers": s_rec["bear_tickers"],
+                    "tickers_count": s_rec["tickers_count"],
+                    "top_ticker": s_rec["top_ticker"],
+                    "top_ticker_net": round(s_rec["top_ticker_net"], 0),
+                })
+            sectors_out.sort(key=lambda x: abs(x["net_prem"]), reverse=True)
+            divergence_leads.sort(key=lambda x: (x["score"], max(x["call_prem"], x["put_prem"])), reverse=True)
+            live_sector_rotation = {
+                **_base_meta,
+                "total_qualifying_tickers": len(sectors_out),
+                "total_call_prem": round(tot_mkt_call_prem, 0),
+                "total_put_prem": round(tot_mkt_put_prem, 0),
+                "net_prem": round(tot_mkt_call_prem - tot_mkt_put_prem, 0),
+                "sectors": sectors_out[:12],
+                "divergences": divergence_leads[:10],
+            }
+
+            # ------------------------------------------------------------------
+            # #8 (UPGRADE #2): LAST 10-MIN VELOCITY TAPE (ΔVol / Δ$ / Pace Accel)
+            # ------------------------------------------------------------------
+            now_ts_v = time.time()
+            vel_tape = {"session_date": today_et_str, "snapshots": []}
+            if os.path.exists(RTH_VELOCITY_TAPE_PATH):
                 try:
-                    cdf, sp = tradier_client.get_option_chain_df(
-                        tk,
-                        max_dte=50,
-                        include_far_iv90=True,
-                        max_expirations=6,
-                        spot_hint=spot_hints.get(tk, 0.0),
-                        priority="background",
-                    )
-                    if cdf is not None and not cdf.empty and sp > 0:
-                        rec = od.process_single_chain(tk, cdf, sp, latest_date, prev_skew_map=prev_skew_map)
-                        if rec:
-                            return rec
+                    with open(RTH_VELOCITY_TAPE_PATH, "r") as vf:
+                        loaded_vt = json.load(vf)
+                    if isinstance(loaded_vt, dict) and loaded_vt.get("session_date") == today_et_str:
+                        vel_tape = loaded_vt
                 except Exception:
                     pass
+            prev_snaps = [s for s in (vel_tape.get("snapshots") or []) if isinstance(s, dict) and isinstance(s.get("by_ticker"), dict)]
+            cands_10 = [s for s in prev_snaps if 45.0 <= (now_ts_v - float(s.get("ts") or 0.0)) <= 1500.0]
+            if cands_10:
+                ref_snap = min(cands_10, key=lambda s: abs((now_ts_v - float(s.get("ts") or 0.0)) - 600.0))
+            else:
+                cands_fb = [s for s in prev_snaps if (now_ts_v - float(s.get("ts") or 0.0)) >= 15.0]
+                ref_snap = cands_fb[0] if cands_fb else None
+
+            ref_bt = ref_snap.get("by_ticker") if ref_snap else {}
+            global_has_delta = ref_snap is not None
+            global_win_min = max(0.5, round((now_ts_v - float(ref_snap.get("ts") or now_ts_v)) / 60.0, 1)) if ref_snap else 10.0
+            ref_time_et = str(ref_snap.get("time_et") or "") if ref_snap else ""
+
+            compact_cur_bt = {
+                tk_v: {
+                    "call_vol": info["call_vol"],
+                    "put_vol": info["put_vol"],
+                    "call_prem": info["call_prem"],
+                    "put_prem": info["put_prem"],
+                    "spot": info["spot"],
+                    "sn_cnt": int(info.get("sn_cnt") or 0),
+                }
+                for tk_v, info in cur_vel_by_tk.items()
+            }
+            prev_snaps.append({
+                "ts": round(now_ts_v, 1),
+                "time_et": _upd_lbl_all,
+                "by_ticker": compact_cur_bt,
+            })
+            vel_tape["session_date"] = today_et_str
+            vel_tape["snapshots"] = prev_snaps[-12:]
             try:
-                cdf, sp = _fetch_yfinance_chain(tk, spot_hints.get(tk, 0.0))
+                os.makedirs(DATA_DIR, exist_ok=True)
+                tmp_vt = RTH_VELOCITY_TAPE_PATH + ".tmp"
+                with open(tmp_vt, "w") as vf:
+                    json.dump(vel_tape, vf)
+                os.replace(tmp_vt, RTH_VELOCITY_TAPE_PATH)
+            except Exception as _ve:
+                print(f"[RTH Velocity Tape] Save warning: {_ve}", flush=True)
+
+            vel_metrics_by_tk: Dict[str, Dict[str, Any]] = {}
+            velocity_leads: List[Dict[str, Any]] = []
+            scale_win_v = max(0.25, global_win_min / 10.0) if (global_has_delta and global_win_min < 3.0) else 1.0
+            vel_min_vol = max(40, int(round(150 * scale_win_v)))
+            vel_min_prem = max(10_000, int(round(35_000 * scale_win_v)))
+
+            for tk_v, info in cur_vel_by_tk.items():
+                cur_cv = int(info["call_vol"])
+                cur_pv = int(info["put_vol"])
+                cur_cp = float(info["call_prem"])
+                cur_pp = float(info["put_prem"])
+                cur_sp = float(info["spot"])
+                prev_v = ref_bt.get(tk_v) if ref_snap else None
+
+                cur_sn_cnt = int(info.get("sn_cnt") or 0)
+                prev_sn_cnt = int(prev_v.get("sn_cnt") or -1) if isinstance(prev_v, dict) else -1
+                coverage_ok = (
+                    isinstance(prev_v, dict)
+                    and prev_sn_cnt > 0
+                    and abs(cur_sn_cnt - prev_sn_cnt) <= 1
+                )
+
+                if coverage_ok:
+                    d_cv_raw = cur_cv - int(prev_v.get("call_vol") or 0)
+                    d_pv_raw = cur_pv - int(prev_v.get("put_vol") or 0)
+                    d_v_raw = max(0, d_cv_raw) + max(0, d_pv_raw)
+                    tot_day_v = max(1, cur_cv + cur_pv)
+                    # Reject impossible single-scan missing-chunk artifacts (>45% of a 60m+ session in <=5m)
+                    is_artifact = (actual_mins >= 60.0 and global_win_min <= 5.0 and (d_v_raw / tot_day_v) > 0.45)
+                else:
+                    is_artifact = True
+
+                if coverage_ok and not is_artifact:
+                    has_d = True
+                    win_m = global_win_min
+                    d_cv = max(0, cur_cv - int(prev_v.get("call_vol") or 0))
+                    d_pv = max(0, cur_pv - int(prev_v.get("put_vol") or 0))
+                    d_v = d_cv + d_pv
+                    d_cp = max(0.0, cur_cp - float(prev_v.get("call_prem") or 0.0))
+                    d_pp = max(0.0, cur_pp - float(prev_v.get("put_prem") or 0.0))
+                    d_pr = d_cp + d_pp
+                    d_net = d_cp - d_pp
+                    prev_sp = float(prev_v.get("spot") or cur_sp)
+                    d_sp_pct = round(((cur_sp - prev_sp) / max(prev_sp, 1e-4)) * 100.0, 2)
+                    avg_rate = max(1.0, (cur_cv + cur_pv) / max(1.0, actual_mins))
+                    cur_rate = d_v / max(0.5, win_m)
+                    accel = round(min(12.0, cur_rate / avg_rate), 2)
+                else:
+                    has_d = False
+                    win_m = 10.0
+                    s10 = min(1.0, 10.0 / max(10.0, actual_mins))
+                    d_cv = int(round(cur_cv * s10))
+                    d_pv = int(round(cur_pv * s10))
+                    d_v = d_cv + d_pv
+                    d_cp = round(cur_cp * s10, 0)
+                    d_pp = round(cur_pp * s10, 0)
+                    d_pr = d_cp + d_pp
+                    d_net = d_cp - d_pp
+                    d_sp_pct = round(float(info.get("day_change_pct") or 0.0), 2)
+                    accel = 1.0
+
+                vel_metrics_by_tk[tk_v] = {
+                    "delta_10m_vol": int(d_v),
+                    "delta_10m_prem": round(float(d_pr), 0),
+                    "delta_10m_net_prem": round(float(d_net), 0),
+                    "delta_10m_window_min": win_m,
+                    "velocity_accel": accel,
+                    "has_delta_baseline": has_d,
+                }
+
+                if (not info.get("is_etf")) and d_v >= vel_min_vol and d_pr >= vel_min_prem:
+                    d_cpct = round((d_cv / max(1, d_v)) * 100.0, 1)
+                    if d_cpct >= 62.0:
+                        v_dir, v_dir_lbl = "CALL_SURGE", "🟢 CALL SURGE"
+                    elif d_cpct <= 38.0:
+                        v_dir, v_dir_lbl = "PUT_SURGE", "🔴 PUT SURGE"
+                    else:
+                        v_dir, v_dir_lbl = "TWO_WAY_BURST", "⚡ TWO-WAY BURST"
+                    if has_d and accel >= 1.5:
+                        p_lbl = f"🔥 {accel:.1f}× ACCEL"
+                    elif has_d:
+                        p_lbl = "⚡ LIVE BURST"
+                    else:
+                        p_lbl = "⏱️ 10M PACE"
+                    skew_mag = abs(d_cpct - 50.0)
+                    v_sc = (
+                        34.0
+                        + min(28.0, max(0.0, (math.log10(max(10_000.0, d_pr)) - 4.0) * 11.0))
+                        + min(18.0, max(0.0, (accel - 0.8) * 6.5) if has_d else 6.0)
+                        + min(10.0, skew_mag * 0.22)
+                        + min(8.0, abs(d_sp_pct) * 3.0)
+                    )
+                    velocity_leads.append({
+                        "ticker": tk_v,
+                        "spot_price": cur_sp,
+                        "day_change_pct": info.get("day_change_pct"),
+                        "delta_10m_vol": int(d_v),
+                        "delta_10m_call_vol": int(d_cv),
+                        "delta_10m_put_vol": int(d_pv),
+                        "delta_10m_prem": round(float(d_pr), 0),
+                        "delta_10m_net_prem": round(float(d_net), 0),
+                        "delta_10m_call_pct": d_cpct,
+                        "delta_spot_pct": d_sp_pct,
+                        "delta_10m_window_min": win_m,
+                        "velocity_accel": accel,
+                        "has_delta_baseline": has_d,
+                        "direction": v_dir,
+                        "direction_label": v_dir_lbl,
+                        "pace_label": p_lbl,
+                        "top_contract": info.get("top_contract"),
+                        "sector": info.get("sector") or "",
+                        "score": round(max(42.0, min(99.0, v_sc)), 1),
+                    })
+
+            velocity_leads.sort(key=lambda x: (x["has_delta_baseline"], x["score"], x["delta_10m_prem"]), reverse=True)
+            top_10_velocity = velocity_leads[:10]
+            live_velocity_surge = {
+                **_base_meta,
+                "has_delta_baseline": global_has_delta,
+                "window_min": global_win_min,
+                "baseline_time_et": ref_time_et,
+                "total_qualifying_tickers": len(velocity_leads),
+                "top_10": top_10_velocity,
+            }
+
+            # Attach velocity metrics to all ticker-level live scanner lists
+            for _lst_ref in (
+                ticker_leads, gamma_leads, bearish_put_leads, put_seller_leads,
+                stealth_leads, iv_surge_leads, flip_pin_leads, call_writer_leads,
+            ):
+                for _it in _lst_ref:
+                    _vm = vel_metrics_by_tk.get(str(_it.get("ticker") or ""))
+                    if _vm:
+                        _it.update(_vm)
+
+            # ------------------------------------------------------------------
+            # #9 (UPGRADE #1): LIVE SUPER-CONFLUENCE (Multi-Scanner Overlap)
+            # ------------------------------------------------------------------
+            conf_map: Dict[str, Dict[str, Any]] = {}
+
+            def _add_conf(item: dict, key: str, badge: str, polarity: str):
+                tk_c = str(item.get("ticker") or "").upper()
+                if not tk_c:
+                    return
+                cm = conf_map.setdefault(tk_c, {
+                    "ticker": tk_c,
+                    "signals": {},
+                    "scores": [],
+                    "best_contract": None,
+                    "best_prem": 0.0,
+                    "spot_price": item.get("spot_price"),
+                    "day_change_pct": item.get("day_change_pct"),
+                    "sector": item.get("sector") or "",
+                    "ticker_call_pct": item.get("ticker_call_pct"),
+                    "call_wall": item.get("call_wall"),
+                    "put_wall": item.get("put_wall"),
+                    "net_gex": item.get("net_gex"),
+                })
+                if key not in cm["signals"]:
+                    cm["signals"][key] = {"key": key, "badge": badge, "polarity": polarity}
+                    cm["scores"].append(float(item.get("score") or 70.0))
+                if not cm.get("spot_price") and item.get("spot_price"):
+                    cm["spot_price"] = item.get("spot_price")
+                if cm.get("day_change_pct") is None and item.get("day_change_pct") is not None:
+                    cm["day_change_pct"] = item.get("day_change_pct")
+                if not cm.get("sector") and item.get("sector"):
+                    cm["sector"] = item.get("sector")
+                if cm.get("ticker_call_pct") is None and item.get("ticker_call_pct") is not None:
+                    cm["ticker_call_pct"] = item.get("ticker_call_pct")
+                for _lk in ("call_wall", "put_wall", "net_gex"):
+                    if cm.get(_lk) is None and item.get(_lk) is not None:
+                        cm[_lk] = item.get(_lk)
+                prem_i = float(item.get("est_premium") or item.get("short_dte_call_prem") or item.get("call_prem") or 0.0)
+                if item.get("contract") and prem_i >= cm["best_prem"]:
+                    cm["best_prem"] = prem_i
+                    cm["best_contract"] = {
+                        "contract": item.get("contract"),
+                        "strike": item.get("strike"),
+                        "expiration": item.get("expiration"),
+                        "dte": item.get("dte"),
+                        "opt_code": item.get("opt_code") or ("P" if "P" in str(item.get("contract") or "")[6:13] else "C"),
+                        "est_premium": round(prem_i, 0),
+                    }
+
+            for _x in ticker_leads:
+                _add_conf(_x, "unusual", "🔥 Unusual Calls", "BULL")
+            for _x in gamma_leads:
+                _add_conf(_x, "gamma", "⚡ Gamma Squeeze", "BULL")
+            for _x in put_seller_leads:
+                _add_conf(_x, "put_sellers", "🏦 Put Sellers", "BULL")
+            for _x in bearish_put_leads:
+                _add_conf(_x, "bearish_puts", "🩸 Bearish Puts", "BEAR")
+            for _x in call_writer_leads:
+                _add_conf(_x, "call_writers", "⚠️ Call Writers", "BEAR")
+            for _x in stealth_leads:
+                if _x.get("direction") == "BEARISH":
+                    _add_conf(_x, "stealth", "🤫 Stealth Puts", "BEAR")
+                else:
+                    _add_conf(_x, "stealth", "🤫 Stealth Calls", "BULL")
+            for _x in iv_surge_leads:
+                _add_conf(_x, "iv_surge", "💣 IV Surge", "VOL")
+            for _x in flip_pin_leads:
+                et_f = str(_x.get("event_type") or "")
+                if et_f == "FLIP_BULL":
+                    _add_conf(_x, "flip_pins", "🟢 Flipped Long-GEX", "BULL")
+                elif et_f == "FLIP_BEAR":
+                    _add_conf(_x, "flip_pins", "🔴 Flipped Neg-GEX", "BEAR")
+                else:
+                    _add_conf(_x, "flip_pins", "🧲 Flip/Pin", "VOL")
+            for _x in divergence_leads:
+                if _x.get("div_type") == "BULLISH_DIV":
+                    _add_conf(_x, "divergence", "🟢 Red/Whale Calls", "BULL")
+                else:
+                    _add_conf(_x, "divergence", "🔴 Green/Whale Puts", "BEAR")
+
+            super_confluence_leads: List[Dict[str, Any]] = []
+            conf_tags_by_tk: Dict[str, List[str]] = {}
+            for tk_c, cm in conf_map.items():
+                sigs = list(cm["signals"].values())
+                sig_cnt = len(sigs)
+                if sig_cnt < 2:
+                    continue
+                conf_tags_by_tk[tk_c] = [s["badge"] for s in sigs]
+                bull_cnt = sum(1 for s in sigs if s["polarity"] == "BULL")
+                bear_cnt = sum(1 for s in sigs if s["polarity"] == "BEAR")
+                vol_cnt = sum(1 for s in sigs if s["polarity"] == "VOL")
+                if (bull_cnt >= 2 and bear_cnt == 0) or (bull_cnt >= 3 and bull_cnt > bear_cnt):
+                    align_k, align_lbl = "BULLISH_A_PLUS", "🏆 BULLISH A++"
+                elif (bear_cnt >= 2 and bull_cnt == 0) or (bear_cnt >= 3 and bear_cnt > bull_cnt):
+                    align_k, align_lbl = "BEARISH_A_PLUS", "🏆 BEARISH A++"
+                elif vol_cnt >= 1 and (bull_cnt >= 1 or bear_cnt >= 1) and not (bull_cnt >= 1 and bear_cnt >= 1):
+                    align_k, align_lbl = "VOL_REGIME", "⚡ VOL CONFLUENCE"
+                else:
+                    align_k, align_lbl = "BATTLEGROUND", "⚔️ BATTLEGROUND"
+
+                avg_sc = (sum(cm["scores"]) / len(cm["scores"])) if cm["scores"] else 70.0
+                vm_c = vel_metrics_by_tk.get(tk_c) or {}
+                d10_prem = float(vm_c.get("delta_10m_prem") or 0.0)
+                sc_conf = (
+                    48.0
+                    + min(30.0, sig_cnt * 10.0)
+                    + (10.0 if align_k in ("BULLISH_A_PLUS", "BEARISH_A_PLUS") else 4.0 if align_k == "VOL_REGIME" else 0.0)
+                    + min(10.0, avg_sc * 0.10)
+                    + (4.0 if d10_prem >= 50_000 else 0.0)
+                )
+                v_info_tk = cur_vel_by_tk.get(tk_c) or {}
+                super_confluence_leads.append({
+                    "ticker": tk_c,
+                    "spot_price": round(float(cm.get("spot_price") or v_info_tk.get("spot") or 0.0), 2),
+                    "day_change_pct": cm.get("day_change_pct"),
+                    "sector": cm.get("sector") or v_info_tk.get("sector") or "",
+                    "signal_count": sig_cnt,
+                    "bull_count": bull_cnt,
+                    "bear_count": bear_cnt,
+                    "vol_count": vol_cnt,
+                    "alignment": align_k,
+                    "alignment_label": align_lbl,
+                    "signals": sigs,
+                    "best_contract": cm.get("best_contract") or v_info_tk.get("top_contract"),
+                    "call_wall": cm.get("call_wall") if cm.get("call_wall") is not None else v_info_tk.get("call_wall"),
+                    "put_wall": cm.get("put_wall") if cm.get("put_wall") is not None else v_info_tk.get("put_wall"),
+                    "net_gex": cm.get("net_gex") if cm.get("net_gex") is not None else v_info_tk.get("net_gex"),
+                    "ticker_call_pct": cm.get("ticker_call_pct"),
+                    "score": round(min(99.0, max(50.0, sc_conf)), 1),
+                    **vm_c,
+                })
+
+            super_confluence_leads.sort(
+                key=lambda x: (
+                    x["alignment"] in ("BULLISH_A_PLUS", "BEARISH_A_PLUS"),
+                    x["signal_count"],
+                    x["score"],
+                    float(x.get("delta_10m_prem") or 0.0),
+                ),
+                reverse=True,
+            )
+            top_10_super = super_confluence_leads[:10]
+            live_super_confluence = {
+                **_base_meta,
+                "total_qualifying_tickers": len(super_confluence_leads),
+                "bullish_count": sum(1 for x in super_confluence_leads if x["alignment"] == "BULLISH_A_PLUS"),
+                "bearish_count": sum(1 for x in super_confluence_leads if x["alignment"] == "BEARISH_A_PLUS"),
+                "battleground_count": sum(1 for x in super_confluence_leads if x["alignment"] == "BATTLEGROUND"),
+                "top_10": top_10_super,
+            }
+
+            # Annotate inline confluence_count & confluence_tags across all live tabs
+            for _lst_ref in (
+                ticker_leads, gamma_leads, bearish_put_leads, put_seller_leads,
+                stealth_leads, iv_surge_leads, flip_pin_leads, call_writer_leads,
+                velocity_leads,
+            ):
+                for _it in _lst_ref:
+                    _tags = conf_tags_by_tk.get(str(_it.get("ticker") or "").upper())
+                    if _tags:
+                        _it["confluence_count"] = len(_tags)
+                        _it["confluence_tags"] = _tags
+
+            t_calc = round(time.time() - t_ca0, 2)
+            print(
+                f"[RTH Phase] calc={t_calc}s (saved={len(saved_records)}, unusual={len(top_10_bullish)}, "
+                f"gamma={len(top_10_gamma)}, bear={len(top_10_bearish)}, psell={len(top_10_put_sellers)}, "
+                f"stealth={len(top_10_stealth)}, iv={len(top_10_iv)}, fp={len(top_10_fp)}, "
+                f"cwrite={len(top_10_cw)}, sec={len(sectors_out)}, div={len(divergence_leads[:10])}, "
+                f"super={len(top_10_super)}/{len(super_confluence_leads)}, vel={len(top_10_velocity)} delta={global_has_delta} win={global_win_min}m)",
+                flush=True,
+            )
+        except Exception as e:
+            print(f"[RTH Options Refresh] Alpaca wave warning: {e}", flush=True)
+
+    # Path B: Tradier Production real-time fallback only (capped at 15s; skip hanging Yahoo Finance during live RTH)
+    missing_top = [tk for tk in targets[:25] if tk not in alpaca_success_syms][:8]
+    if missing_top and tradier_client is not None and tradier_client.is_configured():
+        from concurrent.futures import TimeoutError as FuturesTimeoutError
+
+        def _fallback_worker(tk):
+            try:
+                cdf, sp = tradier_client.get_option_chain_df(
+                    tk,
+                    max_dte=50,
+                    include_far_iv90=True,
+                    max_expirations=6,
+                    spot_hint=spot_hints.get(tk, 0.0),
+                    priority="background",
+                )
                 if cdf is not None and not cdf.empty and sp > 0:
                     return od.process_single_chain(tk, cdf, sp, latest_date, prev_skew_map=prev_skew_map)
             except Exception:
                 pass
             return None
 
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            for rec in ex.map(_fallback_worker, missing_top):
-                if rec:
-                    saved_records.append(rec)
+        ex_b = ThreadPoolExecutor(max_workers=4)
+        try:
+            b_futs = [ex_b.submit(_fallback_worker, tk) for tk in missing_top]
+            for fut in as_completed(b_futs, timeout=15.0):
+                try:
+                    rec = fut.result()
+                    if rec:
+                        saved_records.append(rec)
+                except Exception:
+                    pass
+        except (FuturesTimeoutError, TimeoutError):
+            print("[RTH Options Refresh] Tradier fallback hit 15s cap.", flush=True)
+        finally:
+            ex_b.shutdown(wait=False, cancel_futures=True)
+        print(f"[RTH Phase] path_b done (missing_top={len(missing_top)}, saved={len(saved_records)})", flush=True)
 
+    t_sv0 = time.time()
     if saved_records:
-        conn = sqlite3.connect(DB_PATH)
+        conn = sqlite3.connect(DB_PATH, timeout=10.0)
         cur = conn.cursor()
         od._save_records(cur, saved_records)
         conn.commit()
         conn.close()
+    t_save = round(time.time() - t_sv0, 2)
+    print(f"[RTH Phase] save={t_save}s (total={round(time.time()-t0, 2)}s)", flush=True)
 
     by_ticker = {}
     for r in saved_records:
@@ -2138,12 +3413,28 @@ def run_rth_top_live_refresh(top_n: int = 250) -> Dict[str, Any]:
         "live_rth_active": True,
         "live_unusual_bullish": live_unusual_bullish,
         "live_gamma_squeeze": live_gamma_squeeze,
+        "live_unusual_bearish": live_unusual_bearish,
+        "live_put_sellers": live_put_sellers,
+        "live_stealth_accumulation": live_stealth_accumulation,
+        "live_iv_surge": live_iv_surge,
+        "live_gamma_flip_pins": live_gamma_flip_pins,
+        "live_call_writers": live_call_writers,
+        "live_sector_rotation": live_sector_rotation,
+        "live_super_confluence": live_super_confluence,
+        "live_velocity_surge": live_velocity_surge,
         "by_ticker": by_ticker,
     })
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(RTH_OVERLAY_PATH, "w") as f:
         json.dump(overlay_payload, f)
-    print(f"[RTH Options Refresh] Updated {len(saved_records)}/{len(targets)} leaders in {overlay_payload['duration_sec']}s.")
+    unusual_cnt = len((live_unusual_bullish or {}).get("top_10") or [])
+    gamma_cnt = len((live_gamma_squeeze or {}).get("top_10") or [])
+    print(
+        f"[RTH Options Refresh] Updated {len(saved_records)}/{len(targets)} leaders in "
+        f"{overlay_payload['duration_sec']}s (contracts={contracts_cache_status}, "
+        f"unusual={unusual_cnt}, gamma={gamma_cnt}, "
+        f"db={t_db}s, spot={t_spot}s, ctr={t_contracts}s, snap={t_snaps}s, calc={t_calc}s, save={t_save}s)."
+    )
     return overlay_payload
 
 

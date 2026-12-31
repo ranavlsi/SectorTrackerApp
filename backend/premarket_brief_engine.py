@@ -512,75 +512,86 @@ def _fetch_calendar_and_fed_speak() -> dict:
     }
 
 
-def _fetch_fundamental_news() -> List[Dict[str, Any]]:
+def _fetch_fundamental_news(top_tickers: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     raw_articles = []
+    _parse_ts = None
     try:
         try:
-            from macro_news_watcher import fetch_latest_macro_and_finance_news, NOISE_FILTER_PHRASES
+            from macro_news_watcher import (
+                fetch_latest_macro_and_finance_news,
+                NOISE_FILTER_PHRASES,
+                _parse_news_timestamp_utc,
+            )
         except ImportError:
-            from backend.macro_news_watcher import fetch_latest_macro_and_finance_news, NOISE_FILTER_PHRASES
-        raw_articles = fetch_latest_macro_and_finance_news(limit=30) or []
+            from backend.macro_news_watcher import (
+                fetch_latest_macro_and_finance_news,
+                NOISE_FILTER_PHRASES,
+                _parse_news_timestamp_utc,
+            )
+        _parse_ts = _parse_news_timestamp_utc
+        raw_articles = fetch_latest_macro_and_finance_news(
+            limit=45,
+            max_age_hours=48,
+            extra_symbols=top_tickers,
+        ) or []
     except Exception as e:
-        print(f"[PremarketBrief] Alpaca news fallback: {e}")
+        print(f"[PremarketBrief] News fetch fallback: {e}")
         NOISE_FILTER_PHRASES = ("MOTLEY FOOL", "STOCKS TO BUY")
 
-    # Supplement with yfinance SPY/QQQ headlines if sparse
-    if len(raw_articles) < 8:
-        for sym in ("SPY", "QQQ"):
+    if _parse_ts is None:
+        from datetime import timezone as _tz
+        def _parse_ts(raw_ts: str):
             try:
-                news_list = yf.Ticker(sym).news or []
-                for n in news_list[:5]:
-                    content = n.get("content") or {}
-                    title = content.get("title") or n.get("title") or ""
-                    prov = (content.get("provider") or {}).get("displayName") or n.get("publisher") or "News"
-                    url = ((content.get("canonicalUrl") or {}).get("url")) or n.get("link") or ""
-                    if title:
-                        raw_articles.append({
-                            "headline": title,
-                            "summary": content.get("summary") or "",
-                            "source": prov,
-                            "url": url,
-                            "symbols": [sym],
-                            "created_at": content.get("pubDate") or "",
-                        })
+                dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                return dt.replace(tzinfo=_tz.utc) if dt.tzinfo is None else dt.astimezone(_tz.utc)
             except Exception:
-                pass
+                return None
 
+    now_utc = datetime.now(pytz.UTC)
     seen_titles = set()
-    out: List[Dict[str, Any]] = []
+    fresh_48h: List[Dict[str, Any]] = []
+    fallback_96h: List[Dict[str, Any]] = []
+
     for a in raw_articles:
         hl = str(a.get("headline") or a.get("title") or "").strip()
         if not hl:
             continue
         hu = hl.upper()
-        if hu in seen_titles or any(np_p in hu for np_p in NOISE_FILTER_PHRASES):
-            continue
-        seen_titles.add(hu)
-
-        summary = str(a.get("summary") or "").strip()[:200]
         src = str(a.get("source") or "Market News").strip()
+        src_u = src.upper()
+        norm_key = re.sub(r"[^A-Z0-9]+", " ", hu).strip()
+        if not norm_key or norm_key in seen_titles or any(np_p in f"{hu} {src_u}" for np_p in NOISE_FILTER_PHRASES):
+            continue
+
+        ts_raw = str(a.get("created_at") or "").strip()
+        dt_utc = _parse_ts(ts_raw)
+        if dt_utc is None:
+            continue
+        age_hours = (now_utc - dt_utc).total_seconds() / 3600.0
+        if age_hours < -2.0 or age_hours > 96.0:
+            continue
+
+        seen_titles.add(norm_key)
+        summary = str(a.get("summary") or "").strip()[:200]
         url = str(a.get("url") or "").strip()
         syms = [str(s).upper() for s in (a.get("symbols") or [])][:5]
 
-        # Classify category
+        # Classify category (keywords override optional feed hint)
         comb = f"{hu} {summary.upper()}"
+        hint = str(a.get("category_hint") or "").strip()
         if any(kw in comb for kw in _RATES_COMM_KW):
             cat = "rates_commodities"
         elif any(kw in comb for kw in _MACRO_KW):
             cat = "macro_policy"
+        elif hint in ("rates_commodities", "macro_policy", "corporate_catalysts"):
+            cat = hint
         else:
             cat = "corporate_catalysts"
 
         impact = "HIGH" if any(k in comb for k in ("FED", "FOMC", "CPI", "PPI", "PCE", "TARIFF", "EARNINGS", "GUIDANCE", "BREAKING", "RECESSION", "RATE")) else "MEDIUM"
-        ts_raw = str(a.get("created_at") or "")
-        pub_et = ""
-        if ts_raw:
-            try:
-                pub_et = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(ET_TZ).strftime("%m/%d %H:%M ET")
-            except Exception:
-                pub_et = ts_raw[:16]
+        pub_et = dt_utc.astimezone(ET_TZ).strftime("%m/%d %H:%M ET")
 
-        out.append({
+        rec = {
             "headline": hl,
             "summary": summary,
             "source": src,
@@ -589,10 +600,35 @@ def _fetch_fundamental_news() -> List[Dict[str, Any]]:
             "category": cat,
             "impact": impact,
             "published_et": pub_et,
-        })
-        if len(out) >= 18:
+            "_ts": dt_utc.timestamp(),
+        }
+        if age_hours <= 48.0:
+            fresh_48h.append(rec)
+        else:
+            fallback_96h.append(rec)
+
+    candidates = fresh_48h if len(fresh_48h) >= 8 else (fresh_48h + fallback_96h)
+    candidates.sort(key=lambda x: float(x.get("_ts") or 0.0), reverse=True)
+
+    # Balanced selection across all 3 categories (cap 8 per category on pass 1, up to 18 total)
+    cat_counts: Dict[str, int] = {"macro_policy": 0, "rates_commodities": 0, "corporate_catalysts": 0}
+    selected: List[Dict[str, Any]] = []
+    overflow: List[Dict[str, Any]] = []
+    for rec in candidates:
+        c = rec["category"]
+        if cat_counts.get(c, 0) < 8 and len(selected) < 18:
+            selected.append(rec)
+            cat_counts[c] = cat_counts.get(c, 0) + 1
+        else:
+            overflow.append(rec)
+
+    for rec in overflow:
+        if len(selected) >= 18:
             break
-    return out
+        selected.append(rec)
+
+    selected.sort(key=lambda x: float(x.get("_ts") or 0.0), reverse=True)
+    return [{k: v for k, v in rec.items() if k != "_ts"} for rec in selected]
 
 
 def _compute_single_index_em(sym: str, raw_info: dict, vix_spot: float) -> dict:
@@ -1237,13 +1273,14 @@ def build_and_dispatch_premarket_brief(send_telegram: bool = False, manual_overr
         print(f"[PremarketBrief] Building institutional Premarket Brief ({ts_str})...")
         macro_bundle = _compute_market_regime()
         cal_fed = _fetch_calendar_and_fed_speak()
-        news = _fetch_fundamental_news()
+        gappers = _fetch_top_gappers_or_leaders()
+        top_tickers = [g["ticker"] for g in gappers[:6] if g.get("ticker")]
+        news = _fetch_fundamental_news(top_tickers=top_tickers)
         index_em = _compute_index_expected_moves(
             macro_bundle["indices_raw"],
             macro_bundle["vix"]["spot"],
         )
         index_plans = _build_index_trade_plans(index_em, cal_fed["calendar"], macro_bundle["vix"])
-        gappers = _fetch_top_gappers_or_leaders()
 
         # Render 2 crisp PNG charts
         os.makedirs(CHART_DIR, exist_ok=True)
